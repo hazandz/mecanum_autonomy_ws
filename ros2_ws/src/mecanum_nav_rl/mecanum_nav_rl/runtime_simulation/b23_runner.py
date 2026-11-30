@@ -4775,13 +4775,11 @@ class TrainingWorkerIO:
                     process_cpu_started_ns=previous_process_cpu_ns,
                     process_cpu_completed_ns=started_process_cpu_ns)
                 if diagnostic is not None:
+                    # Giữ số đo timing ngay tại đây. Đọc /proc và snapshot stack
+                    # đồng bộ có thể chiếm mất cửa sổ kiểm W1 trên event loop.
                     self.emit('B23_WORKER_PUMP_GAP', {
                         **diagnostic, 'previous_turn_started_ns':previous_wall_ns,
-                        'turn_started_ns':started_wall_ns, 'observed_ns':self.now(),
-                        'scheduler':worker_scheduler_snapshot(),
-                        'safety_executor_waits':self.safety_executor_wait_snapshot(),
-                        'thread_identities':worker_thread_identity_snapshot(capture_python_stacks=True),
-                        'asyncio_tasks':worker_async_task_snapshot()})
+                        'turn_started_ns':started_wall_ns, 'observed_ns':self.now()})
                 previous_wall_ns, previous_cpu_ns = started_wall_ns, started_cpu_ns
                 previous_process_cpu_ns = started_process_cpu_ns
                 sink_owner = getattr(self, '_event_sink_owner', None)
@@ -4808,8 +4806,7 @@ class TrainingWorkerIO:
                 if pause_diagnostic is not None:
                     self.emit('B23_WORKER_PAUSE_OVERRUN', {
                         **pause_diagnostic, 'requested_sleep_ns':1_000_000,
-                        'observed_ns':self.now(),
-                        'thread_identities':worker_thread_identity_snapshot(capture_python_stacks=True)})
+                        'observed_ns':self.now()})
         except asyncio.CancelledError:
             raise
         except BaseException as error:
@@ -6463,6 +6460,9 @@ class TrainingWorkerIO:
             try:
                 await asyncio.wait_for(asyncio.shield(early_pause_task), timeout=timeout)
             except asyncio.TimeoutError as error:
+                if early_pause_task.done() and not early_pause_task.cancelled():
+                    # Giữ lỗi từ kiểm freshness/dispatch gốc nếu task đã kết thúc.
+                    early_pause_task.result()
                 raise TimeoutError('native pause did not acknowledge within shared 1 s deadline') from error
             return True
         async def w1():
