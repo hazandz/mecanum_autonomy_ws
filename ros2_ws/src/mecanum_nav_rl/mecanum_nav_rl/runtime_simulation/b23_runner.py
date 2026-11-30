@@ -4114,8 +4114,8 @@ class TrainingWorkerIO:
                 target=self._spin_receipt_executor,
                 name='b23-receipt-ingress', daemon=False)
             self.receipt_executor_thread.start()
-            self.safety.local_training.state_observer = lambda state: self.ingress.register_safety_publication(
-                state, source_instance_id=self.safe_stop_source_id)
+            self.safety.local_training.publish_state = lambda state: self.ingress.publish_safety_state(
+                state, publish=self.safety._state_pub.publish, source_instance_id=self.safe_stop_source_id)
             # Keep backend-control ACK handling out of the high-rate worker
             # ingress executor.  A queued /clock or backend-status callback
             # can otherwise delay the BIND_PENDING_STEP response long enough

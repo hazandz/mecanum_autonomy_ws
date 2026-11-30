@@ -738,6 +738,12 @@ class LocalTrainingIngress:
             self._safety_publisher_gid = raw
             self.emit('SAFETY_ENDPOINT_BOUND', {'publisher_gid_hex': raw.hex(), 'steady_ns': self.now()})
 
+    def publish_safety_state(self, msg, *, publish, source_instance_id):
+        """Giữ biên nhận DDS sau publish thật và ghi nhận provenance."""
+        with self.lock:
+            publish(msg)
+            self.register_safety_publication(msg, source_instance_id=source_instance_id)
+
     def register_safety_publication(self, msg, *, source_instance_id):
         """Biên producer nội bộ sau publish thật; không dùng metadata GID không có ở Jazzy."""
         from mecanum_nav_rl_interfaces.msg import SafetyState

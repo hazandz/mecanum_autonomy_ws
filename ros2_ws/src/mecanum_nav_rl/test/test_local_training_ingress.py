@@ -865,6 +865,54 @@ def test_safety_receiver_uses_jazzy_message_only_and_keeps_replay_receive_age(so
         f.ingress.on_safety_state(changed)
 
 
+def test_safety_publish_records_provenance_before_concurrent_dds_receive(source):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+
+    f = source
+    f.ingress.bind_safety_publisher_gid(bytes(range(24)))
+    state = SafetyState()
+    state.header.frame_id = 'base_link'
+    state.header.stamp = stamp(f.clock.ros)
+    published = threading.Event()
+    receiver_ready = threading.Event()
+    receive_could_enter_early = []
+
+    def receive():
+        assert published.wait(2)
+        entered = f.ingress.lock.acquire(blocking=False)
+        receive_could_enter_early.append(entered)
+        if entered:
+            f.ingress.lock.release()
+        receiver_ready.set()
+        f.ingress.on_safety_state(copy.deepcopy(state))
+
+    def publish(message):
+        assert message is state
+        assert not f.ingress._safety_publications
+        published.set()
+        assert receiver_ready.wait(2)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        received = executor.submit(receive)
+        f.ingress.publish_safety_state(state, publish=publish, source_instance_id=44)
+        received.result(timeout=2)
+
+    assert receive_could_enter_early == [False]
+    assert f.ingress.safety_state == state
+    newer = copy.deepcopy(state)
+    newer.motion_permitted = True
+
+    def failed_publish(_message):
+        raise RuntimeError('DDS publish failed')
+
+    with pytest.raises(RuntimeError, match='DDS publish failed'):
+        f.ingress.publish_safety_state(newer, publish=failed_publish, source_instance_id=44)
+    with pytest.raises(ValueError, match='matching actual producer'):
+        f.ingress.on_safety_state(newer)
+
+
 def test_paused_pose_bytes_require_native_reset_ack_and_never_create_noisy_tick(source):
     f = source
     f.life.sequence += 1

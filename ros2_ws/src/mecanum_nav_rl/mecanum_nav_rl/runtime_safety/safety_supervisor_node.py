@@ -445,7 +445,7 @@ class LocalTrainingSafetyAdapter:
         self._reset_scan_boundary_stamp_ns = None
         self._reset_boundary_suppressed_stamp_ns = None
         self._last_deferred_scan_cutoff_ns = None
-        self.state_observer = None
+        self.publish_state = None
         self.last_output = None
         self.expected_extrinsic = (tuple(self.context['sensor']['extrinsic_xyz_m']),
                                    tuple(self.context['sensor']['extrinsic_rpy_rad']))
@@ -1001,9 +1001,10 @@ class LocalTrainingSafetyAdapter:
             state.intervention_reasons = list(reasons)
             state.raw_command = self.command.twist if self.command is not None else Twist()
             state.limited_command = state.final_command = envelope.twist
-            self.node._state_pub.publish(state)
-            if self.state_observer is not None:
-                self.state_observer(copy.deepcopy(state))
+            if self.publish_state is None:
+                self.node._state_pub.publish(state)
+            else:
+                self.publish_state(state)
             candidate = self.command
             self.emit('SAFETY_ACCEPTED' if accepted else 'SAFETY_REJECTED', {
                 'steady_ns': now, 'ros_ns': ros_ns, 'sequence': envelope.sequence,
