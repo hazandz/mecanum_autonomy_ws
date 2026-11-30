@@ -2877,6 +2877,15 @@ def verify_r02g_close(io, *, route, policy_receipt_count, zero_receipt=None,
         'native_local_zero_override':bool(backend_state.local_zero_override)}
 
 
+def is_zero_safe_stop_output(output):
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+
+    twist = getattr(output, 'twist', None)
+    return (twist is not None and output.source == CommandEnvelope.SOURCE_SAFE_STOP
+            and not any((twist.linear.x, twist.linear.y, twist.linear.z,
+                         twist.angular.x, twist.angular.y, twist.angular.z)))
+
+
 async def drain_final_publication_before_close(
         io, adapter, *, deadline_ns,
         event_name='FINAL_OUTPUT_DRAINED_BEFORE_CLOSE',
@@ -2928,6 +2937,21 @@ async def drain_final_publication_before_close(
         # path; the production FinalPublicationView always provides the
         # latest-key lookup used for this close barrier.
         latest_receipt = io.final.publication_for_output
+
+    zero_stream = object()
+
+    def keep_closing_zero_stream():
+        # TTL hoặc Safety có thể đã chuyển sang SAFE_STOP trong lúc join.
+        # Step close sẽ kiểm receipt zero thật, native application và trạng
+        # thái đã đóng. Không chờ một POLICY mà Safety không còn được phát.
+        current = adapter.last_output
+        if maintain_output_until_applied and is_zero_safe_stop_output(current):
+            adapter.set_policy_hold(True)
+            io.emit('STEP_PRE_CLOSE_SAFETY_SWITCHED_TO_ZERO', {
+                'source_sequence': current.sequence, 'steady_ns': io.now()})
+            return zero_stream
+        return None
+
     while True:
         output = None
         while True:
@@ -2950,14 +2974,18 @@ async def drain_final_publication_before_close(
             if acknowledged is not True:
                 raise TimeoutError('last Safety output was not acknowledged before close')
             output = copy.deepcopy(adapter.last_output)
+            if keep_closing_zero_stream() is zero_stream:
+                return None
             if output_identity(first_snapshot) == output_identity(output):
                 break
         io.emit('SAFETY_OUTPUT_WRITER_ACKED', {
             'source': output.source, 'source_instance_id': output.source_instance_id,
             'source_sequence': output.sequence,
             'stamp_ns': stamp_ns(output.header.stamp), 'steady_ns': io.now()})
-        receipt = await io.until(lambda: latest_receipt(output),
+        receipt = await io.until(lambda: keep_closing_zero_stream() or latest_receipt(output),
             deadline_ns=deadline_ns, phase='latest last Safety-key receipt before close')
+        if receipt is zero_stream:
+            return None
         # A reliable writer ACK confirms transport to the reader, not completion
         # of its callback. Yield the worker/event loop briefly so its bounded
         # callback pump can observe queued receipts, then rejoin the newest
@@ -2973,12 +3001,16 @@ async def drain_final_publication_before_close(
                     route='last-output-before-close')
             else:
                 application = await io.until(
-                    lambda: io.ingress.policy_application_for_receipt(receipt),
+                    lambda: keep_closing_zero_stream() or io.ingress.policy_application_for_receipt(receipt),
                     deadline_ns=deadline_ns, phase='latest POLICY application before close')
+                if application is zero_stream:
+                    return None
             remaining_ns = deadline_ns - io.now()
             if remaining_ns <= 0:
                 raise TimeoutError('latest Safety-key receipt did not quiesce before close')
             await asyncio.sleep(min(0.01, remaining_ns / 1_000_000_000))
+            if keep_closing_zero_stream() is zero_stream:
+                return None
             newest = latest_receipt(output)
             if newest is None:
                 raise RuntimeError('latest Safety-key receipt disappeared before close')
@@ -2997,7 +3029,6 @@ async def drain_final_publication_before_close(
                 adapter.set_stream_enabled(True)
                 continue
         break
-        receipt = newest
     if not isinstance(application, dict) or application.get('state') is None:
         raise RuntimeError('last Safety output lacks exact native application evidence')
     state = application['state']
@@ -6846,16 +6877,7 @@ class TrainingWorkerIO:
                 and not getattr(self.ingress, 'admission_publication_enabled', False)):
             self.ingress.resume_admission_publication()
         last_output = adapter.last_output
-        already_zero_safe_stop = False
-        if last_output is not None:
-            twist = getattr(last_output, 'twist', None)
-            linear = getattr(twist, 'linear', None)
-            angular = getattr(twist, 'angular', None)
-            already_zero_safe_stop = (
-                last_output.source == CommandEnvelope.SOURCE_SAFE_STOP
-                and linear is not None and angular is not None
-                and not any((linear.x, linear.y, linear.z,
-                    angular.x, angular.y, angular.z)))
+        already_zero_safe_stop = is_zero_safe_stop_output(last_output)
         if last_output is not None and not already_zero_safe_stop:
             maintain_policy_output = last_output.source == CommandEnvelope.SOURCE_POLICY
             if maintain_policy_output:

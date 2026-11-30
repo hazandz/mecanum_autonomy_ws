@@ -7469,6 +7469,39 @@ def test_final_output_drain_resnapshots_same_sequence_after_writer_ack():
     assert selected == [260_000_000, 260_000_000, 260_000_000]
 
 
+def test_step_close_keeps_zero_stream_when_policy_expires_during_receipt_join():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+
+    value, clock = worker()
+    policy = CommandEnvelope()
+    policy.source, policy.sequence = policy.SOURCE_POLICY, 7
+    stop = CommandEnvelope()
+    stop.source, stop.sequence = stop.SOURCE_SAFE_STOP, 12
+    history = []
+    events = []
+    value.emit = lambda name, facts: events.append((name, facts))
+    adapter = NS(last_output=policy,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _: True)),
+        set_policy_hold=lambda hold: history.append(('hold', hold)),
+        set_stream_enabled=lambda enabled: history.append(('stream', enabled)))
+    # Final đã defer envelope tại scan cutoff, nên không có receipt cho tick này.
+    value.final = NS(publication_for_output=lambda _: None)
+
+    async def pause(seconds):
+        await clock.pause(seconds)
+        adapter.last_output = stop
+
+    value.pause = pause
+    result = asyncio.run(drain_final_publication_before_close(
+        value, adapter, deadline_ns=clock.ns + 100_000_000,
+        maintain_output_until_applied=True))
+
+    assert result is None  # Chưa có proof native; freeze_step_streams sẽ kiểm tiếp.
+    assert history == [('hold', True)]
+    assert [name for name, _ in events] == [
+        'SAFETY_OUTPUT_WRITER_ACKED', 'STEP_PRE_CLOSE_SAFETY_SWITCHED_TO_ZERO']
+
+
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
 def test_freeze_step_streams_keeps_zero_receipts_alive_under_native_watchdog(last_source):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
