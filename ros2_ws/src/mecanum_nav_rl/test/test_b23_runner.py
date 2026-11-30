@@ -6403,7 +6403,7 @@ def test_worker_executor_spin_runs_until_owned_stop_and_propagates_failure():
     spin_worker_executor_until_stopped(FakeExecutor(), stop,
         timeout_s=0.002, yield_fn=lambda duration: yields.append(duration))
     assert callbacks == [1, 2, 3]
-    assert waits == [0.002, 0., 0., 0.]
+    assert waits == [0.002, 0.002, 0.002, 0.002]
     assert yields == [0]
 
     class FailedExecutor:
@@ -11592,3 +11592,28 @@ def test_r08_motion_coverage_rejects_below_threshold_or_physics_gap(
     with pytest.raises(RuntimeError, match='R08 motion coverage missing'):
         _r08_motion_coverage(tmp_path, run_id='R08-TEST', invocation_id='inv-test',
             session_id='session', config_hash='config', backend_instance_id=3000)
+
+
+def test_worker_batches_preserve_rclpy_ready_iterator_across_budget_boundaries():
+    """Đổi timeout làm rclpy bỏ iterator, có thể bỏ đói status sau oracle."""
+    from rclpy.executors import Executor, TimeoutException
+    calls = []
+    class Handler:
+        def __init__(self, topic): self.topic = topic
+        def __call__(self): calls.append(self.topic)
+        def exception(self): return None
+        def result(self): return None
+    class ReadyExecutor:
+        wait_for_ready_callbacks = Executor.wait_for_ready_callbacks
+        _cb_iter = None
+        _last_args = None
+        _last_kwargs = None
+        def _wait_for_ready_callbacks(self, **kwargs):
+            for topic in ('clock', 'oracle', 'status'):
+                yield Handler(topic), None, None
+            raise TimeoutException()
+    executor = ReadyExecutor()
+    for _ in range(2):
+        spin_ready_callback_batch(executor, now_ns=lambda: 0,
+            max_callbacks=2, wait_timeout_s=0.002)
+    assert calls == ['clock', 'oracle', 'status']

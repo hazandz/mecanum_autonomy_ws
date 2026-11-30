@@ -512,7 +512,7 @@ def b1_runtime_chain(f, before_reset_commit=None, stop_after_observation0=False,
     if before_reset_commit is not None:
         before_reset_commit(f)
     reset_cutoff = f.clock.ros
-    f.advance(); physics(3 if stop_after_observation0 else 2)
+    f.advance(); physics(f.ingress.physics_pairs[-1].iteration + 1 if stop_after_observation0 else 2)
     f.ingress.on_receipt(f.receipt(3 if stop_after_observation0 else 2))
     if commit_runner is not None:
         return NS(b1=b1, observation0=commit_runner(f,b1))
@@ -981,14 +981,23 @@ def test_fresh_reset_scan_flows_through_runner_measurement_and_real_b1_commit(so
                 status.applied_sim_stamp=stamp(f.clock.ros)
                 f.ingress.on_backend(status)
                 pauses.append('fresh')
+            elif pauses == ['old', 'fresh']:
+                # Window mới bắt đầu sau watermark của scan, cần physics kế tiếp.
+                f.advance()
+                fresh=copy.deepcopy(old);fresh.header.stamp=stamp(f.clock.ros)
+                f.ingress.on_scan(fresh)
+                f.ingress.on_ground_truth(f.gt())
+                f.ingress.on_backend(f.backend(iteration=3,sequence=3))
+                pauses.append('post-scan')
             else:
                 f.advance()
                 f.ingress.on_ground_truth(f.gt())
-                status=f.backend(iteration=4,sequence=4)
+                iteration=f.ingress.physics_pairs[-1].iteration+1
+                status=f.backend(iteration=iteration,sequence=iteration)
                 status.applied_receipt_valid=True
                 status.applied_final_publisher_instance_id=55
                 status.applied_final_publish_sequence=3
-                status.applied_physics_iteration=4
+                status.applied_physics_iteration=iteration
                 status.applied_sim_stamp=stamp(f.clock.ros)
                 f.ingress.on_backend(status)
                 pauses.append('native-applied')
@@ -1003,7 +1012,7 @@ def test_fresh_reset_scan_flows_through_runner_measurement_and_real_b1_commit(so
         actual=asyncio.run(take())
         observed.append(actual)
         assert actual.stamp_ns==f.clock.ros and actual.footprint_clear
-        assert pauses==['old','fresh']
+        assert pauses==['old','fresh','post-scan']
         workers.append(value)
     def commit(f,b1):
         from mecanum_nav_rl.runtime_simulation.local_training_coordinator import BackendControlSession
@@ -1018,7 +1027,7 @@ def test_fresh_reset_scan_flows_through_runner_measurement_and_real_b1_commit(so
                 response.request_sequence=request.request_sequence
                 response.binding_revision=request.expected_binding_revision+1
                 response.applied_binding_revision=response.binding_revision
-                response.applied_physics_iteration=3
+                response.applied_physics_iteration=f.ingress.physics_pairs[-1].iteration
                 response.applied_sim_stamp=stamp(f.clock.ros)
                 response.result=response.RESULT_APPLIED
                 response.reason_code=response.REASON_NONE

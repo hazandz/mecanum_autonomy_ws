@@ -3866,9 +3866,12 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
         if count and now_ns() - started_ns >= budget_ns:
             break
         wait_started_ns = now_ns()
+        # Giữ nguyên kwargs giữa các lượt: rclpy tạo lại ready iterator khi
+        # timeout đổi, làm mất lượt của subscription phía sau trong wait set.
+        # Mỗi wait vẫn bị chặn bởi timeout và batch kiểm budget sau callback.
         try:
             handler, entity, node = executor.wait_for_ready_callbacks(
-                timeout_sec=float(wait_timeout_s) if count == 0 else 0.)
+                timeout_sec=float(wait_timeout_s))
         except TimeoutException:
             if diagnostics is not None:
                 elapsed = now_ns() - wait_started_ns
