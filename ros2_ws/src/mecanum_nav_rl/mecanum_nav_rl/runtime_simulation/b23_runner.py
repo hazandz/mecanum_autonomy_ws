@@ -9283,18 +9283,23 @@ async def training_child(path):
     try:
         document = json.loads(Path(packet['resolved_config']).read_bytes())
         asset = json.loads(Path(packet['asset_manifest']).read_bytes())
+        # Nạp/kiểm scenario và khởi tạo B1 trước khi startup mở receipt stream.
+        # Cold imports và validator đồng bộ không được chặn receipt catch-up.
+        preparation_started_ns = time.monotonic_ns()
+        artifact = ScenarioArtifactLoader(expected_gazebo_world_name=asset['world_id'],
+            expected_world_file_sha256=asset['world_file_sha256']).load(Path(packet['scenario']).read_text())
         io = TrainingWorkerIO(descriptor, document, asset, sink.record)
         io.fault_hooks = set(packet['fault_hooks'])
         loop = asyncio.get_running_loop()
         import signal
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, setattr, io, 'abort_requested', sig.name)
-        io.start_pump()
-        await io.startup()
-        artifact = ScenarioArtifactLoader(expected_gazebo_world_name=asset['world_id'],
-            expected_world_file_sha256=asset['world_file_sha256']).load(Path(packet['scenario']).read_text())
         b1 = LocalTrainingB1Adapter(io.ingress, artifact, asset,
             scan_transform=lambda: io.safety._tf_buffer.lookup_transform('base_link', 'lidar_frame', Time()), emit=io.emit)
+        io.emit('B1_ADAPTER_PREPARED', {
+            'started_ns': preparation_started_ns, 'completed_ns': io.now()})
+        io.start_pump()
+        await io.startup()
         if packet['case'] == 'R08':
             if len(packet['episode_seeds']) != 30:
                 raise RuntimeError('R08 requires the exact 30 B2_SOAK_V1 seeds')
