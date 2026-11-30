@@ -4734,8 +4734,10 @@ def test_r04_fault_dispatch_uses_bound_safety_callbacks(case, method_name, messa
 
     enable_r04_adapter_fault_dispatch(FakeAdapter)
     adapter, events = FakeAdapter(), []
+    baseline = NS(sequence=5, episode_generation=1, reset_epoch=2, runtime_generation=3)
     state = install_r04_delivery_fault(adapter, case,
-        lambda name, facts: events.append((name, facts)), delay_s=0.01)
+        lambda name, facts: events.append((name, facts)), delay_s=0.01,
+        baseline_lifecycle=baseline if case == 'R04d' else None)
 
     async def exercise():
         getattr(adapter, method_name)(message)
@@ -5161,15 +5163,19 @@ def test_r04d_safety_lifecycle_repeats_stay_held_until_original_delivers():
     from mecanum_nav_rl.runtime_simulation.b23_runner import enable_r04_adapter_fault_dispatch
     enable_r04_adapter_fault_dispatch(Adapter)
     adapter, events = Adapter(), []
+    baseline = NS(sequence=5, episode_generation=1, reset_epoch=2, runtime_generation=3,
+        header=NS(stamp=NS(sec=4, nanosec=6)))
     state = install_r04_delivery_fault(adapter, 'R04d',
-        lambda name, facts: events.append((name, facts)), delay_s=.04)
+        lambda name, facts: events.append((name, facts)), delay_s=.04, baseline_lifecycle=baseline)
+    adapter.on_lifecycle(baseline)
+    assert adapter.calls == [5] and state['scheduled'] == 0
     first = NS(sequence=6, episode_generation=2, reset_epoch=3, runtime_generation=4,
         header=NS(stamp=NS(sec=5, nanosec=6)))
     repeated = NS(sequence=6, episode_generation=2, reset_epoch=3, runtime_generation=4,
         header=NS(stamp=NS(sec=5, nanosec=7)))
     adapter.on_lifecycle(first)
     adapter.on_lifecycle(repeated)
-    assert adapter.calls == []
+    assert adapter.calls == [5]
     assert state['repeat_held'] == 1
     assert [name for name, _ in events] == [
         'B23_R04_DELIVERY_DELAY_SCHEDULED','B23_R04_LIFECYCLE_REPEAT_HELD']
@@ -5179,10 +5185,10 @@ def test_r04d_safety_lifecycle_repeats_stay_held_until_original_delivers():
     asyncio.run(wait_delivery())
     for timer in state['timers']:
         timer.join(timeout=.2)
-    assert adapter.calls == [6]
+    assert adapter.calls == [5,6]
     assert state['delivered'] == 1
     adapter.on_lifecycle(repeated)
-    assert adapter.calls == [6,6]
+    assert adapter.calls == [5,6,6]
 
 
 def test_r04d_stale_safety_observation_must_follow_safety_callback_delivery():

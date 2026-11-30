@@ -1136,7 +1136,7 @@ def enable_r04_adapter_fault_dispatch(adapter_class):
         setattr(adapter_class, method_name, dispatch)
 
 
-def install_r04_delivery_fault(adapter, case, emit, *, delay_s=None):
+def install_r04_delivery_fault(adapter, case, emit, *, delay_s=None, baseline_lifecycle=None):
     """Inject only at the actual Safety callback boundary; preserve message bytes."""
     expected = {
         'R04a': ('on_safety_input', 'delay_noisy_odometry_delivery_300ms_once', 0.300),
@@ -1148,16 +1148,29 @@ def install_r04_delivery_fault(adapter, case, emit, *, delay_s=None):
         method_name, hook_name, production_delay = expected[case]
     except KeyError as error:
         raise ValueError('unsupported R04 delivery fault') from error
+
+    def lifecycle_key(message):
+        return (int(message.sequence), int(message.episode_generation),
+                int(message.reset_epoch), int(message.runtime_generation))
+
+    baseline_key = None
+    if case == 'R04d':
+        if baseline_lifecycle is None:
+            raise ValueError('R04d requires the bound lifecycle before fault arming')
+        baseline_key = lifecycle_key(baseline_lifecycle)
     import threading
     state = {'triggered': 0, 'scheduled': 0, 'delivered': 0, 'timers': [],
         'lock': threading.Lock(), 'case':case,
         'delay_s': (production_delay if delay_s is None else delay_s),
         'ingress_scheduled':False, 'repeat_held':0, 'target_lifecycle':None}
     def eligible(message):
-        if case == 'R04a':
+        if case in ('R04a', 'R04b'):
             return message.admission_state == message.ADMISSION_POLICY_OPEN
-        if case == 'R04b':
-            return message.admission_state == message.ADMISSION_POLICY_OPEN
+        if baseline_key is not None:
+            # Heartbeat của context đang bind có thể đến trước RPC reset.
+            # Chỉ trì hoãn event lifecycle mới mà ingress và final cùng ghép.
+            key = lifecycle_key(message)
+            return key[0] > baseline_key[0] and key[1:] != baseline_key[1:]
         return True
     def callback(actual_method, message, original):
         if actual_method != method_name:
@@ -1189,9 +1202,7 @@ def install_r04_delivery_fault(adapter, case, emit, *, delay_s=None):
                 return original(adapter, message)
             state['triggered'] += 1
             if case == 'R04d':
-                state['target_lifecycle'] = (int(message.sequence),
-                    int(message.episode_generation), int(message.reset_epoch),
-                    int(message.runtime_generation))
+                state['target_lifecycle'] = lifecycle_key(message)
         delay = production_delay if delay_s is None else delay_s
         received_ns = time.monotonic_ns()
         header = getattr(message, 'header', None)
@@ -9985,7 +9996,7 @@ async def training_child(path):
                     raise RuntimeError('R04d requires a bound lifecycle before fault arming')
                 io._r04d_baseline_lifecycle = copy.deepcopy(baseline_lifecycle)
                 state = install_r04_delivery_fault(io.safety.local_training,
-                    packet['case'], io.emit)
+                    packet['case'], io.emit, baseline_lifecycle=baseline_lifecycle)
                 io._r04d_fault_state = state
                 marker_armed_ns = io.now()
                 marker_path = Path(packet['run_root'])/'r04d-final-lifecycle-delay.json'
@@ -10083,6 +10094,7 @@ async def training_child(path):
                 if (scheduled is None or delayed is None or scheduled.get('source_stamp_ns') is None
                         or delayed['delivery_ns'] - scheduled['callback_received_ns'] < 650_000_000
                         or rejected.get('ros_ns', 0) - scheduled['source_stamp_ns'] <= 500_000_000
+                        or state['target_lifecycle'] != (fault_lifecycle.sequence, *expected_lifecycle_identity)
                         or ingress_scheduled is None or ingress_delivered is None
                         or ingress_scheduled.get('source_stamp_ns') != scheduled.get('source_stamp_ns')
                         or ingress_delivered.get('source_stamp_ns') != scheduled.get('source_stamp_ns')
