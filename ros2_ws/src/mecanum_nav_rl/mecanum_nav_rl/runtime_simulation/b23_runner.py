@@ -1584,7 +1584,7 @@ def r04d_native_zero_inhibit_status(rows, *, backend_instance_id, session_id,
 def r04d_final_safe_stop_dispatch(original, marker_path, emit, schedule, *, safe_stop_source):
     """Release a held zero only after this invocation's ingress binds its identity."""
     marker_path = Path(marker_path)
-    pending = set()
+    pending = {}
     def dispatch(node, envelope):
         if not marker_path.exists():
             return original(node, envelope)
@@ -1611,7 +1611,6 @@ def r04d_final_safe_stop_dispatch(original, marker_path, emit, schedule, *, safe
         key = (int(envelope.sequence), *identity)
         if key in pending:
             return None
-        pending.add(key)
         received_ns = time.monotonic_ns()
         release_after_ns = received_ns + marker['safe_stop_delay_ns']
         ack_deadline_ns = received_ns + marker['safe_stop_ack_timeout_ns']
@@ -1621,6 +1620,13 @@ def r04d_final_safe_stop_dispatch(original, marker_path, emit, schedule, *, safe
             'source_sequence':int(envelope.sequence),'source_instance_id':int(envelope.source_instance_id),
             'identity':identity,'received_ns':received_ns,'release_after_ns':release_after_ns,
             'ack_deadline_ns':ack_deadline_ns,'delay_ns':marker['safe_stop_delay_ns']})
+
+        def finish():
+            del pending[key]
+            if pending:
+                next_node, next_release_ns, next_delivery = next(iter(pending.values()))
+                schedule(next_node, next_release_ns, next_delivery)
+
         def deliver():
             now_ns = time.monotonic_ns()
             if now_ns < release_after_ns:
@@ -1631,11 +1637,11 @@ def r04d_final_safe_stop_dispatch(original, marker_path, emit, schedule, *, safe
             except FileNotFoundError:
                 ack = None
             except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-                pending.discard(key)
                 emit('R04D_FINAL_NEW_CONTEXT_SAFE_STOP_ACK_INVALID', {
                     'run_id':marker['run_id'],'invocation_id':marker['invocation_id'],
                     'source_sequence':int(envelope.sequence),'identity':identity,
                     'error':repr(error),'detected_ns':now_ns})
+                finish()
                 return
             ack_matches = (isinstance(ack, dict)
                 and ack.get('schema') == 'b23_r04d_ingress_binding_ack/v1'
@@ -1648,23 +1654,27 @@ def r04d_final_safe_stop_dispatch(original, marker_path, emit, schedule, *, safe
                 and ack['completed_ns'] >= ack['final_publisher_delivery_ns'])
             if not ack_matches:
                 if now_ns >= ack_deadline_ns:
-                    pending.discard(key)
                     emit('R04D_FINAL_NEW_CONTEXT_SAFE_STOP_ACK_TIMEOUT', {
                         'run_id':marker['run_id'],'invocation_id':marker['invocation_id'],
                         'source_sequence':int(envelope.sequence),'identity':identity,
                         'received_ns':received_ns,'ack_deadline_ns':ack_deadline_ns,
                         'checked_ns':now_ns})
+                    finish()
                     return
                 schedule(node, min(ack_deadline_ns, now_ns + 5_000_000), deliver)
                 return
             original(node, envelope)
-            pending.discard(key)
             emit('R04D_FINAL_NEW_CONTEXT_SAFE_STOP_RELEASED', {
                 'run_id':marker['run_id'],'invocation_id':marker['invocation_id'],
                 'source_sequence':int(envelope.sequence),'identity':identity,
                 'ingress_sequence':ack['sequence'],'ingress_completed_ns':ack['completed_ns'],
                 'received_ns':received_ns,'delivery_ns':time.monotonic_ns()})
-        schedule(node, release_after_ns, deliver)
+            finish()
+        # Các timer độc lập có thể nhả sequence mới trước khi sequence cũ
+        # kiểm lại ACK. Chỉ đầu FIFO được phép đặt timer.
+        pending[key] = (node, release_after_ns, deliver)
+        if len(pending) == 1:
+            schedule(node, release_after_ns, deliver)
         return None
     return dispatch
 
@@ -10033,10 +10043,9 @@ async def training_child(path):
                     'marker_sha256':marker_sha256,
                     'marker_write_duration_ns':marker_write_completed_ns-marker_write_started_ns,
                     'final_lifecycle_baseline_sequence':int(baseline_lifecycle.sequence)})
-                from mecanum_nav_rl_interfaces.msg import SimulationContactState
                 fault_lifecycle = await io.lifecycle_event(rearm=False,
                     deadline_ns=min(io.deadline_ns, io.now() + 2_000_000_000),
-                    expected_native_fault_flags=(SimulationContactState.FAULT_COMMAND_STALE,))
+                    expected_native_fault_flags=r04d_expected_native_fault_flags())
                 await io.until(lambda: state if state['scheduled'] >= 1 and state['delivered'] >= 1 else None,
                     deadline_ns=min(io.deadline_ns, io.now() + 2_000_000_000),
                     phase='R04d delayed lifecycle callback completion',

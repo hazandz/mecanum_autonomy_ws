@@ -5293,6 +5293,10 @@ def test_r04d_final_new_context_safe_stop_is_held_for_identity_isolation(monkeyp
         now[0]=scheduled[0][0]
         scheduled[0][1]()
         assert calls == [] and len(scheduled)==2
+        later_envelope=NS(source=1,source_instance_id=77,sequence=9,
+            episode_generation=2,reset_epoch=2,runtime_generation=3)
+        assert dispatch(node,later_envelope) is None
+        assert len(scheduled)==2  # Chỉ receipt đầu hàng được chờ ACK.
         ack_path=marker.with_name('r04d-ingress-binding-ack.json')
         ack_path.write_text(json.dumps({'schema':'b23_r04d_ingress_binding_ack/v1',
             'run_id':'RUN-1','invocation_id':'INV-1','sequence':5,
@@ -5302,11 +5306,8 @@ def test_r04d_final_new_context_safe_stop_is_held_for_identity_isolation(monkeyp
         now[0]=scheduled[1][0]
         scheduled[1][1]()
         assert calls == [8]
-        assert events[1][0]=='R04D_FINAL_NEW_CONTEXT_SAFE_STOP_RELEASED'
-        assert events[1][1]['ingress_sequence']==5
-        later_envelope=NS(source=1,source_instance_id=77,sequence=9,
-            episode_generation=2,reset_epoch=2,runtime_generation=3)
-        assert dispatch(node,later_envelope) is None
+        assert events[2][0]=='R04D_FINAL_NEW_CONTEXT_SAFE_STOP_RELEASED'
+        assert events[2][1]['ingress_sequence']==5
         now[0]=scheduled[2][0]
         scheduled[2][1]()
         assert calls == [8,9]
