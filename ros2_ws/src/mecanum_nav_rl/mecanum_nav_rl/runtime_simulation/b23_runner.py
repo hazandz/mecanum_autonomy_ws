@@ -10003,6 +10003,8 @@ async def training_child(path):
             await io.reset_episode(b1, seed=packet['episode_seeds'][0], target=target,
                 paused_hold_s=.250)
             if packet['case'] == 'R04d':
+                from mecanum_nav_rl_interfaces.msg import SimulationContactState
+
                 prior_commits = len([row for row in Path(packet['run_root'],
                     'b1_transition_committed.jsonl').read_text().splitlines() if row.strip()]) \
                     if Path(packet['run_root'], 'b1_transition_committed.jsonl').exists() else 0
