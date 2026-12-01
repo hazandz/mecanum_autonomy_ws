@@ -8048,10 +8048,12 @@ def test_r02_close_fault_paths_align_receipt_window_before_pending_bind(close_af
     class AlignmentReached(Exception):
         pass
     async def observe_alignment(*, deadline_ns, zero_witness,
-            launch_window_ns=(70_000_000, 90_000_000), receipt_window_ns=None):
+            launch_window_ns=(70_000_000, 90_000_000), receipt_window_ns=None,
+            force_alignment=False, max_native_age_ns=100_000_000):
         events.append('scan_alignment')
         assert launch_window_ns == (70_000_000, 90_000_000)
         assert receipt_window_ns == (80_000_000, 99_000_000)
+        assert force_alignment and max_native_age_ns == 20_000_000
         raise AlignmentReached
     value.align_policy_step_launch_window = observe_alignment
     with pytest.raises(AlignmentReached):
@@ -8138,14 +8140,20 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     history = []
     prebind_refresh_times = []
     async def aligned_window(*, deadline_ns, zero_witness, launch_window_ns,
-            receipt_window_ns=None):
+            receipt_window_ns=None, force_alignment=False, max_native_age_ns=100_000_000):
         history.append(('scan_alignment', deadline_ns))
         assert launch_window_ns == (70_000_000, 90_000_000)
         assert receipt_window_ns == (80_000_000, 99_000_000)
+        if force_alignment:
+            assert max_native_age_ns == 20_000_000
         if timing == 'near_scan_cutoff':
             clock.ns = 1_070_000_000
         if timing == 'prebind_elapsed_deadline':
-            await clock.pause(.150)
+            await clock.pause(.300 if force_alignment else .150)
+        if force_alignment:
+            prebind_refresh_times.append(clock.ns)
+            history.append(('prebind_fresh_aligned_zero', deadline_ns))
+            return {'receipt':'newly applied zero'}
         return zero_witness
     # This test isolates transaction ordering; launch-window cadence is
     # covered by test_policy_step_waits_for_applied_zero_after_cutoff... .
@@ -8486,6 +8494,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     hold_off_after_issue = next(i for i, row in enumerate(history)
         if i > issued and row == ('hold', False))
     refresh = next((i for i,row in enumerate(history) if row[0]=='prebind_zero_refresh'),None)
+    fresh_aligned = next((i for i,row in enumerate(history) if row[0]=='prebind_fresh_aligned_zero'),None)
     if timing == 'r09b_before_bind':
         assert refresh is None
         stream_on_before_bind = next(i for i, row in enumerate(history)
@@ -8496,9 +8505,10 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         assert tags.index('b1_begin_step') < callback_index < clear_zero_index < bind
         assert bind < issued < hold_off_after_issue < stream_on_after_issue
     else:
-        assert refresh is not None
+        assert (refresh is None) != (fresh_aligned is None)
         stream_off = max(stream_off_indices)
-        assert refresh < stream_off < bind < issued < hold_off_after_issue < stream_on_after_issue
+        zero_ready = refresh if refresh is not None else fresh_aligned
+        assert zero_ready < stream_off < bind < issued < hold_off_after_issue < stream_on_after_issue
     admission_published = next(i for i, row in enumerate(history)
         if row[0] == 'post_ack_admission_published')
     sample_ready = next(i for i, row in enumerate(history)
@@ -11760,11 +11770,12 @@ def test_live_policy_cutoff_retry_checks_clocks_identity_and_receipt():
     assert not calls
 
 
-def test_r03a_uses_recent_exact_aligned_zero_without_extra_refresh():
+@pytest.mark.parametrize('hooks', [(), ('drop_native_policy_receipt_once',)])
+def test_policy_step_uses_recent_exact_aligned_zero_without_extra_refresh(hooks):
     from builtin_interfaces.msg import Time
     value, clock = worker()
     events = []
-    value.fault_hooks = ('drop_native_policy_receipt_once',)
+    value.fault_hooks = hooks
     async def freeze_step_streams(*, deadline_ns):
         events.append('freeze')
         return {'witness': 'initial'}

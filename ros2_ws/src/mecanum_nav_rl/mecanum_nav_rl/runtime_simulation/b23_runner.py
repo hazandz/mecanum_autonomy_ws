@@ -7878,11 +7878,18 @@ class TrainingWorkerIO:
             if not prebind_admission:
                 r03a_drop = (tuple(getattr(self, 'fault_hooks', ())) ==
                              ('drop_native_policy_receipt_once',))
-                if r03a_drop:
+                normal_step = (not getattr(self, 'fault_hooks', ())
+                    and close_after_held_receipt is None
+                    and after_policy_applied is None
+                    and not require_admission_before_receipt
+                    and not align_admission_after_scan_boundary
+                    and not hold_after_adapter_issuance)
+                fresh_aligned_zero = r03a_drop or normal_step
+                if fresh_aligned_zero:
                     # Keep real zero output running until one exact native
                     # application is both recent and inside the bind window.
-                    # An extra refresh can consume the watchdog window needed
-                    # to observe repeated dropped receipts in this fault case.
+                    # An extra refresh can move the bind past the selected
+                    # scan phase and consume the native watchdog budget.
                     zero_witness = await self.align_policy_step_launch_window(
                         deadline_ns=deadline, zero_witness=zero_witness,
                         launch_window_ns=(70_000_000, 90_000_000),
@@ -7923,7 +7930,7 @@ class TrainingWorkerIO:
                 # unchanged native 100 ms watchdog before the first POLICY
                 # receipt. Re-anchor with a newly applied zero after alignment;
                 # no SAFE_STOP is emitted after the pending slot is bound.
-                if not r03a_drop:
+                if not fresh_aligned_zero:
                     zero_witness = await self.refresh_zero_before_pending_bind(
                         deadline_ns=deadline)
             self.safety.local_training.set_stream_enabled(False)
