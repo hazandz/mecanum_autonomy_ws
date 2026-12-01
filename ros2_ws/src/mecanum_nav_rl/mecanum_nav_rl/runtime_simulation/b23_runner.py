@@ -7372,7 +7372,28 @@ class TrainingWorkerIO:
                 'received_ns': received_ns, 'application': application,
                 'native_receive_ns':native_receive_ns, 'native_age_ns':native_age_ns}
 
-        applied_zero = await self.until(exact_aligned_zero_application,
+        previous_probe = None
+        def measured_aligned_zero_application():
+            nonlocal previous_probe
+            started = time.monotonic_ns()
+            thread_cpu = time.thread_time_ns()
+            process_cpu = time.process_time_ns()
+            result = exact_aligned_zero_application()
+            completed = time.monotonic_ns()
+            if previous_probe is not None and started - previous_probe[0] >= 5_000_000:
+                self.emit('POLICY_ZERO_APPLICATION_PROBE_GAP', {
+                    'final_publish_sequence': aligned_receipt.final_publish_sequence,
+                    'gap_ns': started - previous_probe[0],
+                    'thread_cpu_ns': thread_cpu - previous_probe[1],
+                    'process_cpu_ns': process_cpu - previous_probe[2],
+                    'probe_wall_ns': completed - started,
+                    'native_age_ns': completed - aligned['native_receive_ns'],
+                    'application_found': result is not None,
+                    'steady_ns': completed})
+            previous_probe = (completed, time.thread_time_ns(), time.process_time_ns())
+            return result
+
+        applied_zero = await self.until(measured_aligned_zero_application,
             deadline_ns=deadline_ns,
             phase='exact post-cutoff SAFE_STOP application in POLICY bind window',
             poll_interval_s=0.0005)
