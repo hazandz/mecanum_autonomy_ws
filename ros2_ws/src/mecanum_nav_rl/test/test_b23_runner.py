@@ -8121,7 +8121,10 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     from mecanum_nav_rl.runtime_simulation.local_training_coordinator import BackendControlAck, B1SnapshotPending
     from rclpy.serialization import serialize_message
     value, clock = worker()
-    value._final_policy_deferral_for = lambda **_kwargs: None
+    def no_live_deferral(**kwargs):
+        assert kwargs['identity'] == (1, 2, 3)
+        return None
+    value._final_policy_deferral_for = no_live_deferral
     if timing == 'r02e_first_slot':
         value.fault_hooks = ('pre_bind_admission_sample',)
     elif timing == 'r02g_close_path':

@@ -8387,7 +8387,8 @@ class TrainingWorkerIO:
             self.check()
             if monitor_live_cutoff:
                 live_retry_boundary = self.retry_live_policy_cutoff_if_due(
-                    step_index=token.step_index, identity=lifecycle_identity(life),
+                    step_index=token.step_index,
+                    identity=(life.episode_generation, life.reset_epoch, life.runtime_generation),
                     last_boundary_ns=live_retry_boundary)
             # Try the newest cutoff and at most one rotating older fallback
             # per event-loop turn. B1 may scan an ever-growing history, so a
