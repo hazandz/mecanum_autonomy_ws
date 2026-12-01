@@ -2985,6 +2985,8 @@ async def drain_final_publication_before_close(
                 wait_for_all_acked, Duration(nanoseconds=remaining_ns))
             if acknowledged is not True:
                 raise TimeoutError('last Safety output was not acknowledged before close')
+            if keep_closing_zero_stream() is zero_stream:
+                return None
             first_snapshot = copy.deepcopy(adapter.last_output)
             if first_snapshot is None or first_snapshot.source not in (
                     CommandEnvelope.SOURCE_POLICY, CommandEnvelope.SOURCE_SAFE_STOP):

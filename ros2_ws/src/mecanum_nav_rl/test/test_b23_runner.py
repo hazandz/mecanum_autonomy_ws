@@ -7524,12 +7524,33 @@ def test_step_close_checks_cutoff_while_waiting_for_latest_policy_receipt():
     calls = []
     def retry():
         calls.append(clock.ns)
+        if len(calls) == 3:
+            adapter.last_output = stop
+    result = asyncio.run(drain_final_publication_before_close(
+        value, adapter, deadline_ns=clock.ns + 100_000_000,
+        maintain_output_until_applied=True, retry_policy_cutoff=retry))
+    assert len(calls) == 3
+    assert result is None
+
+
+def test_step_close_checks_cutoff_during_writer_ack_fence():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    value, clock = worker()
+    policy, stop = CommandEnvelope(), CommandEnvelope()
+    policy.source, stop.source = policy.SOURCE_POLICY, stop.SOURCE_SAFE_STOP
+    calls = []
+    adapter = NS(last_output=policy,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _: calls.append('ack') or True)),
+        set_policy_hold=lambda _: None, set_stream_enabled=lambda _: None)
+    value.final = NS(publication_for_output=lambda _: None)
+    def retry():
+        calls.append('retry')
         adapter.last_output = stop
     result = asyncio.run(drain_final_publication_before_close(
         value, adapter, deadline_ns=clock.ns + 100_000_000,
         maintain_output_until_applied=True, retry_policy_cutoff=retry))
-    assert calls
     assert result is None
+    assert calls == ['ack', 'retry']
 
 
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
