@@ -958,6 +958,21 @@ public:
       }
       if (gate_->WatchdogExpired(timed_decision.steady_now_ns))
       {
+        if (!gate_->Faulted())
+        {
+          EmitStructuredDiagnostic([&]() {
+            gzmsg << "B23_WATCHDOG_INVALIDATED"
+                << " sim_ns=" << now_sim
+                << " iteration=" << info.iterations
+                << " steady_ns=" << timed_decision.steady_now_ns
+                << " last_accepted_ns=" << gate_->LastAcceptedSteadyNs()
+                << " watermark=" << gate_->Watermark()
+                << " front_key=" << (attempted_receipt ? attempted_receipt->key.publish_sequence : 0)
+                << " disposition=" << static_cast<unsigned>(decision.disposition)
+                << " reason=" << decision.reason << std::endl;
+            std::fflush(stdout);
+          });
+        }
         fault_flags_ |= BackendState::FAULT_COMMAND_STALE;
         gate_->Invalidate("actuator_watchdog_expired");
         policy_open_ = false;
@@ -3878,11 +3893,12 @@ private:
         std::fflush(stdout);
       });
     }
+    bool enqueue_accepted = false;
     if (!gate_)
     {
       RecordQueueFault(2, "receipt_gate_enqueue", "gate=missing");
     }
-    else if (!gate_->Enqueue(std::move(facts), receive_ns))
+    else if (!(enqueue_accepted = gate_->Enqueue(std::move(facts), receive_ns)))
     {
       // A callback can race a deliberate fail-closed invalidation (for
       // example UNEXPECTED_PAUSE). That rejection is already represented by
@@ -3893,6 +3909,25 @@ private:
         RecordQueueFault(2, "receipt_gate_enqueue", gate_reason.c_str());
     }
     enqueue_completed_ns = steady_clock_now_();
+    if (msg.source == Receipt::SOURCE_POLICY && gate_ &&
+        (gate_->Faulted() || receive_ns - gate_->LastAcceptedSteadyNs() >= 70'000'000))
+    {
+      const auto front = gate_->FrontReceiptIdentity();
+      EmitStructuredDiagnostic([&]() {
+        gzmsg << "B23_POLICY_RECEIPT_ENQUEUE_RESULT"
+            << " sequence=" << msg.final_publish_sequence
+            << " step=" << msg.step_index
+            << " receive_ns=" << receive_ns
+            << " completed_ns=" << enqueue_completed_ns
+            << " accepted=" << enqueue_accepted
+            << " gate_faulted=" << gate_->Faulted()
+            << " gate_reason=" << gate_->FaultReason()
+            << " watermark=" << gate_->Watermark()
+            << " front_key=" << (front ? front->key.publish_sequence : 0)
+            << std::endl;
+        std::fflush(stdout);
+      });
+    }
     if (msg.source == Receipt::SOURCE_SAFE_STOP &&
         receipt_fault_mode_ == "hold_policy_until_safe_stop" && held_policy_receipt_)
     {
