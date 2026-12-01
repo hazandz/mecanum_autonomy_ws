@@ -9532,9 +9532,6 @@ async def training_child(path):
     io = None
     primary, cleanup_errors, outcome = None, [], None
     try:
-        import sys
-        sink.record('WORKER_THREAD_SWITCH_INTERVAL', {
-            'seconds': sys.getswitchinterval(), 'steady_ns': time.monotonic_ns()})
         document = json.loads(Path(packet['resolved_config']).read_bytes())
         asset = json.loads(Path(packet['asset_manifest']).read_bytes())
         # Nạp/kiểm scenario và khởi tạo B1 trước khi startup mở receipt stream.
@@ -12215,17 +12212,6 @@ def terminal_binding_errors(packet, terminal, parent_record, observed, invocatio
     return errors
 
 
-def run_training_worker(descriptor):
-    """Bound interpreter thread handoff latency in the dedicated worker."""
-    import sys
-    previous_interval = sys.getswitchinterval()
-    try:
-        sys.setswitchinterval(0.001)
-        return asyncio.run(training_child(descriptor))
-    finally:
-        sys.setswitchinterval(previous_interval)
-
-
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description='B2.3 campaign runner với packet/guard capacity-one')
@@ -12246,7 +12232,7 @@ def main(argv=None):
     if args.role == 'prepare': return prepare_packet(args)
     if args.role == 'launch': return launch_packet(args)
     if args.role == 'parent': return asyncio.run(run_parent(args.packet, args.packet_sha256))
-    if args.role == 'worker': return run_training_worker(args.descriptor)
+    if args.role == 'worker': return asyncio.run(training_child(args.descriptor))
     return final_child(args.descriptor)
 
 
