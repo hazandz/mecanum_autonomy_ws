@@ -8190,7 +8190,8 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
             header=NS(stamp=NS(sec=0,nanosec=0))),
         command=None, noisy=None, set_stream_enabled=set_stream_enabled,
         tick=safety_tick,
-        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)),
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True),
+            get_clock=lambda: NS(now=lambda: NS(nanoseconds=value.ros_now()))),
         set_policy_hold=lambda state: (setattr(adapter, 'policy_hold', state), history.append(('hold', state))),
         scan_period_ns=(1_000_000_000 if timing == 'prebind_elapsed_deadline'
             else 100_000_000), physics_step_ns=10_000_000,
@@ -10999,6 +11000,7 @@ def test_policy_safety_tick_retries_immediately_after_deferred_scan_cutoff():
             self.last_tick_ros_ns = 101
 
     adapter = Adapter()
+    adapter.node = NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=io.ros_now())))
     io.safety.local_training = adapter
     current_ros = {'ns':100}
     io.ros_now = lambda: current_ros['ns']
@@ -11067,6 +11069,7 @@ def test_policy_safety_tick_retries_when_first_defer_is_already_past_boundary():
             self.last_tick_ros_ns = 101
 
     adapter = Adapter()
+    adapter.node = NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=io.ros_now())))
     io.safety.local_training = adapter
     receipt = NS(source=1, sequence=8, source_instance_id=32,
         final_publisher_instance_id=35, episode_generation=1, reset_epoch=2,
@@ -11130,6 +11133,7 @@ def test_policy_safety_tick_retries_after_exact_final_publisher_deferral(tmp_pat
             self.last_tick_ros_ns = 100 if self.calls == 1 else 101
 
     adapter = Adapter()
+    adapter.node = NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=io.ros_now())))
     io.safety = NS(local_training=adapter)
     receipt = NS(source=1, sequence=9, source_instance_id=41,
         final_publisher_instance_id=42, episode_generation=5, reset_epoch=6,
@@ -11201,6 +11205,7 @@ def test_policy_safety_tick_does_not_retry_if_exact_receipt_arrives_at_cutoff():
             self.last_tick_ros_ns = 100
 
     adapter = Adapter()
+    adapter.node = NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=io.ros_now())))
     io.safety = NS(local_training=adapter)
     receipt = NS(source=1, sequence=4, source_instance_id=51,
         final_publisher_instance_id=52, episode_generation=8, reset_epoch=9,
@@ -11277,6 +11282,7 @@ def test_policy_cutoff_record_is_consumed_while_waiting_for_later_receipt(tmp_pa
             self.last_tick_ros_ns = 101 if self.calls == 1 else 202
 
     adapter = Adapter()
+    adapter.node = NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=io.ros_now())))
     io.safety = NS(local_training=adapter)
     receipt = NS(source=FinalIssuedCommandReceipt.SOURCE_POLICY, sequence=6,
         source_instance_id=71, final_publisher_instance_id=72,
@@ -11681,3 +11687,51 @@ def test_prime_bind_zero_once_only_in_early_post_cutoff_window():
     adapter.stream_enabled = False
     assert prime_bind_zero_if_due(adapter, 1_110_000_000, 1_000_000_000, 10) == 10
     assert calls == ['tick']
+
+
+def test_policy_retry_waits_for_safety_clock_not_only_worker_clock():
+    io = object.__new__(TrainingWorkerIO)
+    io.events = []
+    io.deadline_ns = 1000
+    io.now = lambda: 100
+    io.ros_now = lambda: 101
+    io.emit = lambda name, facts: io.events.append((name, facts))
+    io.descriptor = {'run_id': 'dual-clock', 'session_id': 'session', 'run_root': '/unused'}
+    io.policy_source_id = 31
+    io.ingress = NS(lifecycle=NS(episode_generation=1, reset_epoch=2, runtime_generation=3))
+    safety_ros = {'ns': 100}
+    class Adapter:
+        def __init__(self):
+            self.last_tick_ros_ns = 80
+            self._last_deferred_scan_cutoff_ns = None
+            self.lock = threading.RLock()
+            self.calls = 0
+            self.node = NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=safety_ros['ns'])))
+        def tick(self):
+            self.calls += 1
+            if self.calls == 1:
+                self._last_deferred_scan_cutoff_ns = 100
+                return
+            assert safety_ros['ns'] > 100, 'Safety clock is still on the cutoff'
+            self.last_tick_ros_ns = safety_ros['ns']
+    adapter = Adapter()
+    io.safety = NS(local_training=adapter)
+    receipt = NS(source=1, sequence=7, source_instance_id=31,
+        final_publisher_instance_id=34, episode_generation=1, reset_epoch=2,
+        runtime_generation=3)
+    io.final = NS(publisher_instance_id=34,
+        publication_for_source_sequence=lambda **kwargs: receipt if adapter.calls >= 2 else None)
+    async def until(predicate, *, deadline_ns, phase, **kwargs):
+        if phase == 'post-cutoff physics time for immediate POLICY Safety tick':
+            assert predicate() is None
+            safety_ros['ns'] = 101
+            value = predicate()
+            assert value is not None
+            return value
+        assert phase == 'exact POLICY receipt or pinned publisher cutoff evidence'
+        return predicate()
+    io.until = until
+    result = asyncio.run(io.tick_policy_after_deferred_scan_cutoff(
+        deadline_ns=900, step_index=7, sample_sequence=42))
+    assert result is receipt
+    assert adapter.calls == 2

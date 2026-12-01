@@ -7679,10 +7679,12 @@ class TrainingWorkerIO:
 
             def crossed_boundary():
                 current_ros_ns = self.ros_now()
-                return current_ros_ns if current_ros_ns > boundary_ns else None
+                safety_ros_ns = adapter.node.get_clock().now().nanoseconds
+                return (current_ros_ns if current_ros_ns > boundary_ns
+                        and safety_ros_ns > boundary_ns else None)
 
-            current_ros_ns = self.ros_now()
-            crossed_ros_ns = (current_ros_ns if current_ros_ns > boundary_ns else
+            current_ros_ns = crossed_boundary()
+            crossed_ros_ns = (current_ros_ns if current_ros_ns is not None else
                 await self.until(crossed_boundary, deadline_ns=deadline_ns,
                     phase='post-cutoff physics time for immediate POLICY Safety tick'))
             with adapter.lock:
