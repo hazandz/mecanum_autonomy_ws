@@ -8179,6 +8179,14 @@ class TrainingWorkerIO:
             except Exception:
                 pass
             raise
+        self.emit('POLICY_INPUT_DELIVERY_TIMING', {
+            'step_index': token.step_index,
+            'sample_sequence': target_sample_sequence,
+            'ack_observed_ns': ack.observed_steady_ns,
+            'command_received_ns': getattr(self.safety.local_training, 'command_received', None),
+            'admission_received_ns': getattr(self.safety.local_training, 'noisy_received', None),
+            'steady_ns': self.now(),
+        })
         if not align_admission_after_scan_boundary and not policy_candidate_published:
             # The exact post-ACK admission is now in Safety. Issue at this
             # observed ROS time instead of waiting for another scan phase while
