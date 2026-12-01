@@ -7572,6 +7572,42 @@ class TrainingWorkerIO:
                 return row
         return None
 
+    def retry_live_policy_cutoff_if_due(self, *, step_index, identity, last_boundary_ns):
+        """Re-evaluate the real Safety selector after a later publisher cutoff."""
+        from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+        from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
+        row = self._final_policy_deferral_for(
+            step_index=step_index, identity=identity, after_boundary_ns=last_boundary_ns)
+        if row is None:
+            return last_boundary_ns
+        boundary = row['facts']['boundary_ns']
+        if boundary <= last_boundary_ns:
+            return last_boundary_ns
+        adapter = self.safety.local_training
+        if (self.ros_now() <= boundary
+                or adapter.node.get_clock().now().nanoseconds <= boundary):
+            return last_boundary_ns
+        with adapter.lock:
+            life = self.ingress.lifecycle
+            command = adapter.command
+            if (not adapter.stream_enabled or adapter.policy_hold or life is None
+                    or (life.episode_generation, life.reset_epoch, life.runtime_generation) != tuple(identity)
+                    or command is None or command.source != FinalIssuedCommandReceipt.SOURCE_POLICY
+                    or command.sequence != step_index or command.source_instance_id != self.policy_source_id
+                    or (command.episode_generation, command.reset_epoch, command.runtime_generation) != tuple(identity)):
+                return boundary
+            receipt = self.final.publication_for_source_sequence(
+                source=FinalIssuedCommandReceipt.SOURCE_POLICY, sequence=step_index)
+            if (receipt is not None and receipt.source_instance_id == self.policy_source_id
+                    and (receipt.episode_generation, receipt.reset_epoch, receipt.runtime_generation) == tuple(identity)
+                    and stamp_ns(receipt.header.stamp) > boundary):
+                return boundary
+            adapter.tick()
+            self.emit('LIVE_POLICY_SAFETY_TICK_AFTER_CUTOFF', {
+                'step_index': step_index, 'boundary_ns': boundary,
+                'steady_ns': self.now(), 'ros_ns': self.ros_now()})
+        return boundary
+
     async def tick_policy_after_deferred_scan_cutoff(self, *, deadline_ns,
             step_index, sample_sequence):
         """Retry the same Safety tick at the first post-cutoff physics time.
@@ -8341,8 +8377,18 @@ class TrainingWorkerIO:
         cutoff_fallback_cursor = 0
         recent_pending_cutoff = None
         emitted_pending_cutoff_reasons = set()
+        live_retry_boundary = (stamp_ns(envelope.header.stamp)
+            // self.safety.local_training.scan_period_ns) * self.safety.local_training.scan_period_ns
+        monitor_live_cutoff = (not active_hooks and measurement_fault_case is None
+            and after_policy_applied is None and before_pending_bind is None
+            and not prebind_admission and not align_admission_after_scan_boundary
+            and not require_admission_before_receipt)
         while self.now() < deadline:
             self.check()
+            if monitor_live_cutoff:
+                live_retry_boundary = self.retry_live_policy_cutoff_if_due(
+                    step_index=token.step_index, identity=lifecycle_identity(life),
+                    last_boundary_ns=live_retry_boundary)
             # Try the newest cutoff and at most one rotating older fallback
             # per event-loop turn. B1 may scan an ever-growing history, so a
             # full sweep while the newest adjacent receipt is pending can hold

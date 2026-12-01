@@ -8121,6 +8121,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     from mecanum_nav_rl.runtime_simulation.local_training_coordinator import BackendControlAck, B1SnapshotPending
     from rclpy.serialization import serialize_message
     value, clock = worker()
+    value._final_policy_deferral_for = lambda **_kwargs: None
     if timing == 'r02e_first_slot':
         value.fault_hooks = ('pre_bind_admission_sample',)
     elif timing == 'r02g_close_path':
@@ -11714,3 +11715,43 @@ def test_policy_retry_waits_for_safety_clock_not_only_worker_clock():
         deadline_ns=900, step_index=7, sample_sequence=42))
     assert result is receipt
     assert adapter.calls == 2
+
+
+def test_live_policy_cutoff_retry_checks_clocks_identity_and_receipt():
+    from builtin_interfaces.msg import Time
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+    io = object.__new__(TrainingWorkerIO)
+    clock = {'worker': 201, 'safety': 200}
+    calls = []
+    adapter = NS(lock=threading.RLock(), stream_enabled=True, policy_hold=False,
+        node=NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=clock['safety']))),
+        tick=lambda: calls.append('tick'))
+    io.safety = NS(local_training=adapter)
+    io.ros_now = lambda: clock['worker']
+    io.now = lambda: 500
+    io.policy_source_id = 31
+    io.ingress = NS(lifecycle=NS(episode_generation=1, reset_epoch=2, runtime_generation=3))
+    adapter.command = NS(source=1, sequence=7, source_instance_id=31,
+        episode_generation=1, reset_epoch=2, runtime_generation=3)
+    io.emit = lambda name, facts: calls.append((name, facts))
+    io._final_policy_deferral_for = lambda **kwargs: {'facts': {'boundary_ns': 200}}
+    receipt = FinalIssuedCommandReceipt()
+    receipt.header.stamp = Time(nanosec=199)
+    receipt.source = receipt.SOURCE_POLICY
+    receipt.sequence = 7
+    receipt.source_instance_id = 31
+    receipt.episode_generation, receipt.reset_epoch, receipt.runtime_generation = 1, 2, 3
+    io.final = NS(publication_for_source_sequence=lambda **kwargs: receipt)
+    assert io.retry_live_policy_cutoff_if_due(step_index=7, identity=(1,2,3), last_boundary_ns=100) == 100
+    assert not calls
+    clock['safety'] = 201
+    assert io.retry_live_policy_cutoff_if_due(step_index=7, identity=(1,2,3), last_boundary_ns=100) == 200
+    assert calls[0] == 'tick'
+    calls.clear()
+    receipt.header.stamp = Time(nanosec=201)
+    assert io.retry_live_policy_cutoff_if_due(step_index=7, identity=(1,2,3), last_boundary_ns=100) == 200
+    assert not calls
+    receipt.header.stamp = Time(nanosec=199)
+    adapter.policy_hold = True
+    assert io.retry_live_policy_cutoff_if_due(step_index=7, identity=(1,2,3), last_boundary_ns=100) == 200
+    assert not calls
