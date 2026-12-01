@@ -1517,6 +1517,8 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
         assert phase=='exact post-cutoff SAFE_STOP application in POLICY bind window'
         # The selected receipt was admitted with 90 ms left; the exact applied
         # status is observed at 70 ms, inside the unchanged required window.
+        worker.native_safe_stop_ingress_for_receipt = lambda _receipt: pytest.fail(
+            'the selected exact native record must not be reparsed during application wait')
         clock.update(ros_ns=4_430_000_000,steady_ns=600)
         return predicate()
 

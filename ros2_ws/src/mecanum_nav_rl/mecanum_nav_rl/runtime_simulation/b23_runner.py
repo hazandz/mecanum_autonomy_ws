@@ -7313,11 +7313,9 @@ class TrainingWorkerIO:
             applied = application.get('state')
             received_ns = application.get('received_ns')
             latest = self.ingress.backend_state
-            native_ingress = self.native_safe_stop_ingress_for_receipt(aligned_receipt)
-            try:
-                native_receive_ns = int(native_ingress['fields']['receive_ns'])
-            except (TypeError, KeyError, ValueError):
-                return None
+            # Exact native ingress and receive timestamp were already
+            # validated for this receipt when it was selected above.
+            native_receive_ns = aligned['native_receive_ns']
             observed_ns = self.now()
             native_age_ns = observed_ns - native_receive_ns
             # A selected receipt cannot become a fresh bind witness once its
