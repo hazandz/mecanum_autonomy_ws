@@ -7344,7 +7344,8 @@ class TrainingWorkerIO:
             # refreshing the absolute preparation deadline.
             return await self.align_policy_step_launch_window(
                 deadline_ns=deadline_ns, zero_witness=zero_witness,
-                launch_window_ns=launch_window_ns, force_alignment=True)
+                launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
+                force_alignment=True)
         remaining_after_application = policy_bind_launch_window_remaining_ns(
             self.ros_now(), period_ns)
         if not policy_bind_launch_window_ready(
@@ -7366,7 +7367,7 @@ class TrainingWorkerIO:
             # window or extend the deadline.
             return await self.align_policy_step_launch_window(
                 deadline_ns=deadline_ns, zero_witness=applied_zero,
-                launch_window_ns=launch_window_ns)
+                launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns)
         self.emit('POLICY_STEP_BIND_WINDOW_ZERO_APPLIED', {
             'source_sequence': aligned_receipt.source_sequence,
             'final_publish_sequence': aligned_receipt.final_publish_sequence,

@@ -1629,7 +1629,8 @@ def test_policy_bind_realigns_after_exact_zero_application_is_observed_late(
     witness={'receipt':old,'state':state(1,3_420_000_000,342),'received_ns':90}
     result=asyncio.run(worker.align_policy_step_launch_window(
         deadline_ns=deadline,zero_witness=witness,
-        launch_window_ns=(40_000_000, 60_000_000)))
+        launch_window_ns=(40_000_000, 60_000_000),
+        receipt_window_ns=(55_000_000, 65_000_000)))
     assert result['receipt'] is second
     assert result['state'] is second_state
     assert result['received_ns']==550
@@ -1648,6 +1649,8 @@ def test_policy_bind_realigns_after_exact_zero_application_is_observed_late(
     assert events[1][1]['final_publish_sequence']==2
     assert events[3][1]['remaining_to_cutoff_ns']==50_000_000
     assert events[3][1]['final_publish_sequence']==3
+    assert events[0][1]['receipt_selection_window_ns']==[55_000_000,65_000_000]
+    assert events[2][1]['receipt_selection_window_ns']==[55_000_000,65_000_000]
     assert worker._native_safe_stop_ingress[('77','2','2','3540000000')]['fields']['receive_ns']=='201'
     assert worker._native_safe_stop_ingress[('77','3','3','3640000000')]['fields']['receive_ns']=='501'
 
