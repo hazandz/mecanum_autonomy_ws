@@ -4936,6 +4936,32 @@ class TrainingWorkerIO:
             if state.fault_flags not in expected_flags:
                 raise RuntimeError('native fault flags=' + str(state.fault_flags))
 
+    def emit_policy_delivery_failure(self, *, phase, step_index, target_sample_sequence,
+                                     expected_token, error):
+        """Ghi trạng thái input thật khi chờ Safety thất bại, không ghi token."""
+        adapter = self.safety.local_training
+        with adapter.lock:
+            command, noisy = adapter.command, adapter.noisy
+            facts = {
+                'phase': phase, 'step_index': step_index,
+                'target_sample_sequence': target_sample_sequence,
+                'command_sequence': getattr(command, 'sequence', None),
+                'command_source_instance_id': getattr(command, 'source_instance_id', None),
+                'command_received_ns': getattr(adapter, 'command_received', None),
+                'noisy_sample_sequence': getattr(noisy, 'sample_sequence', None),
+                'noisy_admission_state': getattr(noisy, 'admission_state', None),
+                'noisy_received_ns': getattr(adapter, 'noisy_received', None),
+                'expected_token_matches': (noisy is not None and
+                    bytes(noisy.admission_token) == bytes(expected_token)),
+                'producer_sample_sequence': self.ingress.last_published_sample_sequence,
+                'producer_admission_state': self.ingress.last_published_admission_state,
+                'stream_enabled': adapter.stream_enabled, 'policy_hold': adapter.policy_hold,
+                'safety_ros_ns': adapter.node.get_clock().now().nanoseconds,
+                'worker_ros_ns': self.ros_now(), 'steady_ns': self.now(),
+                'error': repr(error),
+            }
+        self.emit('POLICY_INPUT_DELIVERY_FAILED', facts)
+
     async def until(self, predicate, *, deadline_ns, phase, expected_native_fault_flags=None,
             poll_interval_s=0.002):
         if (type(poll_interval_s) not in (int, float) or poll_interval_s <= 0
@@ -8009,11 +8035,20 @@ class TrainingWorkerIO:
                 envelope.header.stamp = self._time_msg(issue_stamp_ns)
             self.policy_publisher.publish(envelope)
             b1.record_issuance(envelope, action_barrier_ns=barrier)
-            await self.until(lambda: self.safety.local_training.command
-                if self.safety.local_training.command is not None
-                and self.safety.local_training.command.sequence == token.step_index
-                and self.safety.local_training.command.source_instance_id == self.policy_source_id else None,
-                deadline_ns=deadline, phase='actual adapter issuance delivered to Safety')
+            try:
+                await self.until(lambda: self.safety.local_training.command
+                    if self.safety.local_training.command is not None
+                    and self.safety.local_training.command.sequence == token.step_index
+                    and self.safety.local_training.command.source_instance_id == self.policy_source_id else None,
+                    deadline_ns=deadline, phase='actual adapter issuance delivered to Safety')
+            except Exception as error:
+                try:
+                    self.emit_policy_delivery_failure(phase='candidate', step_index=token.step_index,
+                        target_sample_sequence=target_sample_sequence,
+                        expected_token=ack.response.pending_admission_token, error=error)
+                except Exception:
+                    pass
+                raise
 
         if align_admission_after_scan_boundary:
             # Hold native admission until one actual post-ACK producer sample
@@ -8081,12 +8116,21 @@ class TrainingWorkerIO:
                     and not hold_after_adapter_issuance):
                 await publish_policy_candidate(refresh_stamp=True)
                 policy_candidate_published = True
-        await self.until(lambda: self.safety.local_training.noisy if self.safety.local_training.noisy is not None
-            and self.safety.local_training.noisy.sample_sequence == target_sample_sequence
-            and self.safety.local_training.noisy.admission_state == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
-            and bytes(self.safety.local_training.noisy.admission_token) == bytes(ack.response.pending_admission_token)
-            and self.ingress.last_published_sample_sequence == target_sample_sequence
-            else None, deadline_ns=deadline, phase='post-ACK admission delivered to Safety')
+        try:
+            await self.until(lambda: self.safety.local_training.noisy if self.safety.local_training.noisy is not None
+                and self.safety.local_training.noisy.sample_sequence == target_sample_sequence
+                and self.safety.local_training.noisy.admission_state == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
+                and bytes(self.safety.local_training.noisy.admission_token) == bytes(ack.response.pending_admission_token)
+                and self.ingress.last_published_sample_sequence == target_sample_sequence
+                else None, deadline_ns=deadline, phase='post-ACK admission delivered to Safety')
+        except Exception as error:
+            try:
+                self.emit_policy_delivery_failure(phase='admission', step_index=token.step_index,
+                    target_sample_sequence=target_sample_sequence,
+                    expected_token=ack.response.pending_admission_token, error=error)
+            except Exception:
+                pass
+            raise
         if not align_admission_after_scan_boundary and not policy_candidate_published:
             # The exact post-ACK admission is now in Safety. Issue at this
             # observed ROS time instead of waiting for another scan phase while

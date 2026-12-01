@@ -11793,3 +11793,26 @@ def test_r03a_uses_recent_exact_aligned_zero_without_extra_refresh():
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
     assert events == ['freeze', ('align', True, 20_000_000, (80_000_000, 99_000_000)),
                       ('stream', False), 'begin']
+
+
+def test_policy_delivery_failure_snapshot_reports_input_binding_without_token_bytes():
+    io = object.__new__(TrainingWorkerIO)
+    captured = []
+    io.now = lambda: 123
+    io.ros_now = lambda: 456
+    io.emit = lambda name, facts: captured.append((name, facts))
+    token = bytes([7]) * 16
+    io.safety = NS(local_training=NS(lock=threading.RLock(),
+        command=NS(sequence=9, source_instance_id=42),
+        noisy=NS(sample_sequence=12, admission_state=2, admission_token=token),
+        stream_enabled=False, policy_hold=True,
+        node=NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=455)))))
+    io.ingress = NS(last_published_sample_sequence=12, last_published_admission_state=2)
+    io.emit_policy_delivery_failure(phase='candidate', step_index=9,
+        target_sample_sequence=12, expected_token=token, error=RuntimeError('native fault flags=4'))
+    name, facts = captured[0]
+    assert name == 'POLICY_INPUT_DELIVERY_FAILED'
+    assert (facts['phase'], facts['step_index'], facts['command_sequence'],
+            facts['noisy_sample_sequence'], facts['expected_token_matches']) == ('candidate',9,9,12,True)
+    assert facts['safety_ros_ns'] == 455 and facts['worker_ros_ns'] == 456
+    assert repr(token) not in repr(facts)
