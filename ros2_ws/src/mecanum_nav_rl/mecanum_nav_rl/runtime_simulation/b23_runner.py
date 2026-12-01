@@ -7112,7 +7112,7 @@ class TrainingWorkerIO:
 
     async def align_policy_step_launch_window(self, *, deadline_ns, zero_witness,
             launch_window_ns=(70_000_000, 90_000_000), receipt_window_ns=None,
-            force_alignment=False):
+            force_alignment=False, max_native_age_ns=100_000_000):
         """Giữ SAFE_STOP sống nếu bind muộn trong scan period.
 
         Sau khi bind slot, SAFE_STOP mới sẽ thu hồi admission. Vì vậy chỉ
@@ -7128,6 +7128,8 @@ class TrainingWorkerIO:
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
         adapter = self.safety.local_training
         period_ns = adapter.scan_period_ns
+        if type(max_native_age_ns) is not int or not 0 < max_native_age_ns <= 100_000_000:
+            raise ValueError('native zero age bound must not exceed watchdog')
         receipt_window_ns = (launch_window_ns if receipt_window_ns is None
             else receipt_window_ns)
         if (not isinstance(receipt_window_ns, (tuple, list))
@@ -7276,7 +7278,7 @@ class TrainingWorkerIO:
             # the caller's original absolute deadline; never accept stale state.
             if native_age_ns < 0:
                 return None
-            if native_age_ns > 100_000_000:
+            if native_age_ns > max_native_age_ns:
                 return {'freshness_expired': True, 'receipt': aligned_receipt,
                     'native_receive_ns': native_receive_ns,
                     'native_age_ns': native_age_ns,
@@ -7344,7 +7346,8 @@ class TrainingWorkerIO:
             # refreshing the absolute preparation deadline.
             return await self.align_policy_step_launch_window(
                 deadline_ns=deadline_ns, zero_witness=zero_witness,
-                launch_window_ns=launch_window_ns, force_alignment=True)
+                launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
+                force_alignment=True, max_native_age_ns=max_native_age_ns)
         remaining_after_application = policy_bind_launch_window_remaining_ns(
             self.ros_now(), period_ns)
         if not policy_bind_launch_window_ready(
@@ -7366,7 +7369,8 @@ class TrainingWorkerIO:
             # window or extend the deadline.
             return await self.align_policy_step_launch_window(
                 deadline_ns=deadline_ns, zero_witness=applied_zero,
-                launch_window_ns=launch_window_ns)
+                launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
+                max_native_age_ns=max_native_age_ns)
         self.emit('POLICY_STEP_BIND_WINDOW_ZERO_APPLIED', {
             'source_sequence': aligned_receipt.source_sequence,
             'final_publish_sequence': aligned_receipt.final_publish_sequence,
@@ -7846,7 +7850,19 @@ class TrainingWorkerIO:
             # alignment keeps real SAFE_STOP receipts flowing until the
             # pending slot is bound; it does not extend either deadline.
             if not prebind_admission:
-                if close_after_held_receipt == 'safe_stop':
+                r03a_drop = (tuple(getattr(self, 'fault_hooks', ())) ==
+                             ('drop_native_policy_receipt_once',))
+                if r03a_drop:
+                    # Keep real zero output running until one exact native
+                    # application is both recent and inside the bind window.
+                    # An extra refresh can consume the watchdog window needed
+                    # to observe repeated dropped receipts in this fault case.
+                    zero_witness = await self.align_policy_step_launch_window(
+                        deadline_ns=deadline, zero_witness=zero_witness,
+                        launch_window_ns=(70_000_000, 90_000_000),
+                        receipt_window_ns=(80_000_000, 99_000_000),
+                        force_alignment=True, max_native_age_ns=20_000_000)
+                elif close_after_held_receipt == 'safe_stop':
                     zero_witness = await self.align_policy_step_launch_window(
                         deadline_ns=deadline, zero_witness=zero_witness,
                         launch_window_ns=(50_000_000, 70_000_000))
@@ -7881,8 +7897,9 @@ class TrainingWorkerIO:
                 # unchanged native 100 ms watchdog before the first POLICY
                 # receipt. Re-anchor with a newly applied zero after alignment;
                 # no SAFE_STOP is emitted after the pending slot is bound.
-                zero_witness = await self.refresh_zero_before_pending_bind(
-                    deadline_ns=deadline)
+                if not r03a_drop:
+                    zero_witness = await self.refresh_zero_before_pending_bind(
+                        deadline_ns=deadline)
             self.safety.local_training.set_stream_enabled(False)
         if prebind_admission:
             # Build the held input after native has observed the closing

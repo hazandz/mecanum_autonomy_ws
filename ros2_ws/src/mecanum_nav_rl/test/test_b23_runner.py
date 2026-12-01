@@ -11758,3 +11758,38 @@ def test_live_policy_cutoff_retry_checks_clocks_identity_and_receipt():
     adapter.policy_hold = True
     assert io.retry_live_policy_cutoff_if_due(step_index=7, identity=(1,2,3), last_boundary_ns=100) == 200
     assert not calls
+
+
+def test_r03a_uses_recent_exact_aligned_zero_without_extra_refresh():
+    from builtin_interfaces.msg import Time
+    value, clock = worker()
+    events = []
+    value.fault_hooks = ('drop_native_policy_receipt_once',)
+    async def freeze_step_streams(*, deadline_ns):
+        events.append('freeze')
+        return {'witness': 'initial'}
+    async def align_policy_window(*, deadline_ns, zero_witness, launch_window_ns,
+                                  receipt_window_ns=None, force_alignment=False,
+                                  max_native_age_ns=100_000_000):
+        events.append(('align', force_alignment, max_native_age_ns, receipt_window_ns))
+        return {'witness': 'exact-native-applied-zero'}
+    async def refresh_zero(*, deadline_ns, zero_witness=None):
+        events.append('refresh')
+        raise AssertionError('R03a must not delay the freshly applied zero with another refresh')
+    value.freeze_step_streams = freeze_step_streams
+    value.align_policy_step_launch_window = align_policy_window
+    value.refresh_zero_before_pending_bind = refresh_zero
+    value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
+        set_stream_enabled=lambda enabled: events.append(('stream', enabled))))
+    value.ingress.lifecycle = NS(barrier_stamp=Time())
+    value.ros_now = lambda: 1_020_000_000
+    class BindReached(Exception):
+        pass
+    class B1:
+        def begin_step(self):
+            events.append('begin')
+            raise BindReached
+    with pytest.raises(BindReached):
+        asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
+    assert events == ['freeze', ('align', True, 20_000_000, (80_000_000, 99_000_000)),
+                      ('stream', False), 'begin']
