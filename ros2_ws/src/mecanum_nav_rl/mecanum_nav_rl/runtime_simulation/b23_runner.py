@@ -7884,10 +7884,10 @@ class TrainingWorkerIO:
                         and close_after_held_receipt is None
                         and policy_bind_launch_window_remaining_ns(
                             self.ros_now(), self.safety.local_training.scan_period_ns)
-                            < 70_000_000):
+                            < 80_000_000):
                     zero_witness = await self.align_policy_step_launch_window(
                         deadline_ns=deadline, zero_witness=zero_witness,
-                        launch_window_ns=(70_000_000, 90_000_000),
+                        launch_window_ns=(80_000_000, 90_000_000),
                         receipt_window_ns=(80_000_000, 99_000_000),
                         prime_early_zero=True)
             self.safety.local_training.set_stream_enabled(False)
