@@ -7523,7 +7523,7 @@ def test_freeze_step_streams_keeps_zero_receipts_alive_under_native_watchdog(las
         applied_final_publisher_instance_id=55, local_zero_override=False,
         applied_receipt_valid=True, paused=False, applied_physics_iteration=304,
         applied_sim_stamp=NS(sec=3,nanosec=40_000_000))
-    adapter = NS(safe_stop_sequence=7, stream_enabled=True,
+    adapter = NS(safe_stop_sequence=7, stream_enabled=True, lock=threading.RLock(),
         last_output=NS(source=source, source_instance_id=44, sequence=7,
         header=NS(stamp=NS(sec=3,nanosec=40_000_000)),
         twist=NS(linear=NS(x=0., y=0., z=0.), angular=NS(x=0., y=0., z=0.))),
@@ -7700,7 +7700,7 @@ def test_freeze_step_streams_recovers_from_coalesced_exact_safe_stop_receipt():
         physics_iteration=305, applied_sim_stamp=NS(sec=3, nanosec=50_000_000),
         header=NS(stamp=NS(sec=3, nanosec=50_000_000)))
     calls, events, watermark = [], [], [9]
-    adapter = NS(safe_stop_sequence=7,
+    adapter = NS(safe_stop_sequence=7, lock=threading.RLock(),
         last_output=NS(source=CommandEnvelope.SOURCE_SAFE_STOP, source_instance_id=44, sequence=7,
             header=NS(stamp=NS(sec=3,nanosec=40_000_000))),
         set_policy_hold=lambda hold: calls.append(('hold', hold)),
@@ -7879,7 +7879,7 @@ def test_freeze_step_streams_uses_retained_exact_application_when_latest_status_
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
     value, clock = worker()
     calls, events = [], []
-    adapter = NS(safe_stop_sequence=7,
+    adapter = NS(safe_stop_sequence=7, lock=threading.RLock(),
         last_output=NS(source=CommandEnvelope.SOURCE_SAFE_STOP, source_instance_id=44, sequence=7,
             header=NS(stamp=NS(sec=3,nanosec=40_000_000))),
         set_policy_hold=lambda hold: calls.append(('hold', hold)),
@@ -11827,3 +11827,41 @@ def test_policy_delivery_failure_snapshot_reports_input_binding_without_token_by
             facts['noisy_sample_sequence'], facts['expected_token_matches']) == ('candidate',9,9,12,True)
     assert facts['safety_ros_ns'] == 455 and facts['worker_ros_ns'] == 456
     assert repr(token) not in repr(facts)
+
+
+def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    import mecanum_nav_rl.runtime_simulation.b23_runner as runner
+    value, clock = worker()
+    calls = []
+    policy = CommandEnvelope()
+    policy.source = CommandEnvelope.SOURCE_POLICY
+    stop = CommandEnvelope()
+    stop.source = CommandEnvelope.SOURCE_SAFE_STOP
+    class Adapter:
+        def __init__(self):
+            self.lock = threading.RLock()
+            self.last_output = policy
+            self.safe_stop_sequence = 0
+            self.policy_hold = False
+        def set_policy_hold(self, hold):
+            if not hold and self.policy_hold and not self.lock._is_owned():
+                self.last_output = stop
+                calls.append('timer-emitted-zero')
+            self.policy_hold = hold
+            calls.append(('hold', hold))
+        def tick(self):
+            calls.append('tick')
+    adapter = Adapter()
+    value.safety = NS(local_training=adapter)
+    value.ingress.pending_ack = None
+    class DrainReached(Exception):
+        pass
+    async def drain(io, current, **kwargs):
+        assert current.last_output is policy
+        assert current.policy_hold is False
+        raise DrainReached
+    monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
+    with pytest.raises(DrainReached):
+        asyncio.run(value.freeze_step_streams(deadline_ns=clock.ns + 1_000_000_000))
+    assert 'timer-emitted-zero' not in calls

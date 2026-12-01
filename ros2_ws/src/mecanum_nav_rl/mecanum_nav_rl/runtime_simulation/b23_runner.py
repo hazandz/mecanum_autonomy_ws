@@ -6910,12 +6910,21 @@ class TrainingWorkerIO:
         """
         from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
         adapter = self.safety.local_training
-        previous_safe_stop = adapter.safe_stop_sequence
-        adapter.set_policy_hold(True)
+        # Chọn output và hold trong cùng lock với timer Safety. Không mở lại
+        # POLICY cũ sau khi timer đã kịp phát SAFE_STOP và thu hồi admission.
+        with adapter.lock:
+            previous_safe_stop = adapter.safe_stop_sequence
+            last_output = adapter.last_output
+            already_zero_safe_stop = is_zero_safe_stop_output(last_output)
+            maintain_policy_output = (last_output is not None
+                and not already_zero_safe_stop
+                and last_output.source == CommandEnvelope.SOURCE_POLICY)
+            adapter.set_policy_hold(not maintain_policy_output)
         # Keep the already-bound slot's SafetyInput fresh while the reliable
         # final-output writer is fenced below. This republishes only the same
-        # current admission token from newer producer samples; policy hold
-        # prevents another POLICY command. Without this refresh, the bounded
+        # current admission token from newer producer samples. A POLICY output
+        # is retained only while its exact native application is drained.
+        # Without this refresh, the bounded
         # writer-ACK drain can age the retained 250 ms admission past its
         # contract before the closing inhibited input reaches the backend.
         if (getattr(self.ingress, 'pending_ack', None) is not None
@@ -6923,15 +6932,11 @@ class TrainingWorkerIO:
                     == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
                 and not getattr(self.ingress, 'admission_publication_enabled', False)):
             self.ingress.resume_admission_publication()
-        last_output = adapter.last_output
-        already_zero_safe_stop = is_zero_safe_stop_output(last_output)
         if last_output is not None and not already_zero_safe_stop:
-            maintain_policy_output = last_output.source == CommandEnvelope.SOURCE_POLICY
             if maintain_policy_output:
                 # Hold this committed slot's existing candidate while its
                 # latest final receipt reaches native. No new POLICY issuance
                 # can occur before freeze_step_streams returns.
-                adapter.set_policy_hold(False)
                 # Đánh giá lại ngay khi bắt đầu drain. Nếu đợi tick kế tiếp
                 # và tick đó rơi sát scan cutoff, publisher có thể hoãn quá
                 # cửa sổ watchdog. tick() vẫn kiểm TTL, cutoff và limiter.
