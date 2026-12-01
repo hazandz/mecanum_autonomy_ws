@@ -252,6 +252,20 @@ def test_safety_executor_waits_for_ready_timer_instead_of_zero_timeout_polling(m
     assert calls == [None]
 
 
+def test_worker_switch_interval_is_scoped_and_restored_on_error(monkeypatch):
+    import sys
+    original = sys.getswitchinterval()
+    observed = []
+    async def failing_child(_descriptor):
+        observed.append(sys.getswitchinterval())
+        raise RuntimeError('worker failed')
+    monkeypatch.setattr(runner_module, 'training_child', failing_child)
+    with pytest.raises(RuntimeError, match='worker failed'):
+        runner_module.run_training_worker('descriptor')
+    assert observed == [0.001]
+    assert sys.getswitchinterval() == original
+
+
 def test_worker_async_task_snapshot_captures_suspended_production_task():
     async def blocked_worker():
         release = asyncio.Event()
