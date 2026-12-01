@@ -66,6 +66,10 @@ class SafetySupervisorNode(Node):
             self._local_training_last_callback_cpu_ns = None
             self._local_training_callback_stats_lock = threading.Lock()
             self._local_training_callback_stats = {}
+            # Admission và candidate phải tới Safety trong cửa sổ watchdog
+            # sau bind. Tách khỏi hàng callback telemetry tần số cao; adapter
+            # vẫn khóa cập nhật và chọn lệnh theo cùng contract.
+            self._local_training_policy_input_group = MutuallyExclusiveCallbackGroup()
             for message_type, topic, callback, qos in (
                 (CommandEnvelope, '/mecanum/cmd_policy', self.local_training.on_command, reliable),
                 (LaserScan, '/scan', self.local_training.on_scan, sensor),
@@ -73,8 +77,12 @@ class SafetySupervisorNode(Node):
                 (LocalTrainingSafetyInput, '/mecanum/local_training/safety_input', self.local_training.on_safety_input, reliable),
                 (SimulationContactState, '/mecanum/local_training/backend_state', self.local_training.on_backend, backend),
             ):
+                group = (self._local_training_policy_input_group
+                         if message_type in (CommandEnvelope, LocalTrainingSafetyInput)
+                         else None)
                 self.create_subscription(message_type, topic,
-                    self._profile_local_training_callback(topic, callback), qos)
+                    self._profile_local_training_callback(topic, callback), qos,
+                    callback_group=group)
             period_ns = int(local_training_context['profile']['safety_period_ms']) * 1_000_000
             if period_ns <= 0 or period_ns % 2:
                 raise ValueError('LOCAL_TRAINING Safety period must be a positive even nanosecond value')

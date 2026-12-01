@@ -756,8 +756,8 @@ class Node:
     def get_clock(self): return NS(now=lambda: NS(nanoseconds=self.ros_now_ns))
     def declare_parameter(self, name, value=None): self.params.setdefault(name, value)
     def create_publisher(self, *args): return NS(publish=lambda msg: None)
-    def create_subscription(self, message_type, topic, callback, qos):
-        self.subscriptions.append((topic, callback, qos))
+    def create_subscription(self, message_type, topic, callback, qos, *, callback_group=None):
+        self.subscriptions.append((topic, callback, qos, callback_group))
     def create_timer(self, period, callback, callback_group=None, clock=None, autostart=True):
         timer = NS(clock=clock, period=period, callback=callback, callback_group=callback_group)
         self.timers.append(timer)
@@ -779,6 +779,12 @@ node = module.SafetySupervisorNode(local_training_context=ctx,
     evidence_sink=lambda *args: events.append(args), _steady_now_ns=lambda: tick_now[0])
 assert {s[0] for s in node.subscriptions} == {'/scan', '/mecanum/cmd_policy',
  '/mecanum/safety_lifecycle_state', '/mecanum/local_training/safety_input', '/mecanum/local_training/backend_state'}
+groups = {topic: group for topic, _, _, group in node.subscriptions}
+policy_group = groups['/mecanum/cmd_policy']
+assert isinstance(policy_group, CallbackGroup)
+assert groups['/mecanum/local_training/safety_input'] is policy_group
+assert groups['/mecanum/local_training/backend_state'] is None
+assert policy_group is not node._local_training_timer_group
 assert len(node.timers) == 1 and node.timers[0].period == 0.02
 assert node.timers[0].clock.clock_type == rclpy.clock.ClockType.STEADY_TIME
 assert isinstance(node._local_training_timer_group, CallbackGroup)
