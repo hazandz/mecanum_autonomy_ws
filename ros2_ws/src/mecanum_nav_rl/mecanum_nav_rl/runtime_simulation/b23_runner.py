@@ -6906,6 +6906,10 @@ class TrainingWorkerIO:
                 # latest final receipt reaches native. No new POLICY issuance
                 # can occur before freeze_step_streams returns.
                 adapter.set_policy_hold(False)
+                # Đánh giá lại ngay khi bắt đầu drain. Nếu đợi tick kế tiếp
+                # và tick đó rơi sát scan cutoff, publisher có thể hoãn quá
+                # cửa sổ watchdog. tick() vẫn kiểm TTL, cutoff và limiter.
+                adapter.tick()
             await drain_final_publication_before_close(
                 self, adapter, deadline_ns=deadline_ns,
                 event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',

@@ -7590,7 +7590,7 @@ def test_freeze_step_streams_keeps_zero_receipts_alive_under_native_watchdog(las
     async def pause(seconds):
         await clock.pause(seconds)
         if (last_source == 'policy'
-                and ('immediate_safety_tick',) not in calls):
+                and ('inhibit', False) not in calls):
             return
         if value.ingress.last_published_sample_sequence == 9:
             value.ingress.last_published_sample_sequence = 10
@@ -7639,12 +7639,15 @@ def test_freeze_step_streams_keeps_zero_receipts_alive_under_native_watchdog(las
     assert names.index('INHIBITED_SAFETY_INPUT_DRAINED') < names.index('ADMISSION_STREAM_FROZEN')
     assert names.index('ADMISSION_STREAM_FROZEN') < names.index('STEP_STREAMS_FROZEN')
     assert calls.index(('inhibit', False)) < calls.index(('pause_admission',))
-    assert calls.index(('stream', True)) < calls.index(('immediate_safety_tick',)) < calls.index(('inhibit', False))
+    tick_calls = [index for index, call in enumerate(calls)
+                  if call == ('immediate_safety_tick',)]
+    assert calls.index(('stream', True)) < tick_calls[-1] < calls.index(('inhibit', False))
     assert calls.index(('inhibit', False)) < calls.index(('pause_admission',))
     if last_source == 'policy':
         assert calls.index(('stream', False)) < calls.index(('stream', True))
         first_writer_ack = next(i for i, call in enumerate(calls) if call[0] == 'writer_ack')
-        assert first_writer_ack < calls.index(('inhibit', False))
+        assert len(tick_calls) == 2
+        assert tick_calls[0] < first_writer_ack < calls.index(('inhibit', False))
     else:
         assert calls.index(('stream', True)) < calls.index(('immediate_safety_tick',))
         assert not any(call[0] == 'writer_ack' for call in calls)
