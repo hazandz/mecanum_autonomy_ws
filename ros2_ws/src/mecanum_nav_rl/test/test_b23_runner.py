@@ -8134,7 +8134,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     history = []
     prebind_refresh_times = []
     async def aligned_window(*, deadline_ns, zero_witness, launch_window_ns,
-            receipt_window_ns=None, prime_early_zero=False):
+            receipt_window_ns=None):
         history.append(('scan_alignment', deadline_ns))
         assert launch_window_ns == (70_000_000, 90_000_000)
         assert receipt_window_ns == (80_000_000, 99_000_000)
@@ -11666,26 +11666,6 @@ def test_worker_batches_preserve_rclpy_ready_iterator_across_budget_boundaries()
         spin_ready_callback_batch(executor, now_ns=lambda: 0,
             max_callbacks=2, wait_timeout_s=0.002)
     assert calls == ['clock', 'oracle', 'status']
-
-
-def test_prime_bind_zero_once_only_in_early_post_cutoff_window():
-    from mecanum_nav_rl.runtime_simulation.b23_runner import prime_bind_zero_if_due
-    import threading
-    calls = []
-    adapter = NS(policy_hold=True, stream_enabled=True, scan_period_ns=100_000_000,
-                 physics_step_ns=10_000_000, lock=threading.RLock(),
-                 tick=lambda: calls.append('tick'))
-    assert prime_bind_zero_if_due(adapter, 1_000_000_000, 1_000_000_000, None) is None
-    assert prime_bind_zero_if_due(adapter, 1_010_000_000, 1_000_000_000, None) == 10
-    assert calls == ['tick']
-    assert prime_bind_zero_if_due(adapter, 1_010_000_000, 1_000_000_000, 10) == 10
-    assert prime_bind_zero_if_due(adapter, 1_020_000_000, 1_000_000_000, 10) == 10
-    adapter.policy_hold = False
-    assert prime_bind_zero_if_due(adapter, 1_110_000_000, 1_000_000_000, 10) == 10
-    adapter.policy_hold = True
-    adapter.stream_enabled = False
-    assert prime_bind_zero_if_due(adapter, 1_110_000_000, 1_000_000_000, 10) == 10
-    assert calls == ['tick']
 
 
 def test_policy_retry_waits_for_safety_clock_not_only_worker_clock():
