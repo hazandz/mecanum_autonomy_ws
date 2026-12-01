@@ -1759,6 +1759,26 @@ def complete_jsonl_rows(path):
     return rows
 
 
+def prime_bind_zero_if_due(adapter, ros_ns, after_cutoff_ns, last_window):
+    """Yêu cầu một tick Safety thật ở physics step đầu sau scan cutoff."""
+    period = adapter.scan_period_ns
+    step = adapter.physics_step_ns
+    if (type(ros_ns) is not int or type(after_cutoff_ns) is not int
+            or type(period) is not int or type(step) is not int
+            or period <= 0 or step <= 0 or step >= period):
+        raise ValueError('invalid bind zero priming clock or period')
+    phase = ros_ns % period
+    window = ros_ns // period
+    if (ros_ns <= after_cutoff_ns or phase == 0 or phase > step
+            or window == last_window):
+        return last_window
+    with adapter.lock:
+        if not adapter.stream_enabled or not adapter.policy_hold:
+            return last_window
+        adapter.tick()
+    return window
+
+
 def policy_bind_launch_window_remaining_ns(ros_ns, period_ns):
     """Return whether the next scan cutoff leaves the measured bind window."""
     if type(ros_ns) is not int or ros_ns < 0:
@@ -7112,7 +7132,7 @@ class TrainingWorkerIO:
 
     async def align_policy_step_launch_window(self, *, deadline_ns, zero_witness,
             launch_window_ns=(70_000_000, 90_000_000), receipt_window_ns=None,
-            force_alignment=False):
+            force_alignment=False, prime_early_zero=False):
         """Giữ SAFE_STOP sống nếu bind muộn trong scan period.
 
         Sau khi bind slot, SAFE_STOP mới sẽ thu hồi admission. Vì vậy chỉ
@@ -7161,10 +7181,23 @@ class TrainingWorkerIO:
             raise RuntimeError('cannot align POLICY bind without a current lifecycle identity')
         expected_lifecycle = lifecycle_identity(life)
 
+        primed_window = None
+
         def fresh_received_zero_after_cutoff_with_window():
+            nonlocal primed_window
             state = self.ingress.backend_state
             if state is None or state.fault_flags != 0 or state.paused:
                 return None
+            if prime_early_zero:
+                ros_ns = self.ros_now()
+                prior_window = primed_window
+                primed_window = prime_bind_zero_if_due(
+                    adapter, ros_ns, target_cutoff_ns, primed_window)
+                if primed_window != prior_window:
+                    self.emit('POLICY_BIND_EARLY_ZERO_TICK', {
+                        'ros_ns': ros_ns, 'steady_ns': self.now(),
+                        'target_cutoff_ns': target_cutoff_ns,
+                        'scan_window': primed_window})
             for receipt in reversed(ingress_receipt_snapshot(self.ingress)):
                 if (receipt.final_publish_sequence <= baseline
                         or receipt.source is not ReceiptSource.SAFE_STOP
@@ -7344,7 +7377,8 @@ class TrainingWorkerIO:
             # refreshing the absolute preparation deadline.
             return await self.align_policy_step_launch_window(
                 deadline_ns=deadline_ns, zero_witness=zero_witness,
-                launch_window_ns=launch_window_ns, force_alignment=True)
+                launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
+                force_alignment=True, prime_early_zero=prime_early_zero)
         remaining_after_application = policy_bind_launch_window_remaining_ns(
             self.ros_now(), period_ns)
         if not policy_bind_launch_window_ready(
@@ -7366,7 +7400,8 @@ class TrainingWorkerIO:
             # window or extend the deadline.
             return await self.align_policy_step_launch_window(
                 deadline_ns=deadline_ns, zero_witness=applied_zero,
-                launch_window_ns=launch_window_ns)
+                launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
+                prime_early_zero=prime_early_zero)
         self.emit('POLICY_STEP_BIND_WINDOW_ZERO_APPLIED', {
             'source_sequence': aligned_receipt.source_sequence,
             'final_publish_sequence': aligned_receipt.final_publish_sequence,
@@ -7845,6 +7880,16 @@ class TrainingWorkerIO:
                 # no SAFE_STOP is emitted after the pending slot is bound.
                 zero_witness = await self.refresh_zero_before_pending_bind(
                     deadline_ns=deadline)
+                if (not getattr(self, 'fault_hooks', ())
+                        and close_after_held_receipt is None
+                        and policy_bind_launch_window_remaining_ns(
+                            self.ros_now(), self.safety.local_training.scan_period_ns)
+                            < 70_000_000):
+                    zero_witness = await self.align_policy_step_launch_window(
+                        deadline_ns=deadline, zero_witness=zero_witness,
+                        launch_window_ns=(70_000_000, 90_000_000),
+                        receipt_window_ns=(80_000_000, 99_000_000),
+                        prime_early_zero=True)
             self.safety.local_training.set_stream_enabled(False)
         if prebind_admission:
             # Build the held input after native has observed the closing
