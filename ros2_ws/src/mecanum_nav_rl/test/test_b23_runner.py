@@ -266,6 +266,35 @@ def test_worker_switch_interval_is_scoped_and_restored_on_error(monkeypatch):
     assert sys.getswitchinterval() == original
 
 
+def test_zero_alignment_tick_requires_both_clocks_window_and_held_safe_stop():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    io, clock = worker()
+    stop = CommandEnvelope()
+    stop.source = stop.SOURCE_SAFE_STOP
+    ros = [1_010_000_000]
+    safety_ros = [1_000_000_000]
+    ticks = []
+    adapter = NS(lock=threading.RLock(), policy_hold=True, stream_enabled=True,
+        last_output=stop, scan_period_ns=100_000_000,
+        node=NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=safety_ros[0]))),
+        tick=lambda: ticks.append('tick'))
+    io.safety = NS(local_training=adapter)
+    io.ros_now = lambda: ros[0]
+    io.emit = lambda *_args: None
+    args = dict(target_cutoff_ns=1_000_000_000, last_boundary_ns=0,
+        receipt_window_ns=(80_000_000, 99_000_000))
+    assert io.retry_alignment_zero_after_cutoff(**args) == 0
+    safety_ros[0] = 1_010_000_000
+    adapter.policy_hold = False
+    assert io.retry_alignment_zero_after_cutoff(**args) == 0
+    adapter.policy_hold = True
+    assert io.retry_alignment_zero_after_cutoff(**args) == 1_000_000_000
+    assert ticks == ['tick']
+    args['last_boundary_ns'] = 1_000_000_000
+    assert io.retry_alignment_zero_after_cutoff(**args) == 1_000_000_000
+    assert ticks == ['tick']
+
+
 def test_worker_async_task_snapshot_captures_suspended_production_task():
     async def blocked_worker():
         release = asyncio.Event()
