@@ -8136,8 +8136,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     async def aligned_window(*, deadline_ns, zero_witness, launch_window_ns,
             receipt_window_ns=None, prime_early_zero=False):
         history.append(('scan_alignment', deadline_ns))
-        assert launch_window_ns == ((80_000_000, 90_000_000) if prime_early_zero
-                                    else (70_000_000, 90_000_000))
+        assert launch_window_ns == (70_000_000, 90_000_000)
         assert receipt_window_ns == (80_000_000, 99_000_000)
         if timing == 'near_scan_cutoff':
             clock.ns = 1_070_000_000
