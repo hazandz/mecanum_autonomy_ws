@@ -974,6 +974,15 @@ def ingress_receipt_snapshot(ingress):
         return tuple(ingress.receipts)
 
 
+def ingress_scan_snapshot(ingress):
+    """Chụp lịch sử scan trong lock của callback ghi."""
+    lock = getattr(ingress, 'lock', None)
+    if lock is None:
+        return tuple(ingress.scans.items())
+    with lock:
+        return tuple(ingress.scans.items())
+
+
 def ingress_physics_pair_snapshot(ingress):
     """Copy callback-owned physics history while holding its producer lock."""
     lock = getattr(ingress, 'lock', None)
@@ -6364,7 +6373,7 @@ class TrainingWorkerIO:
         if self.ingress.lifecycle is None:
             return None
         barrier = max(stamp_ns(self.ingress.lifecycle.barrier_stamp), self.ingress.scan_reset_stamp_ns)
-        for stamp, sample in reversed(list(self.ingress.scans.items())):
+        for stamp, sample in reversed(ingress_scan_snapshot(self.ingress)):
             if at_or_before_ns is not None and stamp > at_or_before_ns:
                 continue
             if at_or_after_ns is not None and stamp < at_or_after_ns:
@@ -6644,7 +6653,7 @@ class TrainingWorkerIO:
                             'reason': last_pending,
                             'steady_ns': self.now()})
                     if last_pending == 'selected receipt lacks native application at/before cutoff':
-                        reset_scans = sorted(stamp for stamp in self.ingress.scans
+                        reset_scans = sorted(stamp for stamp, _ in ingress_scan_snapshot(self.ingress)
                             if self.ingress.scan_reset_stamp_ns < stamp <= cutoff)
                         if len(reset_scans) >= 2 and reset_scans[-1] == cutoff:
                             await self.align_reset_zero_receipt_boundary(
@@ -6730,7 +6739,7 @@ class TrainingWorkerIO:
         from mecanum_nav_rl_interfaces.msg import SimulationContactState
         from rclpy.serialization import deserialize_message
 
-        scans = sorted(stamp for stamp in self.ingress.scans
+        scans = sorted(stamp for stamp, _ in ingress_scan_snapshot(self.ingress)
             if stamp > self.ingress.scan_reset_stamp_ns)
         if len(scans) < 2 or scans[-1] != failed_cutoff_ns:
             raise RuntimeError('cannot align reset receipt without two ordered post-reset scans')
@@ -8574,7 +8583,7 @@ class TrainingWorkerIO:
             # full sweep while the newest adjacent receipt is pending can hold
             # the Python GIL long enough to starve the independent Safety
             # watchdog timer. Yield below before trying the next fallback.
-            available_cutoffs = tuple(stamp for stamp in self.ingress.scans
+            available_cutoffs = tuple(stamp for stamp, _ in ingress_scan_snapshot(self.ingress)
                 if stamp >= minimum_cutoff)
             if recent_pending_cutoff not in available_cutoffs:
                 recent_pending_cutoff = None

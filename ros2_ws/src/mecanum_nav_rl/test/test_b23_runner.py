@@ -295,6 +295,16 @@ def test_zero_alignment_tick_requires_both_clocks_window_and_held_safe_stop():
     assert ticks == ['tick']
 
 
+def test_scan_history_snapshot_takes_producer_lock():
+    lock = threading.RLock()
+    class GuardedScans(dict):
+        def items(self):
+            assert lock._is_owned()
+            return super().items()
+    ingress = NS(lock=lock, scans=GuardedScans({10:'a', 20:'b'}))
+    assert runner_module.ingress_scan_snapshot(ingress) == ((10,'a'), (20,'b'))
+
+
 def test_worker_async_task_snapshot_captures_suspended_production_task():
     async def blocked_worker():
         release = asyncio.Event()
