@@ -11861,6 +11861,50 @@ def test_live_policy_cutoff_retry_checks_clocks_identity_and_receipt():
     assert not calls
 
 
+def test_live_cutoff_retry_uses_exact_publisher_record_before_receipt_callback(tmp_path):
+    from builtin_interfaces.msg import Time
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+    io = object.__new__(TrainingWorkerIO)
+    io.descriptor = {'run_id':'run', 'invocation_id':'inv', 'session_id':'session',
+        'run_root':str(tmp_path)}
+    io._final_events_offset, io._final_events_partial = 0, b''
+    io._final_policy_deferral_events = []
+    io._final_policy_publication_events = []
+    io.policy_source_id = 31
+    io.ros_now, io.now = lambda: 201, lambda: 500
+    io.ingress = NS(lifecycle=NS(episode_generation=1, reset_epoch=2, runtime_generation=3))
+    calls = []
+    io.emit = lambda *_args: None
+    adapter = NS(lock=threading.RLock(), stream_enabled=True, policy_hold=False,
+        node=NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=201))),
+        command=NS(source=FinalIssuedCommandReceipt.SOURCE_POLICY, sequence=7,
+            source_instance_id=31, episode_generation=1, reset_epoch=2, runtime_generation=3),
+        tick=lambda: calls.append('tick'))
+    io.safety = NS(local_training=adapter)
+    io.final = NS(publisher_instance_id=34, publication_for_source_sequence=lambda **_: None)
+    common = {'run_id':'run', 'invocation_id':'inv'}
+    deferral = {**common, 'event':'FINAL_POLICY_PUBLICATION_DEFERRED_AT_SCAN_CUTOFF',
+        'collected_ns':1000, 'facts':{'boundary_ns':200, 'identity':[1,2,3],
+        'publisher_instance_id':34, 'session_id':'session', 'source_instance_id':31,
+        'source_sequence':7}}
+    publication = {**common, 'event':'policy_final_published', 'collected_ns':1001,
+        'facts':{'identity':[1,2,3], 'publisher_instance_id':34,
+        'source_instance_id':31, 'source_sequence':7, 'step_index':7}}
+    path = tmp_path/'final-events.jsonl'
+    path.write_text(json.dumps(deferral)+'\n'+json.dumps(publication)+'\n')
+    assert io.retry_live_policy_cutoff_if_due(step_index=7, identity=(1,2,3), last_boundary_ns=100) == 200
+    assert not calls
+    for changed in (
+            {**publication, 'run_id':'other'},
+            {**publication, 'invocation_id':'other'},
+            {**publication, 'collected_ns':999},
+            {**publication, 'facts':{**publication['facts'], 'source_sequence':8}},
+            {**publication, 'facts':{**publication['facts'], 'identity':[1,2,4]}},
+            {**publication, 'facts':{**publication['facts'], 'publisher_instance_id':35}}):
+        io._final_policy_publication_events = [changed]
+        assert not io._policy_publication_after_deferral(deferral, step_index=7, identity=(1,2,3))
+
+
 @pytest.mark.parametrize('hooks', [(), ('drop_native_policy_receipt_once',)])
 def test_policy_step_uses_recent_exact_aligned_zero_without_extra_refresh(hooks):
     from builtin_interfaces.msg import Time

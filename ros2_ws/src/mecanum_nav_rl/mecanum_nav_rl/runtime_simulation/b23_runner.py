@@ -4012,6 +4012,7 @@ class TrainingWorkerIO:
         self._final_events_offset = final_events_path.stat().st_size if final_events_path.exists() else 0
         self._final_events_partial = b''
         self._final_policy_deferral_events = []
+        self._final_policy_publication_events = deque(maxlen=4096)
         self.events = []
         self._accepted_policy_event_keys = set()
         self._event_sink = emit
@@ -7660,6 +7661,27 @@ class TrainingWorkerIO:
                     'FINAL_POLICY_PUBLICATION_DEFERRED_AT_SCAN_CUTOFF',
                     'FINAL_POLICY_PUBLICATION_DEFERRED_BEFORE_SCAN_CUTOFF'}:
                 self._final_policy_deferral_events.append(row)
+            elif row.get('event') == 'policy_final_published':
+                self._final_policy_publication_events.append(row)
+
+    def _policy_publication_after_deferral(self, row, *, step_index, identity):
+        """Nhận biết publication thật trước khi receipt callback theo kịp."""
+        deferred_ns = row.get('collected_ns')
+        if type(deferred_ns) is not int:
+            return False
+        for published in reversed(getattr(self, '_final_policy_publication_events', ())):
+            facts = published.get('facts', {})
+            collected_ns = published.get('collected_ns')
+            if (type(collected_ns) is int and collected_ns > deferred_ns
+                    and published.get('run_id') == self.descriptor.get('run_id')
+                    and published.get('invocation_id') == self.descriptor.get('invocation_id')
+                    and facts.get('identity') == list(identity)
+                    and facts.get('publisher_instance_id') == self.final.publisher_instance_id
+                    and facts.get('source_instance_id') == self.policy_source_id
+                    and facts.get('source_sequence') == step_index
+                    and facts.get('step_index') == step_index):
+                return True
+        return False
 
     def _final_policy_deferral_for(self, *, step_index, identity,
             after_boundary_ns=0):
@@ -7691,6 +7713,8 @@ class TrainingWorkerIO:
         boundary = row['facts']['boundary_ns']
         if boundary <= last_boundary_ns:
             return last_boundary_ns
+        if self._policy_publication_after_deferral(row, step_index=step_index, identity=identity):
+            return boundary
         adapter = self.safety.local_training
         if (self.ros_now() <= boundary
                 or adapter.node.get_clock().now().nanoseconds <= boundary):
