@@ -8452,7 +8452,8 @@ class TrainingWorkerIO:
         emitted_pending_cutoff_reasons = set()
         live_retry_boundary = (stamp_ns(envelope.header.stamp)
             // self.safety.local_training.scan_period_ns) * self.safety.local_training.scan_period_ns
-        monitor_live_cutoff = (not active_hooks and measurement_fault_case is None
+        monitor_live_cutoff = (active_hooks in ((), ('drop_native_policy_receipt_once',))
+            and measurement_fault_case is None
             and after_policy_applied is None and before_pending_bind is None
             and not prebind_admission and not align_admission_after_scan_boundary
             and not require_admission_before_receipt)
