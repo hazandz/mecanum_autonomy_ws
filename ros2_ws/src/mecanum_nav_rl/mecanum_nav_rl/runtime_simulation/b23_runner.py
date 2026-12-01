@@ -7845,19 +7845,6 @@ class TrainingWorkerIO:
                 # no SAFE_STOP is emitted after the pending slot is bound.
                 zero_witness = await self.refresh_zero_before_pending_bind(
                     deadline_ns=deadline)
-                if (not getattr(self, 'fault_hooks', ())
-                        and close_after_held_receipt is None
-                        and policy_bind_launch_window_remaining_ns(
-                            self.ros_now(), self.safety.local_training.scan_period_ns)
-                            < 70_000_000):
-                    # Refreshing the zero is asynchronous and can consume the
-                    # scan window already checked above. Keep SAFE_STOP flowing
-                    # and recheck with the newly applied witness before the
-                    # pending bind makes another SAFE_STOP a closing event.
-                    zero_witness = await self.align_policy_step_launch_window(
-                        deadline_ns=deadline, zero_witness=zero_witness,
-                        launch_window_ns=(70_000_000, 90_000_000),
-                        receipt_window_ns=(80_000_000, 99_000_000))
             self.safety.local_training.set_stream_enabled(False)
         if prebind_admission:
             # Build the held input after native has observed the closing
