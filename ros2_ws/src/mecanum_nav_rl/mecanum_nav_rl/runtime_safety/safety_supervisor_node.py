@@ -446,6 +446,8 @@ class LocalTrainingSafetyAdapter:
         self.previous_velocity = self.previous_acceleration = VelocityCommand(0., 0., 0.)
         self.last_tick_ns = None
         self.last_tick_ros_ns = None
+        self._last_scheduled_tick_ns = None
+        self._last_scheduled_tick_ros_ns = None
         self.fault = None
         self.stream_enabled = True
         self.policy_hold = True
@@ -847,10 +849,14 @@ class LocalTrainingSafetyAdapter:
         import copy
         from mecanum_nav_rl.safety.command_safety_core import VelocityCommand, limit_motion_command
         with self.lock:
-            if not self.stream_enabled:
-                return
             ros_ns = self.node.get_clock().now().nanoseconds
             now = self.now()
+            previous_schedule_ns = self._last_scheduled_tick_ns
+            previous_schedule_ros_ns = self._last_scheduled_tick_ros_ns
+            self._last_scheduled_tick_ns = now
+            self._last_scheduled_tick_ros_ns = ros_ns
+            if not self.stream_enabled:
+                return
             boundary_ns = self._reset_scan_boundary_stamp_ns
             if boundary_ns is not None and boundary_ns - self.safety_period_ns <= ros_ns <= boundary_ns:
                 last = self.last_output
@@ -913,14 +919,14 @@ class LocalTrainingSafetyAdapter:
                 reasons += ('SAFETY_CLOCK_NOT_INCREASING',)
             if previous is None:
                 reasons += ('LIMITER_PRIMED',)
-            previous_ros_ns = self.last_tick_ros_ns
-            if (not reasons and previous is not None and previous_ros_ns is not None
-                    and now > previous and ros_ns > previous_ros_ns and ros_ns > 0):
+            previous_ros_ns = previous_schedule_ros_ns
+            if (not reasons and previous_schedule_ns is not None and previous_ros_ns is not None
+                    and now > previous_schedule_ns and ros_ns > previous_ros_ns and ros_ns > 0):
                 period = self.scan_period_ns
                 boundary = (ros_ns // period + 1) * period
                 remaining_ros_ns = boundary - ros_ns
                 ros_delta_ns = ros_ns - previous_ros_ns
-                steady_delta_ns = now - previous
+                steady_delta_ns = now - previous_schedule_ns
                 # Native application evidence is reported by a post-physics
                 # status sample. A publication exactly one physics step from
                 # the cutoff can still be observed one step later (the runtime
@@ -948,7 +954,8 @@ class LocalTrainingSafetyAdapter:
                 crossed_boundary = current_boundary if current_boundary > prior_boundary else None
                 exact_boundary = ros_ns if ros_ns % period == 0 else None
                 boundary = exact_boundary or crossed_boundary
-                if (boundary is not None and boundary > prior_boundary
+                if (boundary is not None
+                        and (exact_boundary is not None or boundary > prior_boundary)
                         and (exact_boundary is not None
                              or self._last_deferred_scan_cutoff_ns != boundary)):
                     # A normal publication stamped on or just after a scan
@@ -960,7 +967,7 @@ class LocalTrainingSafetyAdapter:
                     if self._last_deferred_scan_cutoff_ns != boundary:
                         self._last_deferred_scan_cutoff_ns = boundary
                         evidence = {'ros_ns': ros_ns, 'steady_ns': now,
-                            'scan_period_ns': period, 'prior_tick_ns': previous}
+                            'scan_period_ns': period, 'prior_tick_ns': previous_schedule_ns}
                         if exact_boundary is None:
                             evidence.update(crossed_boundary_ns=boundary,
                                 reason='steady_tick_crossed_scan_cutoff')

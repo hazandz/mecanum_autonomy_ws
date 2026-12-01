@@ -727,6 +727,12 @@ def test_local_safety_stream_fence_does_not_emit_or_increment(local_adapter):
     for _ in range(10):
         f.advance(); assert a.tick() is None
     assert len(f.published) == 1 and a.safe_stop_sequence == before
+    # Disabled output still observes the real timer/clock phase. Without this
+    # anchor, the first post-bind POLICY tick can appear to have skipped a
+    # scan cutoff that occurred while command streaming was deliberately shut.
+    f.advance(10_000_000); assert a.tick() is None
+    assert a.last_tick_ros_ns == 1_000_000_000
+    assert a._last_scheduled_tick_ros_ns == f.clock.ros == 1_210_000_000
     a.set_stream_enabled(True)
     assert a.tick().source == f.candidate.SOURCE_SAFE_STOP
     assert a.safe_stop_sequence == before + 1
