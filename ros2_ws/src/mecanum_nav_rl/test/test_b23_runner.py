@@ -7509,6 +7509,29 @@ def test_step_close_keeps_zero_stream_when_policy_expires_during_receipt_join():
         'SAFETY_OUTPUT_WRITER_ACKED', 'STEP_PRE_CLOSE_SAFETY_SWITCHED_TO_ZERO']
 
 
+def test_step_close_checks_cutoff_while_waiting_for_latest_policy_receipt():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+
+    value, clock = worker()
+    policy = CommandEnvelope()
+    policy.source, policy.sequence = policy.SOURCE_POLICY, 7
+    stop = CommandEnvelope()
+    stop.source, stop.sequence = stop.SOURCE_SAFE_STOP, 12
+    adapter = NS(last_output=policy,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _: True)),
+        set_policy_hold=lambda _: None, set_stream_enabled=lambda _: None)
+    value.final = NS(publication_for_output=lambda _: None)
+    calls = []
+    def retry():
+        calls.append(clock.ns)
+        adapter.last_output = stop
+    result = asyncio.run(drain_final_publication_before_close(
+        value, adapter, deadline_ns=clock.ns + 100_000_000,
+        maintain_output_until_applied=True, retry_policy_cutoff=retry))
+    assert calls
+    assert result is None
+
+
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
 def test_freeze_step_streams_keeps_zero_receipts_alive_under_native_watchdog(last_source):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
@@ -7525,6 +7548,7 @@ def test_freeze_step_streams_keeps_zero_receipts_alive_under_native_watchdog(las
         applied_sim_stamp=NS(sec=3,nanosec=40_000_000))
     adapter = NS(safe_stop_sequence=7, stream_enabled=True, lock=threading.RLock(),
         last_output=NS(source=source, source_instance_id=44, sequence=7,
+        episode_generation=1, reset_epoch=2, runtime_generation=3,
         header=NS(stamp=NS(sec=3,nanosec=40_000_000)),
         twist=NS(linear=NS(x=0., y=0., z=0.), angular=NS(x=0., y=0., z=0.))),
         set_policy_hold=lambda hold: calls.append(('hold', hold)),
@@ -7534,6 +7558,7 @@ def test_freeze_step_streams_keeps_zero_receipts_alive_under_native_watchdog(las
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda timeout: (
             calls.append(('writer_ack', timeout.nanoseconds)) or True))))
     value.safety = NS(local_training=adapter)
+    value.retry_live_policy_cutoff_if_due = lambda **kwargs: kwargs['last_boundary_ns']
     value.ingress.last_published_sample_sequence = 9
     value.ingress.last_published_admission_state = LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
     value.ingress.pending_ack = object() if last_source == 'policy' else None
@@ -11865,3 +11890,32 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
     with pytest.raises(DrainReached):
         asyncio.run(value.freeze_step_streams(deadline_ns=clock.ns + 1_000_000_000))
     assert 'timer-emitted-zero' not in calls
+
+
+def test_freeze_step_retries_only_the_draining_policy_identity(monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    import mecanum_nav_rl.runtime_simulation.b23_runner as runner
+    value, clock = worker()
+    policy = CommandEnvelope()
+    policy.source, policy.sequence = policy.SOURCE_POLICY, 7
+    policy.episode_generation, policy.reset_epoch, policy.runtime_generation = 1, 2, 3
+    adapter = NS(lock=threading.RLock(), last_output=policy, safe_stop_sequence=0,
+        set_policy_hold=lambda _: None, tick=lambda: None)
+    value.safety = NS(local_training=adapter)
+    value.ingress.pending_ack = None
+    calls = []
+    def retry(**kwargs):
+        calls.append(kwargs)
+        return 200
+    value.retry_live_policy_cutoff_if_due = retry
+    class DrainReached(Exception):
+        pass
+    async def drain(_io, _adapter, **kwargs):
+        kwargs['retry_policy_cutoff']()
+        kwargs['retry_policy_cutoff']()
+        raise DrainReached
+    monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
+    with pytest.raises(DrainReached):
+        asyncio.run(value.freeze_step_streams(deadline_ns=clock.ns + 1_000_000_000))
+    assert calls == [dict(step_index=7, identity=(1, 2, 3), last_boundary_ns=0),
+                     dict(step_index=7, identity=(1, 2, 3), last_boundary_ns=200)]

@@ -2910,7 +2910,7 @@ def is_zero_safe_stop_output(output):
 async def drain_final_publication_before_close(
         io, adapter, *, deadline_ns,
         event_name='FINAL_OUTPUT_DRAINED_BEFORE_CLOSE',
-        maintain_output_until_applied=False):
+        maintain_output_until_applied=False, retry_policy_cutoff=None):
     """Quiesce Safety and join its last output before publishing a close zero.
 
     A POLICY output already selected by the steady Safety timer can still be
@@ -2965,6 +2965,8 @@ async def drain_final_publication_before_close(
         # TTL hoặc Safety có thể đã chuyển sang SAFE_STOP trong lúc join.
         # Step close sẽ kiểm receipt zero thật, native application và trạng
         # thái đã đóng. Không chờ một POLICY mà Safety không còn được phát.
+        if maintain_output_until_applied and retry_policy_cutoff is not None:
+            retry_policy_cutoff()
         current = adapter.last_output
         if maintain_output_until_applied and is_zero_safe_stop_output(current):
             adapter.set_policy_hold(True)
@@ -6933,6 +6935,7 @@ class TrainingWorkerIO:
                 and not getattr(self.ingress, 'admission_publication_enabled', False)):
             self.ingress.resume_admission_publication()
         if last_output is not None and not already_zero_safe_stop:
+            retry_policy_cutoff = None
             if maintain_policy_output:
                 # Hold this committed slot's existing candidate while its
                 # latest final receipt reaches native. No new POLICY issuance
@@ -6941,10 +6944,22 @@ class TrainingWorkerIO:
                 # và tick đó rơi sát scan cutoff, publisher có thể hoãn quá
                 # cửa sổ watchdog. tick() vẫn kiểm TTL, cutoff và limiter.
                 adapter.tick()
+                # The current slot remains live during the receipt/application
+                # drain. Continue the same identity-bound cutoff retry used
+                # while awaiting B1; otherwise a deferred final publication
+                # can remain stale until the unchanged watchdog expires.
+                retry_boundary = [0]
+                identity = (last_output.episode_generation, last_output.reset_epoch,
+                    last_output.runtime_generation)
+                def retry_policy_cutoff():
+                    retry_boundary[0] = self.retry_live_policy_cutoff_if_due(
+                        step_index=last_output.sequence, identity=identity,
+                        last_boundary_ns=retry_boundary[0])
             await drain_final_publication_before_close(
                 self, adapter, deadline_ns=deadline_ns,
                 event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
-                maintain_output_until_applied=maintain_policy_output)
+                maintain_output_until_applied=maintain_policy_output,
+                retry_policy_cutoff=retry_policy_cutoff)
             if maintain_policy_output:
                 adapter.set_policy_hold(True)
         elif already_zero_safe_stop:
