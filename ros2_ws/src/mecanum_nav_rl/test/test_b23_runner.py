@@ -7803,7 +7803,7 @@ def test_final_output_drain_joins_retained_safe_stop_when_selector_snapshot_is_s
     ingress = NS(receipts=[safe_view], safe_stop_source_id=55,
         policy_application_for_receipt=lambda _receipt: None,
         application_for_receipt=lambda value: (
-            {'state': state, 'received_ns': 123} if value is safe_receipt else None))
+            {'state': state, 'received_ns': 123} if value is safe_view else None))
     final = NS(publisher_instance_id=55,
         latest_publication_for_output=lambda value: (
             policy_receipt if value.source == CommandEnvelope.SOURCE_POLICY

@@ -3136,7 +3136,7 @@ async def drain_final_publication_before_close(
                 and is_zero_safe_stop_output(current_output)):
             candidate = latest_receipt(current_output)
             if candidate is not None:
-                candidates.append(candidate)
+                candidates.append((candidate, candidate))
 
         # The native receipt callback can observe and apply a real SAFE_STOP
         # while this process still holds the preceding POLICY selector
@@ -3188,16 +3188,20 @@ async def drain_final_publication_before_close(
                             published.final_command.linear.y,
                             published.final_command.angular.z))):
                     continue
-                candidates.append(published)
+                # Validate the exact immutable ingress view. The generated
+                # publisher record above independently binds this view to the
+                # final publication sequence, avoiding a second ROS-message
+                # CDR comparison at the close boundary.
+                candidates.append((published, retained))
 
-        for candidate in candidates:
+        for candidate, receipt_proof in candidates:
             if (candidate.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
                     or candidate.final_publisher_instance_id
                         != policy_receipt.final_publisher_instance_id
                     or candidate.final_publish_sequence
                         <= policy_receipt.final_publish_sequence):
                 continue
-            application = validate(candidate)
+            application = validate(receipt_proof)
             if isinstance(application, dict) and application.get('state') is not None:
                 return candidate, application
         return None
