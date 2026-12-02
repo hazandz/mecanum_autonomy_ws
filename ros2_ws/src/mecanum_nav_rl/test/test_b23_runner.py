@@ -8124,7 +8124,7 @@ def test_step_close_joins_existing_policy_receipt_without_reissuing_stale_comman
     assert calls == []
 
 
-def test_step_close_freezes_selected_zero_before_joining_exact_safe_stop_application():
+def test_step_close_joins_exact_safe_stop_application_while_stream_stays_live():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
 
     value, clock = worker()
@@ -8181,7 +8181,7 @@ def test_step_close_freezes_selected_zero_before_joining_exact_safe_stop_applica
 
     def safe_stop_application_for_receipt(_receipt):
         safe_stop_application_stream_states.append(stream_enabled[0])
-        return application if not stream_enabled[0] else None
+        return application if stream_enabled[0] else None
 
     value.now = clock.now
     value.final = NS(publisher_instance_id=55,
@@ -8206,8 +8206,8 @@ def test_step_close_freezes_selected_zero_before_joining_exact_safe_stop_applica
         maintain_output_until_applied=True))
 
     assert result is stop_receipt
-    assert stream_enabled == [False]
-    assert safe_stop_application_stream_states == [False]
+    assert stream_enabled == [True]
+    assert safe_stop_application_stream_states == [True]
     joined = next(facts for name, facts in events
         if name == 'SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE')
     assert joined['final_publish_sequence'] == 21

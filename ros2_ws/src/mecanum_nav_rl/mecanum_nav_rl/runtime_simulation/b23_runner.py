@@ -3360,6 +3360,7 @@ async def drain_final_publication_before_close(
             return zero_stream
         return None
 
+    policy_close_anchor = None
     while True:
         output = None
         while True:
@@ -3476,6 +3477,43 @@ async def drain_final_publication_before_close(
         # under its lock and fences the reliable writer before SAFE_STOP.
         while True:
             if receipt.source == CommandEnvelope.SOURCE_SAFE_STOP:
+                if (maintain_output_until_applied
+                        and policy_close_anchor is not None):
+                    # Keep the real SAFE_STOP heartbeat active while joining an
+                    # exact zero application after the POLICY close anchor.
+                    # The latest-value backend status can advance between
+                    # callbacks, so search retained immutable receipt keys
+                    # instead of freezing a heartbeat and letting its 100 ms
+                    # watchdog expire while the application callback catches up.
+                    joined_zero = await io.until(
+                        lambda: applied_zero_after_policy(policy_close_anchor),
+                        deadline_ns=deadline_ns,
+                        phase='applied SAFE_STOP after POLICY close')
+                    closing_receipt, application = joined_zero
+                    state = application.get('state')
+                    if (state is None or not state.applied_receipt_valid
+                            or state.local_zero_override or state.fault_flags != 0
+                            or state.applied_final_publisher_instance_id
+                                != closing_receipt.final_publisher_instance_id
+                            or state.applied_final_publish_sequence
+                                != closing_receipt.final_publish_sequence):
+                        raise RuntimeError('closing SAFE_STOP lacks exact clean native application')
+                    io.emit('SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE', {
+                        'source_sequence':closing_receipt.sequence,
+                        'final_publish_sequence':closing_receipt.final_publish_sequence,
+                        'policy_final_publish_sequence':policy_close_anchor.final_publish_sequence,
+                        'application_received_ns':application.get('received_ns'),
+                        'steady_ns':io.now()})
+                    io.emit(event_name, {
+                        'source':closing_receipt.source,
+                        'source_sequence':closing_receipt.sequence,
+                        'final_publish_sequence':closing_receipt.final_publish_sequence,
+                        'output_stream_maintained_until_application':True,
+                        'frozen_output_identity_matched_application':False,
+                        'receipt_publish_stamp_ns':stamp_ns(closing_receipt.header.stamp),
+                        'application_received_ns':application.get('received_ns'),
+                        'steady_ns':io.now()})
+                    return closing_receipt
                 application = await await_r02g_exact_safe_stop_application(
                     io, receipt=receipt, deadline_ns=deadline_ns,
                     route='last-output-before-close')
@@ -3528,6 +3566,7 @@ async def drain_final_publication_before_close(
                         'application_received_ns': application.get('received_ns'),
                         'steady_ns': io.now()})
                     return closing_receipt
+                policy_close_anchor = receipt
                 io.emit(event_name + '_EXACT_APPLICATION_READY', {
                     'source_sequence':receipt.sequence,
                     'receipt_publish_sequence':receipt.final_publish_sequence,
@@ -3573,69 +3612,39 @@ async def drain_final_publication_before_close(
             # cannot exist while the native 100 ms watchdog continues to run.
             current_output = copy.deepcopy(adapter.last_output)
             if (not quiesced_policy_output
-                    and is_zero_safe_stop_output(current_output)):
-                # POLICY application is now joined and Safety has already
-                # selected a real zero. Freeze that zero under the adapter
-                # lock before waiting for its receipt/application: otherwise
-                # each periodic SAFE_STOP can replace the key being joined,
-                # making close chase a moving target until the worker deadline.
-                # Keep this handoff within the existing R02g pre-close budget.
-                adapter.set_stream_enabled(False)
-                frozen_output = copy.deepcopy(adapter.last_output)
-                if (not is_zero_safe_stop_output(frozen_output)
-                        or output_identity(frozen_output) != output_identity(current_output)):
-                    raise RuntimeError('SAFE_STOP changed while freezing the close output')
-                safe_stop_deadline_ns = min(deadline_ns,
-                    io.now() + R02G_PRE_CLOSE_RECEIPT_JOIN_NS)
-                safe_stop_receipt = await io.until(
-                    lambda: latest_receipt(frozen_output),
-                    deadline_ns=safe_stop_deadline_ns,
-                    phase='frozen SAFE_STOP receipt before close')
-                from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
-                if (safe_stop_receipt.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
-                        or safe_stop_receipt.source_instance_id
-                            != frozen_output.source_instance_id
-                        or safe_stop_receipt.sequence != frozen_output.sequence
-                        or (safe_stop_receipt.episode_generation,
-                            safe_stop_receipt.reset_epoch,
-                            safe_stop_receipt.runtime_generation)
-                            != (frozen_output.episode_generation,
-                                frozen_output.reset_epoch,
-                                frozen_output.runtime_generation)
-                        or safe_stop_receipt.final_publisher_instance_id
-                            != io.final.publisher_instance_id
-                        or any((safe_stop_receipt.final_command.linear.x,
-                            safe_stop_receipt.final_command.linear.y,
-                            safe_stop_receipt.final_command.angular.z))):
-                    raise RuntimeError('frozen SAFE_STOP receipt identity is invalid')
-                safe_stop_application = await io.until(
-                    lambda: exact_output_application(safe_stop_receipt),
-                    deadline_ns=safe_stop_deadline_ns,
-                    phase='frozen SAFE_STOP exact native application before close')
-                state = safe_stop_application.get('state')
-                if (state is None or not state.applied_receipt_valid
-                        or state.local_zero_override or state.fault_flags != 0
-                        or state.applied_final_publisher_instance_id
-                            != safe_stop_receipt.final_publisher_instance_id
-                        or state.applied_final_publish_sequence
-                            != safe_stop_receipt.final_publish_sequence):
-                    raise RuntimeError('frozen SAFE_STOP lacks exact clean native application')
-                io.emit('SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE', {
-                    'source_sequence':safe_stop_receipt.sequence,
-                    'final_publish_sequence':safe_stop_receipt.final_publish_sequence,
-                    'policy_final_publish_sequence':receipt.final_publish_sequence,
-                    'application_received_ns':safe_stop_application.get('received_ns'),
-                    'steady_ns':io.now()})
-                io.emit(event_name, {
-                    'source':safe_stop_receipt.source,
-                    'source_sequence':safe_stop_receipt.sequence,
-                    'final_publish_sequence':safe_stop_receipt.final_publish_sequence,
-                    'output_stream_maintained_until_application':False,
-                    'frozen_output_identity_matched_application':True,
-                    'receipt_publish_stamp_ns':stamp_ns(safe_stop_receipt.header.stamp),
-                    'application_received_ns':safe_stop_application.get('received_ns'),
-                    'steady_ns':io.now()})
-                return safe_stop_receipt
+                    and is_zero_safe_stop_output(current_output)
+                    and receipt.source == CommandEnvelope.SOURCE_POLICY):
+                # If a real zero already has an exact native application, join
+                # that immutable receipt while keeping the periodic SAFE_STOP
+                # stream alive. Otherwise the path below retains its existing
+                # refresh behavior until such an application is observable.
+                joined_zero = applied_zero_after_policy(receipt)
+                if joined_zero is not None:
+                    closing_receipt, closing_application = joined_zero
+                    state = closing_application['state']
+                    if (not state.applied_receipt_valid or state.local_zero_override
+                            or state.fault_flags != 0
+                            or state.applied_final_publisher_instance_id
+                                != closing_receipt.final_publisher_instance_id
+                            or state.applied_final_publish_sequence
+                                != closing_receipt.final_publish_sequence):
+                        raise RuntimeError('closing SAFE_STOP lacks exact clean native application')
+                    io.emit('SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE', {
+                        'source_sequence':closing_receipt.sequence,
+                        'final_publish_sequence':closing_receipt.final_publish_sequence,
+                        'policy_final_publish_sequence':receipt.final_publish_sequence,
+                        'application_received_ns':closing_application.get('received_ns'),
+                        'steady_ns':io.now()})
+                    io.emit(event_name, {
+                        'source':closing_receipt.source,
+                        'source_sequence':closing_receipt.sequence,
+                        'final_publish_sequence':closing_receipt.final_publish_sequence,
+                        'output_stream_maintained_until_application':True,
+                        'frozen_output_identity_matched_application':False,
+                        'receipt_publish_stamp_ns':stamp_ns(closing_receipt.header.stamp),
+                        'application_received_ns':closing_application.get('received_ns'),
+                        'steady_ns':io.now()})
+                    return closing_receipt
             if (quiesced_policy_output
                     and is_zero_safe_stop_output(current_output)):
                 # A timer callback that began before quiesce may already have
