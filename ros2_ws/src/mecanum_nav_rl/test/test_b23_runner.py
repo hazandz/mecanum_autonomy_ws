@@ -8212,7 +8212,7 @@ def test_step_close_joins_exact_safe_stop_application_while_stream_stays_live():
     assert result is stop_receipt
     assert stream_enabled == [True]
     assert safe_stop_application_stream_states and all(safe_stop_application_stream_states)
-    assert writer_acks == [True]
+    assert writer_acks == [True, True]
     joined = next(facts for name, facts in events
         if name == 'SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE')
     assert joined['final_publish_sequence'] == 21

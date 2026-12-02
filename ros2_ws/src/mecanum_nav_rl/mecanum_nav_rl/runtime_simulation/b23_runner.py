@@ -3390,11 +3390,14 @@ async def drain_final_publication_before_close(
                     CommandEnvelope.SOURCE_POLICY, CommandEnvelope.SOURCE_SAFE_STOP):
                 raise RuntimeError('cannot bind the last Safety output before close')
             if (output_frozen or quiesced_policy_output
-                    or maintain_output_until_applied):
-                # A live selector is joined by exact receipt/application keys
-                # below. One writer fence drains the current backlog; another
-                # fence here only spends the bounded close window while the
-                # periodic Safety stream continues to produce later keys.
+                    or (maintain_output_until_applied
+                        and policy_close_anchor is not None
+                        and first_snapshot.source == CommandEnvelope.SOURCE_SAFE_STOP)):
+                # After the exact POLICY application is joined, a live zero
+                # stream is joined by retained receipt/application keys below.
+                # One writer fence drains its current backlog; another fence
+                # only spends the bounded close window while new zero keys keep
+                # arriving. POLICY streams retain both stability fences.
                 output = first_snapshot
                 break
             remaining_ns = deadline_ns - io.now()
