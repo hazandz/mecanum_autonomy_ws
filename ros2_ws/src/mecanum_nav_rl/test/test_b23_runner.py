@@ -11933,6 +11933,45 @@ def test_live_cutoff_retry_handles_safety_defer_without_publisher_event():
     assert ticks == []
 
 
+def test_live_cutoff_retry_does_not_duplicate_new_safety_output():
+    import copy
+    from builtin_interfaces.msg import Time
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    io = object.__new__(TrainingWorkerIO)
+    ticks = []
+    io.events = []
+    io._final_policy_publication_events = []
+    io._final_policy_deferral_for = lambda **_: {'facts':{'boundary_ns':200}}
+    io.ros_now, io.now = lambda:201, lambda:1100
+    io.policy_source_id = 31
+    io.descriptor = {'run_id':'run', 'invocation_id':'inv'}
+    io.ingress = NS(lifecycle=NS(episode_generation=1, reset_epoch=2, runtime_generation=3))
+    io.final = NS(publisher_instance_id=34, publication_for_source_sequence=lambda **_:None)
+    io.emit = lambda *_args:None
+    command = CommandEnvelope()
+    command.source, command.source_instance_id, command.sequence = command.SOURCE_POLICY, 31, 7
+    command.episode_generation, command.reset_epoch, command.runtime_generation = 1, 2, 3
+    command.header.stamp = Time(nanosec=201)
+    adapter = NS(lock=threading.RLock(), stream_enabled=True, policy_hold=False,
+        node=NS(get_clock=lambda:NS(now=lambda:NS(nanoseconds=201))),
+        command=command, last_output=command, tick=lambda:ticks.append('tick'))
+    io.safety = NS(local_training=adapter)
+    assert io.retry_live_policy_cutoff_if_due(step_index=7, identity=(1,2,3),
+        last_boundary_ns=100) == 200
+    assert ticks == []
+    command.header.stamp = Time(nanosec=199)
+    assert io.retry_live_policy_cutoff_if_due(step_index=7, identity=(1,2,3),
+        last_boundary_ns=100) == 200
+    assert ticks == ['tick']
+    command.header.stamp = Time(nanosec=201)
+    other_output = copy.deepcopy(command)
+    other_output.sequence = 8
+    adapter.last_output = other_output
+    assert io.retry_live_policy_cutoff_if_due(step_index=7, identity=(1,2,3),
+        last_boundary_ns=100) == 200
+    assert ticks == ['tick', 'tick']
+
+
 @pytest.mark.parametrize('hooks', [(), ('drop_native_policy_receipt_once',)])
 def test_policy_step_uses_recent_exact_aligned_zero_without_extra_refresh(hooks):
     from builtin_interfaces.msg import Time

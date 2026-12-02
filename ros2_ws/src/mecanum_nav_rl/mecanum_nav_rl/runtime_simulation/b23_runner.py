@@ -7732,6 +7732,13 @@ class TrainingWorkerIO:
                     or command.sequence != step_index or command.source_instance_id != self.policy_source_id
                     or (command.episode_generation, command.reset_epoch, command.runtime_generation) != tuple(identity)):
                 return boundary
+            output = getattr(adapter, 'last_output', None)
+            if (output is not None and output.source == FinalIssuedCommandReceipt.SOURCE_POLICY
+                    and output.source_instance_id == self.policy_source_id
+                    and output.sequence == step_index
+                    and (output.episode_generation, output.reset_epoch, output.runtime_generation) == tuple(identity)
+                    and stamp_ns(output.header.stamp) > boundary):
+                return boundary
             receipt = self.final.publication_for_source_sequence(
                 source=FinalIssuedCommandReceipt.SOURCE_POLICY, sequence=step_index)
             if (receipt is not None and receipt.source_instance_id == self.policy_source_id
