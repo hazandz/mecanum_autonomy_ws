@@ -210,6 +210,16 @@ def test_local_safety_stale_scan_callback_publishes_stop_without_waiting_for_tim
     assert 'SCAN_STALE_OR_FUTURE' in f.state[-1].intervention_reasons
 
 
+def test_local_safety_state_publication_does_not_hold_selector_lock(local_adapter):
+    f = local_adapter
+    ownership = []
+    f.node._state_pub.publish = lambda _message: ownership.append(f.adapter.lock._is_owned())
+
+    f.adapter.tick()
+
+    assert ownership == [False], 'telemetry publication must not hold the Safety selector lock'
+
+
 def test_local_safety_defers_only_normal_output_at_exact_scan_cutoff(local_adapter):
     f = local_adapter; adapter = f.adapter
     assert adapter.tick().source == f.candidate.SOURCE_SAFE_STOP

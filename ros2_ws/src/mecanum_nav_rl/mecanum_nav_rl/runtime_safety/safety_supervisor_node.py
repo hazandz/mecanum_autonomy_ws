@@ -1027,27 +1027,33 @@ class LocalTrainingSafetyAdapter:
             state.intervention_reasons = list(reasons)
             state.raw_command = self.command.twist if self.command is not None else Twist()
             state.limited_command = state.final_command = envelope.twist
-            if self.publish_state is None:
-                self.node._state_pub.publish(state)
-            else:
-                self.publish_state(state)
-            state_publish_completed_ns = time.monotonic_ns()
-            candidate = self.command
-            self.emit('SAFETY_ACCEPTED' if accepted else 'SAFETY_REJECTED', {
-                'steady_ns': now, 'ros_ns': ros_ns, 'sequence': envelope.sequence,
-                'source': envelope.source, 'reasons': list(reasons),
-                'candidate_sequence': candidate.sequence if candidate is not None else None,
-                'candidate_source': candidate.source if candidate is not None else None,
-                'candidate_source_instance_id': (
-                    candidate.source_instance_id if candidate is not None else None)})
-            event_completed_ns = time.monotonic_ns()
-            self.last_tick_phase_timing = {
-                'accepted_publish_wall_ns': (
-                    accepted_publish_completed_ns - accepted_publish_started_ns),
-                'safety_state_publish_wall_ns': (
-                    state_publish_completed_ns - accepted_publish_completed_ns),
-                'safety_event_emit_wall_ns': (
-                    event_completed_ns - state_publish_completed_ns),
-                'tick_total_wall_ns': event_completed_ns - tick_started_ns,
-            }
-            return envelope
+            candidate = copy.deepcopy(self.command)
+
+        # SafetyState is telemetry. Do not hold the selector lock while a
+        # reliable writer or evidence observer handles it: either may wait on
+        # the executor or a reader and starve the steady command watchdog.
+        # The selected command itself was already published under the lock,
+        # preserving selector ordering and all fail-safe checks.
+        if self.publish_state is None:
+            self.node._state_pub.publish(state)
+        else:
+            self.publish_state(state)
+        state_publish_completed_ns = time.monotonic_ns()
+        self.emit('SAFETY_ACCEPTED' if accepted else 'SAFETY_REJECTED', {
+            'steady_ns': now, 'ros_ns': ros_ns, 'sequence': envelope.sequence,
+            'source': envelope.source, 'reasons': list(reasons),
+            'candidate_sequence': candidate.sequence if candidate is not None else None,
+            'candidate_source': candidate.source if candidate is not None else None,
+            'candidate_source_instance_id': (
+                candidate.source_instance_id if candidate is not None else None)})
+        event_completed_ns = time.monotonic_ns()
+        self.last_tick_phase_timing = {
+            'accepted_publish_wall_ns': (
+                accepted_publish_completed_ns - accepted_publish_started_ns),
+            'safety_state_publish_wall_ns': (
+                state_publish_completed_ns - accepted_publish_completed_ns),
+            'safety_event_emit_wall_ns': (
+                event_completed_ns - state_publish_completed_ns),
+            'tick_total_wall_ns': event_completed_ns - tick_started_ns,
+        }
+        return envelope
