@@ -3003,6 +3003,31 @@ async def drain_final_publication_before_close(
         latest_receipt = io.final.publication_for_output
 
     zero_stream = object()
+    # A valid application is a fact about one immutable receipt, captured in
+    # the native status sample for its physics iteration. A later physics
+    # status advances ``physics_iteration`` and can no longer reproduce the
+    # equality checked by policy_application_for_receipt(). Retain only a
+    # proof that passed that full validator, keyed by the exact receipt CDR,
+    # so a concurrent Safety output cannot make the drain lose an application
+    # already joined for the same publication.
+    policy_application_cache = {}
+
+    def exact_policy_application(receipt):
+        try:
+            from rclpy.serialization import serialize_message
+            receipt_cdr = bytes(serialize_message(receipt))
+        except (AttributeError, TypeError, ValueError):
+            # Narrow test doubles and legacy isolated callers can provide a
+            # structural receipt without generated ROS type support. The
+            # production receipt always takes the CDR branch above.
+            receipt_cdr = repr(receipt).encode('utf-8')
+        cached = policy_application_cache.get(receipt_cdr)
+        if cached is not None:
+            return copy.deepcopy(cached)
+        application = io.ingress.policy_application_for_receipt(receipt)
+        if isinstance(application, dict) and application.get('state') is not None:
+            policy_application_cache[receipt_cdr] = copy.deepcopy(application)
+        return application
 
     def keep_closing_zero_stream():
         # TTL hoặc Safety có thể đã chuyển sang SAFE_STOP trong lúc join.
@@ -3069,7 +3094,7 @@ async def drain_final_publication_before_close(
                     route='last-output-before-close')
             else:
                 application = await io.until(
-                    lambda: keep_closing_zero_stream() or io.ingress.policy_application_for_receipt(receipt),
+                    lambda: keep_closing_zero_stream() or exact_policy_application(receipt),
                     deadline_ns=deadline_ns, phase='latest POLICY application before close')
                 if application is zero_stream:
                     return None

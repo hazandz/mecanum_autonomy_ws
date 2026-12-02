@@ -7663,6 +7663,64 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
     assert stream_calls == [False, False]
 
 
+def test_step_output_drain_retains_exact_application_snapshot_across_later_physics_tick():
+    """A later current-status sample must not erase an already joined app proof."""
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+
+    def output(stamp_ns):
+        return NS(source=CommandEnvelope.SOURCE_POLICY, source_instance_id=44,
+            sequence=8, episode_generation=2, reset_epoch=2, runtime_generation=3,
+            header=NS(frame_id='base_link', stamp=NS(sec=27, nanosec=stamp_ns)),
+            twist=NS(linear=NS(x=.1, y=0., z=0.),
+                angular=NS(x=0., y=0., z=0.)))
+
+    receipt = FinalIssuedCommandReceipt()
+    receipt.header.frame_id = 'base_link'
+    receipt.header.stamp.sec, receipt.header.stamp.nanosec = 27, 80_000_000
+    receipt.source = CommandEnvelope.SOURCE_POLICY
+    receipt.source_instance_id, receipt.sequence = 44, 8
+    receipt.final_publisher_instance_id, receipt.final_publish_sequence = 55, 1148
+    receipt.final_command.linear.x = .1
+    first, inflight = output(70_000_000), output(75_000_000)
+    state = NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
+        applied_final_publisher_instance_id=55, applied_final_publish_sequence=1148)
+    adapter = NS(last_output=first,
+        set_stream_enabled=lambda _enabled: None,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
+    app_calls = []
+    def exact_application(_receipt):
+        app_calls.append(1)
+        if len(app_calls) == 1:
+            # An in-flight timer publishes a newer output after this exact
+            # native status sample. Subsequent status has advanced a physics
+            # iteration, so the current-state validator no longer returns it.
+            adapter.last_output = inflight
+            return {'state': state, 'received_ns': 121648743306858}
+        return None
+
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        value = predicate()
+        if value is None:
+            raise AssertionError(f'exact application proof was lost in {phase}')
+        return value
+
+    events = []
+    io = NS(now=lambda: 121648743551748,
+        final=NS(publisher_instance_id=55,
+            latest_publication_for_output=lambda _output: receipt),
+        ingress=NS(policy_application_for_receipt=exact_application),
+        emit=lambda name, facts: events.append((name, facts)), until=until)
+
+    result = asyncio.run(drain_final_publication_before_close(
+        io, adapter, deadline_ns=121648900000000,
+        event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
+        maintain_output_until_applied=True))
+
+    assert result is receipt
+    assert len(app_calls) == 1
+    assert events[-1][0] == 'STEP_PRE_CLOSE_OUTPUT_DRAINED'
+
+
 def test_step_close_keeps_zero_stream_when_policy_expires_during_receipt_join():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
 
