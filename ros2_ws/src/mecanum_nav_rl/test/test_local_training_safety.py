@@ -1004,11 +1004,18 @@ module.rclpy.spin = lambda value: executor_calls.append(('single_spin', value.mo
 class MainNode:
     def __init__(self, mode): self.mode = mode
     def get_parameter(self, name): return NS(value=self.mode)
+    def _start_local_training_liveness_monitor(self):
+        executor_calls.append(('liveness_start', self.mode))
+    def _stop_local_training_liveness_monitor(self):
+        executor_calls.append(('liveness_stop', self.mode))
     def destroy_node(self): executor_calls.append(('destroy', self.mode))
 for mode in ('LOCAL_TRAINING', 'NAV2_BASELINE'):
     module.SafetySupervisorNode = lambda mode=mode: MainNode(mode)
     module.main([])
 assert ('init', 4) in executor_calls and ('add', 'LOCAL_TRAINING') in executor_calls
+assert ('liveness_start', 'LOCAL_TRAINING') in executor_calls
+assert ('liveness_stop', 'LOCAL_TRAINING') in executor_calls
+assert ('liveness_start', 'NAV2_BASELINE') not in executor_calls
 assert ('single_spin', 'NAV2_BASELINE') in executor_calls
 assert executor_calls.count(('shutdown',)) == 1
 '''
