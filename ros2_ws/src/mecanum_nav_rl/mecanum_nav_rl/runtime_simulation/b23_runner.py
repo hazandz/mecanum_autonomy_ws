@@ -7171,6 +7171,7 @@ class TrainingWorkerIO:
         chờ bind slot mới.
         """
         from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
+        from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
         adapter = self.safety.local_training
         # Chọn output và hold trong cùng lock với timer Safety. Không mở lại
         # POLICY cũ sau khi timer đã kịp phát SAFE_STOP và thu hồi admission.
