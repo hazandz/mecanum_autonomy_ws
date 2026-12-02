@@ -8177,15 +8177,17 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_
         applied_final_publisher_instance_id=55, local_zero_override=False,
         applied_receipt_valid=True, paused=False, applied_physics_iteration=304,
         applied_sim_stamp=NS(sec=3,nanosec=40_000_000))
-    adapter = NS(safe_stop_sequence=7, stream_enabled=True, lock=threading.RLock(),
+    adapter = NS(safe_stop_sequence=7, stream_enabled=True, policy_hold=False,
+        lock=threading.RLock(),
         last_output=NS(source=source, source_instance_id=44, sequence=7,
         episode_generation=1, reset_epoch=2, runtime_generation=3,
         header=NS(stamp=NS(sec=3,nanosec=40_000_000)),
         twist=NS(linear=NS(x=0., y=0., z=0.), angular=NS(x=0., y=0., z=0.))),
-        set_policy_hold=lambda hold: calls.append(('hold', hold)),
+        set_policy_hold=lambda hold: (calls.append(('hold', hold)),
+            setattr(adapter, 'policy_hold', hold)),
         set_stream_enabled=lambda enabled: (calls.append(('stream', enabled)),
             setattr(adapter, 'stream_enabled', enabled)),
-        tick=lambda: calls.append(('immediate_safety_tick',)),
+        tick=lambda: calls.append(('safety_tick', getattr(adapter, 'policy_hold', None))),
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda timeout: (
             calls.append(('writer_ack', timeout.nanoseconds)) or True))))
     value.safety = NS(local_training=adapter)
@@ -8299,6 +8301,9 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_
     assert ('inhibit', False) in calls
     if last_source == 'policy':
         assert ('stream', False) in calls
+        assert ('safety_tick', False) not in calls, (
+            'step close must drain the already selected POLICY output instead '
+            'of creating a new publication inside the scan-cutoff window')
         assert calls.index(('stream', False)) < next(
             index for index, call in enumerate(calls)
             if call[0] == 'policy_application' and call[1] == 20
@@ -8334,16 +8339,16 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_
     assert names.index('ADMISSION_STREAM_FROZEN') < names.index('STEP_STREAMS_FROZEN')
     assert calls.index(('inhibit', False)) < calls.index(('pause_admission',))
     tick_calls = [index for index, call in enumerate(calls)
-                  if call == ('immediate_safety_tick',)]
+                  if call[0] == 'safety_tick']
     assert calls.index(('stream', True)) < tick_calls[-1] < calls.index(('inhibit', False))
     assert calls.index(('inhibit', False)) < calls.index(('pause_admission',))
     if last_source == 'policy':
         assert calls.index(('stream', False)) < calls.index(('stream', True))
         first_writer_ack = next(i for i, call in enumerate(calls) if call[0] == 'writer_ack')
-        assert len(tick_calls) == 2
-        assert tick_calls[0] < first_writer_ack < calls.index(('inhibit', False))
+        assert len(tick_calls) == 1
+        assert first_writer_ack < tick_calls[0] < calls.index(('inhibit', False))
     else:
-        assert calls.index(('stream', True)) < calls.index(('immediate_safety_tick',))
+        assert calls.index(('stream', True)) < calls.index(('safety_tick', True))
         assert not any(call[0] == 'writer_ack' for call in calls)
     if last_source == 'policy':
         assert calls.index(('resume_current_admission',)) < first_writer_ack
@@ -12845,5 +12850,5 @@ def test_freeze_step_keeps_policy_live_until_output_drain(monkeypatch):
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
     with pytest.raises(DrainReached):
         asyncio.run(value.freeze_step_streams(deadline_ns=clock.ns + 1_000_000_000))
-    assert calls == [('tick',), ('stream', False), {'step_index':7, 'identity':(1,2,3),
+    assert calls == [('stream', False), {'step_index':7, 'identity':(1,2,3),
         'last_boundary_ns':0, 'resume_quiesced_selector':True}]

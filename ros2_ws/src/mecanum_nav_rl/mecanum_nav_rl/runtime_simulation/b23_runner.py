@@ -7556,14 +7556,16 @@ class TrainingWorkerIO:
                 # Hold this committed slot's existing candidate while its
                 # latest final receipt reaches native. No new POLICY issuance
                 # can occur before freeze_step_streams returns.
-                # Đánh giá lại ngay khi bắt đầu drain. Nếu đợi tick kế tiếp
-                # và tick đó rơi sát scan cutoff, publisher có thể hoãn quá
-                # cửa sổ watchdog. tick() vẫn kiểm TTL, cutoff và limiter.
-                adapter.tick()
-                # The current slot remains live during the receipt/application
-                # drain. Continue the same identity-bound cutoff retry used
-                # while awaiting B1; otherwise a deferred final publication
-                # can remain stale until the unchanged watchdog expires.
+                # The latest Safety output already has an exact native
+                # application in the completed B1 transaction. Do not create
+                # another POLICY publication merely to begin closing it: a
+                # fresh tick can land inside the scan-cutoff guard, where the
+                # publisher correctly defers it while the 100 ms watchdog
+                # keeps running. Drain the existing output and then select an
+                # actual zero SAFE_STOP through the normal Safety path.
+                # If the current output lacks a receipt/application, the
+                # drain below still keeps the selector live as required and
+                # performs the identity-bound cutoff retry.
                 retry_boundary = [0]
                 identity = (last_output.episode_generation, last_output.reset_epoch,
                     last_output.runtime_generation)
