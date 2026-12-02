@@ -8764,6 +8764,21 @@ class TrainingWorkerIO:
                 try:
                     try:
                         transition = commit_b1_with_bounded_thread_handoff(b1, cutoff)
+                        # The exact native POLICY application that backed this
+                        # B1 commit has now been consumed. Stop periodic Safety
+                        # output before returning to the caller: otherwise a
+                        # duplicate final POLICY receipt can race the next
+                        # SAFE_STOP while the next step closes the old slot.
+                        # The next freeze_step_streams() fences and joins any
+                        # callback already in flight before it enables the
+                        # SAFE_STOP path. This does not alter watchdog or
+                        # freshness limits and does not fabricate application.
+                        self.safety.local_training.set_stream_enabled(False)
+                        self.emit('POLICY_STREAM_DISABLED_AFTER_B1_COMMIT', {
+                            'step_index': token.step_index,
+                            'transition_id': token.transition_id,
+                            'cutoff_ns': cutoff,
+                            'steady_ns': self.now()})
                     finally:
                         wall_ns = time.monotonic_ns() - attempt_wall_ns
                         if wall_ns > 20_000_000:

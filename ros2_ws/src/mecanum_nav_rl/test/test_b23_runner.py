@@ -8829,7 +8829,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         assert refresh is not None
         if fresh_aligned is not None:
             assert fresh_aligned < refresh
-        stream_off = max(stream_off_indices)
+        stream_off = max(i for i in stream_off_indices if i < bind)
         zero_ready = refresh
         assert zero_ready < stream_off < bind < issued < hold_off_after_issue < stream_on_after_issue
     admission_published = next(i for i, row in enumerate(history)
@@ -8906,8 +8906,17 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         assert clock.ns < value.deadline_ns, (
             f'normal completion unexpectedly reached the campaign deadline: {history!r}')
     assert all(row[0] != 'align_policy_boundary' for row in history)
-    assert ('stream', False) in history  # only pending-step freeze before bind
-    assert not any(i > issued and row == ('stream', False) for i, row in enumerate(history))
+    assert ('stream', False) in history  # pending-step freeze before bind
+    committed_stream_stop = next((i for i, row in enumerate(history)
+        if row[0] == 'POLICY_STREAM_DISABLED_AFTER_B1_COMMIT'), None)
+    if committed_stream_stop is not None:
+        complete_index = (tags.index('POLICY_STEP_COMPLETE')
+            if 'POLICY_STEP_COMPLETE' in tags else len(tags))
+        assert issued < committed_stream_stop < complete_index, (
+            f'committed POLICY stream must stop immediately before the step returns: {history!r}')
+        assert history[committed_stream_stop][1]['transition_id'] == pending.transition_id
+    assert any(i > issued and row == ('stream', False) for i, row in enumerate(history)) == (
+        committed_stream_stop is not None)
 
 
 def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
