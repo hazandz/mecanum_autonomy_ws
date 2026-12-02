@@ -651,6 +651,16 @@ class LocalTrainingIngress:
         # directly; production callbacks keep the index and deque in lockstep.
         return tuple(pair for pair in self.physics_pairs if pair.stamp_ns == stamp)
 
+    def snapshot_for_b1_commit(self):
+        """Copy callback-owned containers briefly so B1 can compute without blocking ingress."""
+        with self.lock:
+            snapshot = copy.copy(self)
+            snapshot.lock = threading.RLock()
+            for name, value in self.__dict__.items():
+                if isinstance(value, (dict, OrderedDict, deque, list, set)):
+                    setattr(snapshot, name, copy.copy(value))
+            return snapshot
+
     def on_scan(self, msg):
         from sensor_msgs.msg import LaserScan
         from mecanum_nav_rl.runtime_safety.safety_supervisor_node import scan_values_valid

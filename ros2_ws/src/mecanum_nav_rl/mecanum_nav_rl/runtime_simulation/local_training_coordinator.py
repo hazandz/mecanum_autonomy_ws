@@ -1221,6 +1221,16 @@ class LocalTrainingB1Adapter:
         return tuple(samples), reset_prior
 
     def commit_step(self, cutoff_ns):
+        """Join one immutable ingress view, then let callbacks run during B1 computation."""
+        live_ingress = self.ingress
+        commit_ingress = live_ingress.snapshot_for_b1_commit()
+        self.ingress = commit_ingress
+        try:
+            return self._commit_step_from_snapshot(cutoff_ns)
+        finally:
+            self.ingress = live_ingress
+
+    def _commit_step_from_snapshot(self, cutoff_ns):
         import time
         import numpy as np
         from mecanum_nav_rl.core.episode_lifecycle import CommandReceiptSnapshot, StepCommitCandidate, EpisodeLifecycleState

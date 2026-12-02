@@ -607,6 +607,37 @@ def test_real_ingress_b1_reset_then_policy_commit_retains_81d_and_true_dt(source
     assert [name for name, _ in f.events].count('b1_transition_committed') == 1
 
 
+def test_b1_policy_commit_does_not_hold_live_ingress_lock_during_task_compute(source, monkeypatch):
+    """B1 computes from its pinned view while backend/status callbacks keep entering."""
+    f = source
+    chain = b1_runtime_chain(f)
+    original = chain.b1._goal_settle_sample_sequence
+    observed = {}
+
+    def prove_live_ingress_available(*args, **kwargs):
+        acquired = threading.Event()
+
+        def acquire_live_ingress():
+            with f.ingress.lock:
+                acquired.set()
+
+        callback = threading.Thread(target=acquire_live_ingress)
+        callback.start()
+        try:
+            observed['available_during_commit'] = acquired.wait(timeout=0.1)
+        finally:
+            callback.join(timeout=0.5)
+        assert not callback.is_alive(), 'B1 left a callback blocked on the live ingress lock'
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(chain.b1, '_goal_settle_sample_sequence', prove_live_ingress_available)
+    result = chain.b1.commit_step(chain.cutoff)
+
+    assert observed['available_during_commit'] is True
+    assert result.transition_identity == chain.token
+    assert chain.b1.committer.committed
+
+
 @pytest.mark.parametrize('stale_input', ['backend_state', 'noisy_odometry'])
 def test_b1_skips_expired_old_cutoff_then_commits_fresh_later_policy_cutoff(source, stale_input):
     """A stale pair is pending evidence; it cannot hide the next fresh applied cutoff."""
