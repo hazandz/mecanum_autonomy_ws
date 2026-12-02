@@ -7649,10 +7649,19 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
     application_sequences = []
     latest_lookup_count = [0]
     stream_calls = []
+    def writer_ack(_timeout):
+        assert stream_calls and all(enabled is False for enabled in stream_calls)
+        if not switched[0]:
+            # A Safety callback already in flight at quiesce can select zero
+            # before its transport ACK returns. The drain must still join the
+            # captured POLICY receipt and any newer POLICY receipt in flight.
+            adapter.last_output = zero
+            switched[0] = True
+        return True
     adapter = NS(last_output=first,
         set_stream_enabled=lambda enabled: stream_calls.append(enabled),
         set_policy_hold=lambda _hold: None,
-        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
+        node=NS(_accepted_pub=NS(wait_for_all_acked=writer_ack)))
 
     def application_for_receipt(item):
         application_sequences.append(item.final_publish_sequence)
@@ -7660,12 +7669,6 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
             assert stream_calls and all(enabled is False for enabled in stream_calls), (
                 'the steady Safety selector must be stopped before the post-application yield')
         application = {'state':states[item.final_publish_sequence], 'received_ns':item.final_publish_sequence}
-        if item.final_publish_sequence == 20 and not switched[0]:
-            # A duplicate POLICY receipt is already in flight when the
-            # selector moves to SAFE_STOP. Join that receipt's exact native
-            # application before treating the zero output as a close barrier.
-            adapter.last_output = zero
-            switched[0] = True
         return application
 
     async def until(predicate, *, deadline_ns, phase, **_kwargs):
@@ -7676,7 +7679,7 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
 
     def latest_for_output(item):
         latest_lookup_count[0] += 1
-        if latest_lookup_count[0] >= 2:
+        if latest_lookup_count[0] >= 3:
             return receipts[8]
         return receipts[item.sequence]
 
@@ -7688,7 +7691,7 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
         io, adapter, deadline_ns=1_000_000_000,
         maintain_output_until_applied=True))
 
-    assert result is None
+    assert result.final_publish_sequence == 21
     assert application_sequences == [20, 21]
     assert len(stream_calls) >= 2 and all(enabled is False for enabled in stream_calls)
 

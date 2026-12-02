@@ -3003,6 +3003,18 @@ async def drain_final_publication_before_close(
         # latest-key lookup used for this close barrier.
         latest_receipt = io.final.publication_for_output
 
+    initial_output = copy.deepcopy(adapter.last_output)
+    initial_policy_receipt = (latest_receipt(initial_output)
+        if maintain_output_until_applied and initial_output is not None
+        and initial_output.source == CommandEnvelope.SOURCE_POLICY else None)
+    quiesced_policy_output = initial_policy_receipt is not None
+    if quiesced_policy_output:
+        # The current POLICY already has a final receipt. Stop the steady
+        # selector before any writer-ACK wait can publish a trailing POLICY
+        # and then SAFE_STOP ahead of this drain. The native watchdog remains
+        # the bound while exact receipt/application evidence is joined.
+        adapter.set_stream_enabled(False)
+
     zero_stream = object()
     # A valid application is a fact about one immutable receipt, captured in
     # the native status sample for its physics iteration. A later physics
@@ -3037,7 +3049,8 @@ async def drain_final_publication_before_close(
         if maintain_output_until_applied and retry_policy_cutoff is not None:
             retry_policy_cutoff()
         current = adapter.last_output
-        if maintain_output_until_applied and is_zero_safe_stop_output(current):
+        if (maintain_output_until_applied and not quiesced_policy_output
+                and is_zero_safe_stop_output(current)):
             adapter.set_policy_hold(True)
             io.emit('STEP_PRE_CLOSE_SAFETY_SWITCHED_TO_ZERO', {
                 'source_sequence': current.sequence, 'steady_ns': io.now()})
@@ -3065,7 +3078,8 @@ async def drain_final_publication_before_close(
                 'steady_ns': io.now()})
             if acknowledged is not True:
                 raise TimeoutError('last Safety output was not acknowledged before close')
-            if keep_closing_zero_stream() is zero_stream:
+            if (not quiesced_policy_output
+                    and keep_closing_zero_stream() is zero_stream):
                 return None
             first_snapshot = copy.deepcopy(adapter.last_output)
             if first_snapshot is None or first_snapshot.source not in (
@@ -3096,6 +3110,9 @@ async def drain_final_publication_before_close(
                 'steady_ns': io.now()})
             if acknowledged is not True:
                 raise TimeoutError('last Safety output was not acknowledged before close')
+            if quiesced_policy_output:
+                output = initial_output
+                break
             output = copy.deepcopy(adapter.last_output)
             if keep_closing_zero_stream() is zero_stream:
                 return None
@@ -3107,7 +3124,9 @@ async def drain_final_publication_before_close(
             'stamp_ns':(stamp_ns(output.header.stamp)
                 if getattr(output, 'header', None) is not None else None),
             'steady_ns': io.now()})
-        receipt = await io.until(lambda: keep_closing_zero_stream() or latest_receipt(output),
+        receipt = await io.until(lambda: (latest_receipt(output)
+                if quiesced_policy_output else
+                keep_closing_zero_stream() or latest_receipt(output)),
             deadline_ns=deadline_ns, phase='latest last Safety-key receipt before close')
         if receipt is zero_stream:
             return None
@@ -3123,10 +3142,9 @@ async def drain_final_publication_before_close(
         # callback pump can observe queued receipts, then rejoin the newest
         # same-key publication. Keep repeating within the original step deadline
         # until that newest receipt has a native application and no later receipt
-        # appeared during the handoff. Keep the current POLICY command
-        # publishing during this wait unless the caller explicitly quiesced
-        # the selector; the caller holds its command sequence and does not
-        # issue a new POLICY step.
+        # appeared during the handoff. For a POLICY with an existing receipt,
+        # the periodic selector was quiesced before the writer fence; only
+        # publications already in flight can remain to join.
         while True:
             if receipt.source == CommandEnvelope.SOURCE_SAFE_STOP:
                 application = await await_r02g_exact_safe_stop_application(
@@ -3154,6 +3172,7 @@ async def drain_final_publication_before_close(
                     'final_publish_sequence': receipt.final_publish_sequence,
                     'application_received_ns': application.get('received_ns'),
                     'quiesce_policy_stream': quiesce_policy_stream,
+                    'selector_quiesced_for_policy_join':quiesced_policy_output,
                     'steady_ns': io.now()})
                 if maintain_output_until_applied:
                     # Close the periodic selector at the first exact native
@@ -3186,6 +3205,22 @@ async def drain_final_publication_before_close(
             # native application; otherwise this drain waits on a receipt that
             # cannot exist while the native 100 ms watchdog continues to run.
             current_output = copy.deepcopy(adapter.last_output)
+            if (quiesced_policy_output
+                    and is_zero_safe_stop_output(current_output)):
+                # A timer callback that began before quiesce may already have
+                # selected SAFE_STOP. The captured POLICY receipt (and any
+                # newer receipt from that same issuance) is now joined, so
+                # return its exact application proof; the caller will perform
+                # the normal SAFE_STOP close barrier next.
+                io.emit(event_name, {
+                    'source':receipt.source, 'source_sequence':receipt.sequence,
+                    'final_publish_sequence':receipt.final_publish_sequence,
+                    'output_stream_maintained_until_application':False,
+                    'frozen_output_identity_matched_application':True,
+                    'receipt_publish_stamp_ns':stamp_ns(receipt.header.stamp),
+                    'application_received_ns':application.get('received_ns'),
+                    'steady_ns':io.now()})
+                return receipt
             current_receipt = latest_receipt(current_output)
             current_application = (exact_policy_application(current_receipt)
                 if current_receipt is not None else None)
@@ -3224,6 +3259,13 @@ async def drain_final_publication_before_close(
                     'steady_ns': io.now()})
                 return receipt
             if current_application is None:
+                if quiesced_policy_output:
+                    # The output was already published before the selector
+                    # stopped. Advance the protected snapshot to that latest
+                    # receipt and join its application without reopening the
+                    # periodic POLICY stream.
+                    initial_output = copy.deepcopy(current_output)
+                    continue
                 io.emit('POLICY_STREAM_RETAINED_FOR_LATEST_RECEIPT', {
                     'source_sequence':getattr(current_output, 'sequence', None),
                     'output_stamp_ns':(stamp_ns(current_output.header.stamp)
@@ -3270,7 +3312,8 @@ async def drain_final_publication_before_close(
         'source': receipt.source, 'source_sequence': receipt.sequence,
         'final_publish_sequence': receipt.final_publish_sequence,
         'output_stream_maintained_until_application': (
-            maintain_output_until_applied and not quiesce_policy_stream),
+            maintain_output_until_applied and not quiesce_policy_stream
+            and not quiesced_policy_output),
         'frozen_output_identity_matched_application': True,
         'receipt_publish_stamp_ns': (stamp_ns(receipt.header.stamp)
             if getattr(receipt, 'header', None) is not None else None),
