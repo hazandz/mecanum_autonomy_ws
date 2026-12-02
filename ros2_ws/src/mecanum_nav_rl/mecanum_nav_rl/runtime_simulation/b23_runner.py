@@ -3657,30 +3657,71 @@ async def drain_final_publication_before_close(
             receipt = newest
         if (use_exact_receipt_barrier
                 and receipt.source == CommandEnvelope.SOURCE_POLICY):
-            # Join the exact, stable POLICY receipt/application, then hand off
-            # immediately. The caller owns the next SAFE_STOP selection and
-            # its exact native-application barrier. Freezing the live selector
-            # and waiting for a writer ACK here can consume the remaining
-            # 100 ms watchdog budget before that SAFE_STOP reaches native.
+            # Join the exact POLICY receipt/application, then atomically stop
+            # the Safety timer before handing off. Another publication can be
+            # in flight while this application is joined; leaving the timer
+            # live lets it reach native just before SAFE_STOP and be cancelled.
+            # The stream toggle shares the complete tick/publish lock, so once
+            # it returns the selected output and producer ledger are stable.
+            adapter.set_stream_enabled(False)
+            frozen_output = copy.deepcopy(adapter.last_output)
+            frozen_receipt = latest_receipt(frozen_output)
+            producer_latest = (latest_published_policy_receipt_for_key(frozen_output)
+                if frozen_output.source == CommandEnvelope.SOURCE_POLICY else None)
+            if (producer_latest is not None
+                    and producer_latest[0] > receipt.final_publish_sequence):
+                joined_latest = await join_latest_published_policy_key(
+                    frozen_output, after_sequence=receipt.final_publish_sequence)
+                if joined_latest is None:
+                    raise RuntimeError('frozen POLICY publication lacks exact native join')
+                frozen_receipt, frozen_application, producer_sequence = joined_latest
+            elif (frozen_receipt is not None
+                    and frozen_receipt.final_publish_sequence > receipt.final_publish_sequence):
+                frozen_application = await io.until(
+                    lambda: exact_output_application(frozen_receipt),
+                    deadline_ns=deadline_ns,
+                    phase='frozen newer POLICY exact native application')
+                producer_sequence = frozen_receipt.final_publish_sequence
+            else:
+                # A scan-cutoff selection can change the local output without
+                # creating a final receipt; retain the preceding exact applied
+                # command as anchor and let the caller apply SAFE_STOP.
+                frozen_receipt, frozen_application = receipt, application
+                producer_sequence = receipt.final_publish_sequence
+            frozen_state = (frozen_application.get('state')
+                if isinstance(frozen_application, dict) else None)
+            if (frozen_state is None or not frozen_state.applied_receipt_valid
+                    or frozen_state.local_zero_override or frozen_state.fault_flags != 0
+                    or frozen_state.applied_final_publisher_instance_id
+                        != frozen_receipt.final_publisher_instance_id
+                    or frozen_state.applied_final_publish_sequence
+                        != frozen_receipt.final_publish_sequence):
+                raise RuntimeError('frozen POLICY lacks exact clean native application')
+            io.emit('LIVE_POLICY_SELECTOR_QUIESCED_AFTER_APPLICATION', {
+                'source_sequence':getattr(frozen_output, 'sequence', None),
+                'snapshot_receipt_publish_sequence':frozen_receipt.final_publish_sequence,
+                'producer_publication_sequence':producer_sequence,
+                'application_received_ns':frozen_application.get('received_ns'),
+                'steady_ns':io.now()})
             io.emit('LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER', {
-                'source_sequence':receipt.sequence,
-                'final_publish_sequence':receipt.final_publish_sequence,
-                'application_received_ns':application.get('received_ns'),
-                'selector_quiesced':False,
+                'source_sequence':frozen_receipt.sequence,
+                'final_publish_sequence':frozen_receipt.final_publish_sequence,
+                'application_received_ns':frozen_application.get('received_ns'),
+                'selector_quiesced':True,
                 'caller_safe_stop_application_required':True,
                 'steady_ns':io.now()})
             io.emit(event_name, {
-                'source':receipt.source,
-                'source_sequence':receipt.sequence,
-                'final_publish_sequence':receipt.final_publish_sequence,
+                'source':frozen_receipt.source,
+                'source_sequence':frozen_receipt.sequence,
+                'final_publish_sequence':frozen_receipt.final_publish_sequence,
                 'output_stream_maintained_until_application':True,
                 'frozen_output_identity_matched_application':True,
                 'safe_stop_close_handed_to_caller':True,
-                'receipt_publish_stamp_ns':(stamp_ns(receipt.header.stamp)
-                    if getattr(receipt, 'header', None) is not None else None),
-                'application_received_ns':application.get('received_ns'),
+                'receipt_publish_stamp_ns':(stamp_ns(frozen_receipt.header.stamp)
+                    if getattr(frozen_receipt, 'header', None) is not None else None),
+                'application_received_ns':frozen_application.get('received_ns'),
                 'steady_ns':io.now()})
-            return receipt
+            return frozen_receipt
         if maintain_output_until_applied:
             # Safety can select a newer output at a scan cutoff even though
             # FinalTwistPublisher has not produced a receipt for it. Keep the

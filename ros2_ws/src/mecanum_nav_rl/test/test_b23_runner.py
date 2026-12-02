@@ -8151,27 +8151,29 @@ def test_step_close_hands_joined_policy_to_callers_normal_safe_stop_path():
                 y=0.0, z=0.0), angular=NS(x=0.0, y=0.0, z=0.0)))
 
     policy_receipt = receipt(FinalIssuedCommandReceipt.SOURCE_POLICY, 7, 20)
+    queued_policy_receipt = receipt(FinalIssuedCommandReceipt.SOURCE_POLICY, 7, 21)
     stop_receipt = receipt(FinalIssuedCommandReceipt.SOURCE_SAFE_STOP, 12, 21)
-    state = NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
-        applied_final_publisher_instance_id=55, applied_final_publish_sequence=21)
     stream_enabled = [True]
     safe_stop_application_stream_states = []
     writer_acks = []
+    selected_receipt = [policy_receipt]
     adapter = NS(last_output=policy,
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout:
             writer_acks.append(True) or True)))
 
     def set_stream_enabled(enabled):
         stream_enabled[0] = enabled
+        # Model a periodic same-key POLICY publication completing just as
+        # the caller freezes the selector after joining the earlier receipt.
         if not enabled:
-            adapter.last_output = stop
+            selected_receipt[0] = queued_policy_receipt
 
     adapter.set_stream_enabled = set_stream_enabled
     adapter.set_policy_hold = lambda _hold: None
 
     def latest_receipt(current):
         if current.source == CommandEnvelope.SOURCE_POLICY:
-            return policy_receipt
+            return selected_receipt[0]
         return stop_receipt
 
     def policy_application_for_receipt(_receipt):
@@ -8179,7 +8181,8 @@ def test_step_close_hands_joined_policy_to_callers_normal_safe_stop_path():
         # inhibits the selector and owns the exact SAFE_STOP application.
         return {'state': NS(applied_receipt_valid=True, local_zero_override=False,
             fault_flags=0, applied_final_publisher_instance_id=55,
-            applied_final_publish_sequence=20), 'received_ns': clock.ns}
+            applied_final_publish_sequence=_receipt.final_publish_sequence),
+            'received_ns': clock.ns}
 
     def safe_stop_application_for_receipt(_receipt):
         safe_stop_application_stream_states.append(stream_enabled[0])
@@ -8208,14 +8211,18 @@ def test_step_close_hands_joined_policy_to_callers_normal_safe_stop_path():
         maintain_output_until_applied=True,
         receipt_barrier_for_live_policy=True))
 
-    assert result is policy_receipt
-    assert stream_enabled == [True]
+    assert result is queued_policy_receipt
+    assert stream_enabled == [False]
     assert safe_stop_application_stream_states == []
     assert adapter.last_output is policy
     assert writer_acks == []
+    quiesced = next(facts for name, facts in events
+        if name == 'LIVE_POLICY_SELECTOR_QUIESCED_AFTER_APPLICATION')
+    assert quiesced['snapshot_receipt_publish_sequence'] == 21
     joined = next(facts for name, facts in events
         if name == 'LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER')
-    assert joined['final_publish_sequence'] == 20
+    assert joined['final_publish_sequence'] == 21
+    assert joined['selector_quiesced'] is True
     assert joined['caller_safe_stop_application_required'] is True
 
 
@@ -8446,7 +8453,7 @@ def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last
     assert ('stream', True) in calls
     assert ('inhibit', False) in calls
     if last_source == 'policy':
-        assert ('stream', False) not in calls
+        assert ('stream', False) in calls
         assert ('safety_tick', False) not in calls, (
             'step close must drain the already selected POLICY output instead '
             'of creating a new publication inside the scan-cutoff window')
@@ -8465,6 +8472,13 @@ def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last
             'STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_WAIT')
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_READY') < names.index(
             'LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER')
+        policy_ready_index = next(index for index, call in enumerate(calls)
+            if call[:2] == ('policy_application_ready', 20))
+        assert policy_ready_index < calls.index(('stream', False))
+        assert calls.index(('stream', False)) < calls.index(('inhibit', False))
+        joined = next(facts for name, facts in events
+            if name == 'LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER')
+        assert joined['selector_quiesced'] is True
         assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED' not in names
         assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED' not in names
         assert not any(call[0] == 'writer_ack' for call in calls)
