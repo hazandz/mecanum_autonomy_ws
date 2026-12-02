@@ -8803,9 +8803,11 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         assert tags.index('r09b_inhibited_refresh') < callback_index < clear_zero_index < fixture_drain < bind
         assert bind < issued < hold_off_after_issue < stream_on_after_issue
     else:
-        assert (refresh is None) != (fresh_aligned is None)
+        assert refresh is not None
+        if fresh_aligned is not None:
+            assert fresh_aligned < refresh
         stream_off = max(stream_off_indices)
-        zero_ready = refresh if refresh is not None else fresh_aligned
+        zero_ready = refresh
         assert zero_ready < stream_off < bind < issued < hold_off_after_issue < stream_on_after_issue
     admission_published = next(i for i, row in enumerate(history)
         if row[0] == 'post_ack_admission_published')
@@ -8826,7 +8828,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         if isinstance(row, tuple) and len(row) == 2 and row[0] == 'STEP_STREAMS_FROZEN')
     scan_period_ns = value.safety.local_training.scan_period_ns
     watchdog_reference_ns = (before_issue_calls[0][5] if timing == 'r09b_before_bind'
-        else prebind_refresh_times[0] if timing in ('prebind_elapsed_deadline','near_scan_cutoff')
+        else prebind_refresh_times[-1] if timing in ('prebind_elapsed_deadline','near_scan_cutoff')
         else frozen['steady_ns'])
     assert bind_times and bind_times[0] - watchdog_reference_ns < 100_000_000, (
         f'pending bind waited through an unnecessary scan phase and consumed the native zero watchdog budget: {history!r}')
@@ -12219,7 +12221,7 @@ def test_live_cutoff_retry_never_reopens_policy_after_safe_stop():
 
 
 @pytest.mark.parametrize('hooks', [(), ('drop_native_policy_receipt_once',)])
-def test_policy_step_uses_recent_exact_aligned_zero_without_extra_refresh(hooks):
+def test_policy_step_reanchors_exact_zero_immediately_before_b1_bind(hooks):
     from builtin_interfaces.msg import Time
     value, clock = worker()
     events = []
@@ -12234,7 +12236,8 @@ def test_policy_step_uses_recent_exact_aligned_zero_without_extra_refresh(hooks)
         return {'witness': 'exact-native-applied-zero'}
     async def refresh_zero(*, deadline_ns, zero_witness=None):
         events.append('refresh')
-        raise AssertionError('R03a must not delay the freshly applied zero with another refresh')
+        assert zero_witness is None
+        return {'witness': 'fresh-native-applied-zero'}
     value.freeze_step_streams = freeze_step_streams
     value.align_policy_step_launch_window = align_policy_window
     value.refresh_zero_before_pending_bind = refresh_zero
@@ -12252,7 +12255,7 @@ def test_policy_step_uses_recent_exact_aligned_zero_without_extra_refresh(hooks)
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
     expected_native_age_ns = 20_000_000 if hooks else 100_000_000
     assert events == ['freeze', ('align', True, expected_native_age_ns, (80_000_000, 99_000_000)),
-                      ('stream', False), 'begin']
+                      'refresh', ('stream', False), 'begin']
 
 
 def test_policy_delivery_failure_snapshot_reports_input_binding_without_token_bytes():

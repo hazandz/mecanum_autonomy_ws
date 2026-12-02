@@ -8174,16 +8174,12 @@ class TrainingWorkerIO:
                         # scan cutoff, freshness and 100 ms watchdog stay fixed.
                         launch_window_ns=(70_000_000, 90_000_000),
                         receipt_window_ns=(80_000_000, 99_000_000))
-                # The scan-window witness may already be several Safety ticks
-                # old by the time the ACK and first post-ACK sample arrive.
-                # R08 showed that a witness fresh at bind could age past the
-                # unchanged native 100 ms watchdog before the first POLICY
-                # receipt. Re-anchor with a newly applied zero after alignment;
-                # no SAFE_STOP is emitted after the pending slot is bound.
-                if not fresh_aligned_zero:
-                    zero_witness = await self.refresh_zero_before_pending_bind(
-                        deadline_ns=deadline)
-            self.safety.local_training.set_stream_enabled(False)
+                # The scan witness chooses a bind-capable scan phase, but the
+                # ACK and post-ACK admission can consume most of the native
+                # watchdog interval. Re-anchor after transaction preparation,
+                # immediately before OP_BIND_PENDING_STEP, while SAFE_STOP is
+                # still legal. The stream is closed only after that exact zero
+                # has been applied, then remains closed for the pending slot.
         if prebind_admission:
             # Build the held input after native has observed the closing
             # inhibited sample, but before binding the new slot. This keeps
@@ -8224,6 +8220,19 @@ class TrainingWorkerIO:
                 'held_sample_sequence': held_prebind.sample_sequence,
                 'previous_request_sequence': previous_pending_ack.request.request_sequence,
                 'steady_ns': self.now()})
+        if before_pending_bind is None:
+            # Keep SAFE_STOP live through scan alignment and transaction
+            # preparation. Re-anchor it at the last point before creating the
+            # B1 slot and binding native admission, then close the stream so a
+            # post-bind SAFE_STOP cannot revoke that admission.
+            zero_witness = await self.refresh_zero_before_pending_bind(
+                deadline_ns=deadline)
+            self.emit('POLICY_STEP_BIND_ZERO_REANCHORED_BEFORE_OP_BIND', {
+                'steady_ns': self.now(),
+                'native_application_received_ns': zero_witness.get('received_ns')
+                    if isinstance(zero_witness, dict) else None,
+            })
+            self.safety.local_training.set_stream_enabled(False)
         # A SAFE_STOP arriving after OP_BIND_PENDING_STEP revokes the pending
         # admission by contract. The last zero receipt above is already native
         # applied, so stop emitting zero while this single slot is bound; native
