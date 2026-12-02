@@ -2954,7 +2954,8 @@ async def drain_final_publication_before_close(
         io, adapter, *, deadline_ns,
         event_name='FINAL_OUTPUT_DRAINED_BEFORE_CLOSE',
         maintain_output_until_applied=False, retry_policy_cutoff=None,
-        quiesce_policy_stream=False, output_frozen=False):
+        quiesce_policy_stream=False, output_frozen=False,
+        receipt_barrier_for_live_policy=False):
     """Quiesce Safety and join its last output before publishing a close zero.
 
     A POLICY output already selected by the steady Safety timer can still be
@@ -3181,6 +3182,8 @@ async def drain_final_publication_before_close(
         # the selected output. Bind the post-fence identity and use one writer
         # ACK; a second ACK/yield only consumes the native watchdog budget.
         initial_output = copy.deepcopy(adapter.last_output)
+    use_exact_receipt_barrier = (receipt_barrier_for_live_policy
+        and maintain_output_until_applied and not quiesced_policy_output)
 
     zero_stream = object()
     # A valid application is a fact about one immutable receipt, captured in
@@ -3386,7 +3389,28 @@ async def drain_final_publication_before_close(
     policy_close_application = None
     while True:
         output = None
+        if use_exact_receipt_barrier:
+            # Safety's live timer refreshes the selected output while close is
+            # joining it, so repeated writer fences can chase a moving target
+            # until the step deadline. The exact producer receipt, native
+            # receipt gate result, and matching application below prove the
+            # selected output directly. The caller still performs its normal
+            # exact SAFE_STOP application barrier before binding the next step.
+            output = copy.deepcopy(adapter.last_output)
+            if output is None or output.source not in (
+                    CommandEnvelope.SOURCE_POLICY, CommandEnvelope.SOURCE_SAFE_STOP):
+                raise RuntimeError('cannot bind the live Safety output before close')
+            io.emit('LIVE_POLICY_CLOSE_USES_EXACT_RECEIPT_BARRIER', {
+                'source':output.source,
+                'source_sequence':getattr(output, 'sequence', None),
+                'output_stamp_ns':(stamp_ns(output.header.stamp)
+                    if getattr(output, 'header', None) is not None else None),
+                'writer_ack_fence_skipped':True,
+                'exact_receipt_and_native_application_required':True,
+                'steady_ns':io.now()})
         while True:
+            if use_exact_receipt_barrier:
+                break
             remaining_ns = deadline_ns - io.now()
             if remaining_ns <= 0:
                 raise TimeoutError('last Safety output acknowledgement deadline expired')
@@ -3449,12 +3473,13 @@ async def drain_final_publication_before_close(
                 return None
             if output_identity(first_snapshot) == output_identity(output):
                 break
-        io.emit('SAFETY_OUTPUT_WRITER_ACKED', {
-            'source': output.source, 'source_instance_id': output.source_instance_id,
-            'source_sequence': output.sequence,
-            'stamp_ns':(stamp_ns(output.header.stamp)
-                if getattr(output, 'header', None) is not None else None),
-            'steady_ns': io.now()})
+        if not use_exact_receipt_barrier:
+            io.emit('SAFETY_OUTPUT_WRITER_ACKED', {
+                'source': output.source, 'source_instance_id': output.source_instance_id,
+                'source_sequence': output.sequence,
+                'stamp_ns':(stamp_ns(output.header.stamp)
+                    if getattr(output, 'header', None) is not None else None),
+                'steady_ns': io.now()})
         if (maintain_output_until_applied and policy_close_anchor is not None
                 and is_zero_safe_stop_output(output)):
             return handoff_applied_policy_to_safe_stop(
@@ -7870,7 +7895,8 @@ class TrainingWorkerIO:
                 event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
                 maintain_output_until_applied=maintain_policy_output,
                 retry_policy_cutoff=retry_policy_cutoff,
-                output_frozen=False)
+                output_frozen=False,
+                receipt_barrier_for_live_policy=maintain_policy_output)
             if maintain_policy_output:
                 adapter.set_policy_hold(True)
         elif already_zero_safe_stop:

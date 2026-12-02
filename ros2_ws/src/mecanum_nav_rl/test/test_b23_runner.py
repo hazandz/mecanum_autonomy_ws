@@ -7651,10 +7651,10 @@ def test_final_output_drain_keeps_policy_stream_live_until_exact_application():
     stream_calls = []
     ack_calls = []
     def writer_ack(_timeout):
+        ack_calls.append('ack')
         if len(ack_calls) < 2:
             assert not any(enabled is False for enabled in stream_calls), (
                 'keep POLICY refresh live until native application joins')
-        ack_calls.append('ack')
         if len(ack_calls) == 3:
             # A same-output POLICY receipt can already be in flight when the
             # selector lock closes. The post-close writer fence must discover
@@ -8462,11 +8462,16 @@ def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last
         assert events[1][1]['native_input_watermark'] == 10
     else:
         names = [name for name, _ in events]
-        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') >= 1
+        assert names.index('LIVE_POLICY_CLOSE_USES_EXACT_RECEIPT_BARRIER') < names.index(
+            'STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_WAIT')
+        assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_READY') < names.index(
+            'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED')
         assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') == names.count(
             'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED')
-        assert names.index('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') < names.index('SAFETY_OUTPUT_WRITER_ACKED')
-        assert names.index('SAFETY_OUTPUT_WRITER_ACKED') < names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED')
+        assert names.index('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') < names.index(
+            'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED')
+        assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_READY') < names.index(
+            'STEP_PRE_CLOSE_OUTPUT_DRAINED')
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') < names.index('INHIBITED_SAFETY_INPUT_DRAINED')
         inhibited = next(facts for name, facts in events if name == 'INHIBITED_SAFETY_INPUT_DRAINED')
         assert inhibited['sample_sequence'] == 10
@@ -8501,7 +8506,7 @@ def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last
         assert ('resume_current_admission',) not in calls
     event_names = [name for name, _ in events]
     if last_source == 'policy':
-        assert event_names.index('SAFETY_OUTPUT_WRITER_ACKED') < event_names.index(
+        assert event_names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_READY') < event_names.index(
             'STEP_PRE_CLOSE_OUTPUT_DRAINED')
         assert event_names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') < event_names.index(
             'INHIBITED_SAFETY_INPUT_DRAINED')
