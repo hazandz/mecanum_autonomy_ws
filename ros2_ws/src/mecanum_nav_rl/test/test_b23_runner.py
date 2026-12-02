@@ -7821,6 +7821,88 @@ def test_final_output_drain_joins_applied_safe_stop_when_policy_application_is_n
     assert joined['final_publish_sequence'] == 21
 
 
+def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingress(tmp_path):
+    import json
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
+    from rclpy.serialization import serialize_message
+
+    def output(stamp):
+        value = CommandEnvelope()
+        value.source = CommandEnvelope.SOURCE_POLICY
+        value.source_instance_id = 44
+        value.sequence = 8
+        value.episode_generation, value.reset_epoch, value.runtime_generation = 1, 2, 3
+        value.header.frame_id = 'base_link'
+        value.header.stamp.sec, value.header.stamp.nanosec = divmod(stamp, 1_000_000_000)
+        value.twist.linear.x = .1
+        return value
+
+    def receipt(publish_sequence, stamp):
+        value = FinalIssuedCommandReceipt()
+        value.header.frame_id = 'base_link'
+        value.header.stamp.sec, value.header.stamp.nanosec = divmod(stamp, 1_000_000_000)
+        value.source = FinalIssuedCommandReceipt.SOURCE_POLICY
+        value.source_instance_id, value.sequence = 44, 8
+        value.step_index, value.transition_id = 8, 'transition-8'
+        value.episode_generation, value.reset_epoch, value.runtime_generation = 1, 2, 3
+        value.final_publisher_instance_id = 55
+        value.final_publish_sequence = publish_sequence
+        value.final_command.linear.x = .1
+        return value
+
+    first, selected = output(1_260_000_000), output(1_280_000_000)
+    first_receipt, selected_receipt = receipt(20, 1_260_000_000), receipt(21, 1_280_000_000)
+    published_row = {'event':'policy_final_published','run_id':'run', 'facts':{
+        'identity':[1,2,3], 'publish_sequence':21, 'publisher_instance_id':55,
+        'receipt_cdr_hex':bytes(serialize_message(selected_receipt)).hex(),
+        'source_instance_id':44, 'source_sequence':8, 'step_index':8,
+        'transition_id':'transition-8'}}
+    (tmp_path/'policy_final_published.jsonl').write_text(json.dumps(published_row)+'\n')
+    states = {20:NS(applied_receipt_valid=True,local_zero_override=False,fault_flags=0,
+            applied_final_publisher_instance_id=55,applied_final_publish_sequence=20),
+        21:NS(applied_receipt_valid=True,local_zero_override=False,fault_flags=0,
+            applied_final_publisher_instance_id=55,applied_final_publish_sequence=21)}
+    ingress_ready = [False]
+    adapter = NS(last_output=first, set_stream_enabled=lambda _enabled: None,
+        set_policy_hold=lambda _hold: None,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
+    events = []
+
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        if phase == 'latest POLICY application before close':
+            adapter.last_output = selected
+        if phase == 'published current POLICY receipt native ingress':
+            ingress_ready[0] = True
+        value = predicate()
+        if value is None:
+            raise AssertionError(f'unexpected wait in {phase}')
+        return value
+
+    def latest_for_output(value):
+        if stamp_ns(value.header.stamp) == stamp_ns(first.header.stamp):
+            return first_receipt
+        return selected_receipt if ingress_ready[0] else None
+
+    ingress = NS(policy_application_for_receipt=lambda value:
+        {'state':states[value.final_publish_sequence], 'received_ns':value.final_publish_sequence}
+        if value.final_publish_sequence in states else None,
+        application_for_receipt=lambda _value: None)
+    final = NS(publisher_instance_id=55, latest_publication_for_output=latest_for_output,
+        publication_for_output=latest_for_output)
+    io = NS(now=lambda:300, final=final, ingress=ingress,
+        descriptor={'run_root':str(tmp_path),'run_id':'run'},
+        emit=lambda name, facts: events.append((name,facts)), until=until,pause=asyncio.sleep)
+
+    result = asyncio.run(drain_final_publication_before_close(
+        io, adapter, deadline_ns=1_000_000_000, maintain_output_until_applied=True))
+
+    assert result is selected_receipt
+    joined = next(facts for name,facts in events
+        if name == 'POLICY_PUBLICATION_INGRESS_APPLICATION_JOINED_BEFORE_CLOSE')
+    assert joined['producer_publication_sequence'] == 21
+
+
 def test_step_output_drain_retains_exact_application_snapshot_across_later_physics_tick():
     """A later current-status sample must not erase an already joined app proof."""
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
