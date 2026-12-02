@@ -3098,6 +3098,14 @@ async def drain_final_publication_before_close(
                     deadline_ns=deadline_ns, phase='latest POLICY application before close')
                 if application is zero_stream:
                     return None
+                if maintain_output_until_applied:
+                    # Close the periodic selector at the first exact native
+                    # application. Sleeping first leaves a timer window in
+                    # which a duplicate POLICY receipt and then SAFE_STOP can
+                    # be queued together; the native gate correctly cancels
+                    # that POLICY. Writer fencing below still discovers and
+                    # joins any callback that had already entered publish.
+                    adapter.set_stream_enabled(False)
             remaining_ns = deadline_ns - io.now()
             if remaining_ns <= 0:
                 raise TimeoutError('latest Safety-key receipt did not quiesce before close')

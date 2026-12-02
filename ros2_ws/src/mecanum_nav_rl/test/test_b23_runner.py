@@ -7637,6 +7637,9 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
 
     def application_for_receipt(item):
+        if item.final_publish_sequence == 21:
+            assert stream_calls and all(enabled is False for enabled in stream_calls), (
+                'the steady Safety selector must be stopped before the post-application yield')
         application = {'state':states[item.final_publish_sequence], 'received_ns':item.final_publish_sequence}
         if item.final_publish_sequence == 20 and not switched[0]:
             # A timer callback that had already entered publish completes
@@ -7660,7 +7663,7 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
         maintain_output_until_applied=True))
 
     assert result.final_publish_sequence == 21
-    assert stream_calls == [False, False]
+    assert len(stream_calls) >= 2 and all(enabled is False for enabled in stream_calls)
 
 
 def test_step_output_drain_retains_exact_application_snapshot_across_later_physics_tick():
