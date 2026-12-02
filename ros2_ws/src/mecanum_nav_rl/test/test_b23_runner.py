@@ -279,6 +279,10 @@ def test_zero_alignment_tick_requires_both_clocks_window_and_held_safe_stop():
     args['last_boundary_ns'] = 1_000_000_000
     assert io.retry_alignment_zero_after_cutoff(**args) == 1_000_000_000
     assert ticks == ['tick']
+    args['last_boundary_ns'] = 0
+    stop.header.stamp.sec, stop.header.stamp.nanosec = 1, 10_000_000
+    assert io.retry_alignment_zero_after_cutoff(**args) == 1_000_000_000
+    assert ticks == ['tick']  # Đã có zero thật trong cùng cửa sổ.
 
 
 def test_scan_history_snapshot_takes_producer_lock():

@@ -7171,6 +7171,7 @@ class TrainingWorkerIO:
     def retry_alignment_zero_after_cutoff(self, *, target_cutoff_ns,
             last_boundary_ns, receipt_window_ns):
         """Đánh giá lại SAFE_STOP thật trong cửa sổ chọn receipt sau cutoff."""
+        from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
         adapter = self.safety.local_training
         if (getattr(adapter, 'lock', None) is None
                 or not getattr(adapter, 'stream_enabled', False)
@@ -7192,6 +7193,12 @@ class TrainingWorkerIO:
                         policy_bind_launch_window_remaining_ns(safety_ros, period),
                         window_ns=receipt_window_ns)):
                 return last_boundary_ns
+            output_stamp = stamp_ns(adapter.last_output.header.stamp)
+            if (output_stamp > boundary and output_stamp // period == boundary // period
+                    and policy_bind_launch_window_ready(
+                        policy_bind_launch_window_remaining_ns(output_stamp, period),
+                        window_ns=receipt_window_ns)):
+                return boundary
             adapter.tick()
             self.emit('POLICY_BIND_ALIGNMENT_ZERO_TICK', {
                 'boundary_ns': boundary, 'ros_ns': now_ros,
