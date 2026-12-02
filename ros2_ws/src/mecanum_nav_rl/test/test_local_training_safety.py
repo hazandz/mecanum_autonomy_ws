@@ -253,6 +253,47 @@ def test_latest_safety_state_writer_coalesces_without_blocking_submit():
         writer.close()
 
 
+def test_measured_adapter_lock_reports_slow_wait_without_changing_exclusion():
+    import threading
+    import time
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import _MeasuredAdapterRLock
+
+    events = []
+    lock = _MeasuredAdapterRLock(threading.RLock(), emit=lambda *item: events.append(item))
+    held = threading.Event()
+    release = threading.Event()
+    acquired = threading.Event()
+
+    def holder():
+        lock._lock.acquire()
+        held.set()
+        assert release.wait(1.0)
+        lock._lock.release()
+
+    def waiter():
+        with lock:
+            acquired.set()
+
+    holding = threading.Thread(target=holder, name='test-lock-holder')
+    waiting = threading.Thread(target=waiter, name='test-lock-waiter')
+    holding.start()
+    assert held.wait(1.0)
+    waiting.start()
+    time.sleep(0.02)
+    release.set()
+    holding.join(1.0)
+    waiting.join(1.0)
+
+    assert not holding.is_alive() and not waiting.is_alive()
+    assert acquired.is_set()
+    assert len(events) == 1
+    event, facts = events[0]
+    assert event == 'SAFETY_ADAPTER_LOCK_WAIT'
+    assert facts['caller'] == 'waiter'
+    assert facts['wait_ns'] >= 5_000_000
+    assert facts['thread_name'] == 'test-lock-waiter'
+
+
 def test_local_safety_defers_only_normal_output_at_exact_scan_cutoff(local_adapter):
     f = local_adapter; adapter = f.adapter
     assert adapter.tick().source == f.candidate.SOURCE_SAFE_STOP

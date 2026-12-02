@@ -27,6 +27,41 @@ def scan_values_valid(msg: LaserScan) -> bool:
                     or value == math.inf for value in msg.ranges))
 
 
+class _MeasuredAdapterRLock:
+    """Record only slow lock acquisition wait; diagnostics never alter locking."""
+
+    def __init__(self, lock, *, emit, threshold_ns=5_000_000):
+        self._lock = lock
+        self._emit = emit
+        self._threshold_ns = threshold_ns
+
+    def __enter__(self):
+        started_ns = time.monotonic_ns()
+        thread_cpu_started_ns = time.thread_time_ns()
+        self._lock.acquire()
+        completed_ns = time.monotonic_ns()
+        wait_ns = completed_ns - started_ns
+        if wait_ns >= self._threshold_ns:
+            try:
+                import sys
+                caller = sys._getframe(1).f_code.co_name
+                self._emit('SAFETY_ADAPTER_LOCK_WAIT', {
+                    'caller': caller, 'started_ns': started_ns,
+                    'completed_ns': completed_ns, 'wait_ns': wait_ns,
+                    'thread_cpu_ns':time.thread_time_ns()-thread_cpu_started_ns,
+                    'thread_name':threading.current_thread().name,
+                    'thread_native_id':threading.get_native_id(),
+                })
+            except BaseException:
+                # Diagnostic delivery cannot change the Safety decision path.
+                pass
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self._lock.release()
+        return False
+
+
 class LatestSafetyStateWriter:
     """Publish the newest SafetyState without blocking the command timer."""
 
@@ -130,6 +165,8 @@ class SafetySupervisorNode(Node):
                 CommandEnvelope, "/mecanum/safety_accepted_cmd", reliable)
             self._state_pub = self.create_publisher(SafetyState, '/mecanum/safety_state', reliable)
             self.local_training = LocalTrainingSafetyAdapter(self, local_training_context, emit=evidence_sink)
+            self.local_training.lock = _MeasuredAdapterRLock(
+                self.local_training.lock, emit=self.local_training.emit)
             def state_writer_failed(error):
                 with self.local_training.lock:
                     self.local_training.fault = 'SAFETY_STATE_PUBLISH'
