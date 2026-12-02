@@ -3485,6 +3485,36 @@ async def drain_final_publication_before_close(
             return handoff_applied_policy_to_safe_stop(
                 policy_close_anchor, policy_close_application, output)
         def latest_policy_receipt():
+            nonlocal output
+            # The selected envelope can advance at a scan cutoff while the
+            # close coroutine is waiting for its receipt. Keep the lookup
+            # bound to the newest output for this lifecycle/step; waiting on
+            # the old copied stamp/command can miss a later legitimate same
+            # step publication forever even though native applies it.
+            current = copy.deepcopy(adapter.last_output)
+            if current is not None and output is not None:
+                identity = (output.episode_generation, output.reset_epoch,
+                    output.runtime_generation)
+                current_identity = (getattr(current, 'episode_generation', None),
+                    getattr(current, 'reset_epoch', None),
+                    getattr(current, 'runtime_generation', None))
+                same_policy_key = (current.source == CommandEnvelope.SOURCE_POLICY
+                    and output.source == CommandEnvelope.SOURCE_POLICY
+                    and (current.source_instance_id, current.sequence)
+                        == (output.source_instance_id, output.sequence))
+                closing_zero = (is_zero_safe_stop_output(current)
+                    and current_identity == identity)
+                if current_identity == identity and (same_policy_key or closing_zero):
+                    if output_identity(current) != output_identity(output):
+                        io.emit('POLICY_CLOSE_FOLLOWED_LATEST_SELECTED_OUTPUT', {
+                            'previous_source':output.source,
+                            'previous_source_sequence':output.sequence,
+                            'previous_stamp_ns':stamp_ns(output.header.stamp),
+                            'selected_source':current.source,
+                            'selected_source_sequence':current.sequence,
+                            'selected_stamp_ns':stamp_ns(current.header.stamp),
+                            'steady_ns':io.now()})
+                    output = current
             receipt = latest_receipt(output)
             if receipt is None:
                 # Safety can select a newer output for the same POLICY key at a
@@ -3504,8 +3534,19 @@ async def drain_final_publication_before_close(
             # If a real receipt already exists for this key, join it first;
             # re-ticking a stale stored command can correctly select SAFE_STOP
             # and put it ahead of the still-pending POLICY application.
-            if receipt is None and retry_policy_cutoff is not None:
+            if (receipt is None and retry_policy_cutoff is not None
+                    and output.source == CommandEnvelope.SOURCE_POLICY):
                 retry_policy_cutoff()
+                current = copy.deepcopy(adapter.last_output)
+                if (current is not None
+                        and current.source == CommandEnvelope.SOURCE_POLICY
+                        and (current.source_instance_id, current.sequence,
+                            current.episode_generation, current.reset_epoch,
+                            current.runtime_generation)
+                            == (output.source_instance_id, output.sequence,
+                                output.episode_generation, output.reset_epoch,
+                                output.runtime_generation)):
+                    output = current
                 receipt = latest_receipt(output)
             return receipt
 

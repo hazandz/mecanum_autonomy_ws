@@ -8226,6 +8226,86 @@ def test_step_close_hands_joined_policy_to_callers_normal_safe_stop_path():
     assert joined['caller_safe_stop_application_required'] is True
 
 
+def test_step_close_follows_newer_selected_policy_output_after_cutoff():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+
+    value, clock = worker()
+    events = []
+
+    def output(stamp_ns):
+        return NS(source=CommandEnvelope.SOURCE_POLICY, source_instance_id='safety-session',
+            sequence=7, episode_generation=2, reset_epoch=3, runtime_generation=4,
+            header=NS(frame_id='base_link', stamp=NS(sec=10, nanosec=stamp_ns)),
+            twist=NS(linear=NS(x=.1, y=0., z=0.),
+                angular=NS(x=0., y=0., z=0.)))
+
+    selected = [output(10_000_000)]
+    newer_output = output(20_000_000)
+    newer_receipt = NS(source=FinalIssuedCommandReceipt.SOURCE_POLICY,
+        source_instance_id='safety-session', sequence=7,
+        episode_generation=2, reset_epoch=3, runtime_generation=4,
+        final_publisher_instance_id=55, final_publish_sequence=21,
+        header=NS(frame_id='base_link', stamp=NS(sec=10, nanosec=20_000_000)),
+        final_command=NS(linear=NS(x=.1, y=0.), angular=NS(z=0.)))
+    stream = [True]
+    adapter = NS(last_output=selected[0],
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
+
+    def set_stream_enabled(enabled):
+        stream[0] = enabled
+
+    adapter.set_stream_enabled = set_stream_enabled
+    adapter.set_policy_hold = lambda _hold: None
+
+    def latest_receipt(current):
+        if (current.source == CommandEnvelope.SOURCE_POLICY
+                and current.header.stamp.nanosec == 20_000_000):
+            return newer_receipt
+        return None
+
+    value.now = clock.now
+    value.final = NS(publisher_instance_id=55,
+        latest_publication_for_output=latest_receipt,
+        publication_for_output=latest_receipt)
+
+    def policy_application(receipt):
+        return {'state': NS(applied_receipt_valid=True, local_zero_override=False,
+            fault_flags=0, applied_final_publisher_instance_id=55,
+            applied_final_publish_sequence=receipt.final_publish_sequence),
+            'received_ns':clock.ns}
+
+    value.ingress = NS(policy_application_for_receipt=policy_application,
+        application_for_receipt=lambda _receipt: None)
+    value.emit = lambda name, facts: events.append((name, facts))
+    updated = [False]
+
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        while clock.ns < deadline_ns:
+            result = predicate()
+            if result is not None:
+                return result
+            await clock.pause(.001)
+            if not updated[0]:
+                adapter.last_output = newer_output
+                selected[0] = newer_output
+                updated[0] = True
+        raise TimeoutError(f'{phase}: deadline expired')
+
+    value.until = until
+    result = asyncio.run(drain_final_publication_before_close(
+        value, adapter, deadline_ns=clock.ns + 100_000_000,
+        event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
+        maintain_output_until_applied=True,
+        receipt_barrier_for_live_policy=True))
+
+    assert result is newer_receipt
+    assert stream == [False]
+    followed = next(facts for name, facts in events
+        if name == 'POLICY_CLOSE_FOLLOWED_LATEST_SELECTED_OUTPUT')
+    assert followed['previous_stamp_ns'] == 10_010_000_000
+    assert followed['selected_stamp_ns'] == 10_020_000_000
+
+
 def test_step_close_checks_cutoff_during_writer_ack_fence():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
     value, clock = worker()
