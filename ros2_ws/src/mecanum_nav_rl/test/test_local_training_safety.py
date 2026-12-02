@@ -302,7 +302,7 @@ def test_local_safety_fault_stop_is_not_deferred_before_scan_cutoff(local_adapte
         for name, _ in f.evidence)
 
 
-def test_local_safety_uses_observed_ros_steady_rate_for_cutoff_margin(local_adapter):
+def test_local_safety_projects_physics_step_when_steady_is_slower_than_ros(local_adapter):
     f = local_adapter; adapter = f.adapter
     assert adapter.tick().source == f.candidate.SOURCE_SAFE_STOP
     for _ in range(4):
@@ -321,9 +321,21 @@ def test_local_safety_uses_observed_ros_steady_rate_for_cutoff_margin(local_adap
     f.clock.ros = 1_090_000_000
     f.clock.steady += 20_000_000
     output = adapter.tick()
+    assert output is None
+    deferred = [data for name, data in f.evidence
+        if name == 'SAFETY_OUTPUT_DEFERRED_BEFORE_SCAN_CUTOFF'][-1]
+    assert deferred['projected_remaining_steady_ns'] == 20_000_000
+    assert deferred['projected_physics_step_steady_ns'] == 20_000_000
+    f.clock.ros = 1_120_000_000
+    f.clock.steady += 60_000_000
+    for message in (adapter.command, adapter.scan, adapter.noisy, adapter.life, adapter.status):
+        message.header.stamp = f.stamp(f.clock.ros)
+    adapter.command_received = adapter.scan_received = adapter.noisy_received = (
+        adapter.life_received) = adapter.status_received = f.clock.steady
+    output = adapter.tick()
     assert output is not None and output.source == output.SOURCE_POLICY
-    assert not any(name == 'SAFETY_OUTPUT_DEFERRED_BEFORE_SCAN_CUTOFF'
-        for name, _ in f.evidence)
+    assert len([name for name, _ in f.evidence
+        if name == 'SAFETY_OUTPUT_DEFERRED_BEFORE_SCAN_CUTOFF']) == 1
 
 
 def test_local_safety_keeps_deferring_repeated_steady_ticks_at_exact_ros_cutoff(local_adapter):
