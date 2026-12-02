@@ -253,6 +253,39 @@ def test_latest_safety_state_writer_coalesces_without_blocking_submit():
         writer.close()
 
 
+def test_latest_safety_state_writer_reports_condition_lock_wait():
+    import threading
+    import time
+    from types import SimpleNamespace
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import LatestSafetyStateWriter
+    events = []
+    writer = LatestSafetyStateWriter(lambda _message:None,
+        emit=lambda name, fields:events.append((name, fields)),
+        on_error=lambda error:pytest.fail(str(error)))
+    started = threading.Event()
+    writer._condition.acquire()
+    def submit():
+        started.set()
+        writer.submit(SimpleNamespace(status_sequence=4))
+    thread = threading.Thread(target=submit, name='test-safety-submit')
+    try:
+        thread.start()
+        assert started.wait(1.0)
+        time.sleep(.02)
+        writer._condition.release()
+        thread.join(1.0)
+        assert not thread.is_alive()
+        observed = [(name, fields) for name, fields in events
+            if name == 'SAFETY_STATE_SUBMIT_LOCK_WAIT']
+        assert len(observed) == 1
+        assert observed[0][1]['lock_wait_ns'] >= 5_000_000
+        assert observed[0][1]['state_status_sequence'] == 4
+    finally:
+        if writer._condition._is_owned():
+            writer._condition.release()
+        writer.close()
+
+
 def test_measured_adapter_lock_reports_slow_wait_without_changing_exclusion():
     import threading
     import time

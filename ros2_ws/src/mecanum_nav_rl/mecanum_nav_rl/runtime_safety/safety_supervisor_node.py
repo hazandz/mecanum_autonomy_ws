@@ -83,13 +83,27 @@ class LatestSafetyStateWriter:
         # does not mutate it after this call. Transfer that message directly;
         # deep-copying ROS messages here can itself block the 20 ms Safety tick.
         queued_ns = time.monotonic_ns()
+        lock_wait_started_ns = queued_ns
         with self._condition:
+            lock_acquired_ns = time.monotonic_ns()
             if self._stopping:
                 raise RuntimeError('SafetyState writer is stopping')
             if self._pending is not None:
                 self._coalesced += 1
             self._pending = (message, queued_ns, self._coalesced)
             self._condition.notify()
+        completed_ns = time.monotonic_ns()
+        lock_wait_ns = lock_acquired_ns - lock_wait_started_ns
+        if lock_wait_ns >= 5_000_000:
+            import threading
+            self._emit('SAFETY_STATE_SUBMIT_LOCK_WAIT', {
+                'queued_ns':queued_ns, 'lock_acquired_ns':lock_acquired_ns,
+                'completed_ns':completed_ns, 'lock_wait_ns':lock_wait_ns,
+                'submit_wall_ns':completed_ns-queued_ns,
+                'thread_name':threading.current_thread().name,
+                'thread_native_id':threading.get_native_id(),
+                'state_status_sequence':getattr(message, 'status_sequence', None),
+            })
 
     def _run(self):
         while True:
@@ -101,6 +115,7 @@ class LatestSafetyStateWriter:
                 message, queued_ns, coalesced = self._pending
                 self._pending = None
             started_ns = time.monotonic_ns()
+            cpu_started_ns = time.thread_time_ns()
             try:
                 self._publish(message)
             except BaseException as error:
@@ -108,6 +123,7 @@ class LatestSafetyStateWriter:
                 return
             completed_ns = time.monotonic_ns()
             wall_ns = completed_ns - started_ns
+            cpu_ns = time.thread_time_ns() - cpu_started_ns
             if wall_ns >= self._slow_ns:
                 stamp = getattr(getattr(message, 'header', None), 'stamp', None)
                 stamp_value_ns = (stamp.sec * 1_000_000_000 + stamp.nanosec
@@ -118,6 +134,7 @@ class LatestSafetyStateWriter:
                         'completed_ns':completed_ns,
                         'queue_delay_ns':started_ns - queued_ns,
                         'publish_wall_ns':wall_ns,
+                        'publish_thread_cpu_ns':cpu_ns,
                         'coalesced_pending_states_total':coalesced,
                         'state_stamp_ns':stamp_value_ns,
                     })
