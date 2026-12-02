@@ -336,6 +336,7 @@ class SafetySupervisorNode(Node):
         """Record timer lateness without changing watchdog or Safety decisions."""
         import time
         now_ns = self._local_training_steady_now_ns()
+        self._local_training_last_callback_entry_ns = now_ns
         previous_ns = self._local_training_last_timer_ns
         self._local_training_last_timer_ns = now_ns
         if previous_ns is not None:
@@ -393,6 +394,52 @@ class SafetySupervisorNode(Node):
             'started_steady_ns': now_steady_ns,
             'clock': 'steady',
         })
+
+    def _start_local_training_liveness_monitor(self):
+        """Capture executor stacks once if the steady timer stops progressing."""
+        import sys
+        import traceback
+        stop = threading.Event()
+        self._local_training_liveness_stop = stop
+
+        def monitor():
+            while not stop.wait(0.01):
+                observed_ns = time.monotonic_ns()
+                last_ns = getattr(self, '_local_training_last_callback_entry_ns', observed_ns)
+                gap_ns = observed_ns - last_ns
+                if gap_ns < 70_000_000:
+                    continue
+                frames = sys._current_frames()
+                stacks = []
+                for thread in threading.enumerate():
+                    frame = frames.get(thread.ident)
+                    if frame is None:
+                        continue
+                    stacks.append({'thread_name':thread.name,
+                        'native_id':thread.native_id,
+                        'stack':traceback.format_stack(frame)[-8:]})
+                try:
+                    self.local_training.emit('SAFETY_TIMER_LIVENESS_GAP', {
+                        'last_callback_entry_ns':last_ns,
+                        'observed_ns':observed_ns, 'gap_ns':gap_ns,
+                        'ros_ns':self.get_clock().now().nanoseconds,
+                        'executor_threads':stacks})
+                except BaseException:
+                    pass
+                return
+
+        thread = threading.Thread(target=monitor,
+            name='local-training-safety-liveness-monitor', daemon=True)
+        self._local_training_liveness_thread = thread
+        thread.start()
+
+    def _stop_local_training_liveness_monitor(self):
+        stop = getattr(self, '_local_training_liveness_stop', None)
+        if stop is not None:
+            stop.set()
+        thread = getattr(self, '_local_training_liveness_thread', None)
+        if thread is not None:
+            thread.join(0.1)
 
     def _on_command(self, msg: Twist) -> None:
         self._command = msg
@@ -486,11 +533,15 @@ def main(args: list[str] | None = None) -> None:
             # local-training input group and TF callbacks, so TF traffic cannot
             # occupy both workers and starve the 20 ms watchdog-feeding loop.
             executor = MultiThreadedExecutor(num_threads=4)
+            node._start_local_training_liveness_monitor()
             executor.add_node(node)
             executor.spin()
         else:
             rclpy.spin(node)
     finally:
+        stop_monitor = getattr(node, '_stop_local_training_liveness_monitor', None)
+        if stop_monitor is not None:
+            stop_monitor()
         state_writer = getattr(node, '_local_training_state_writer', None)
         if state_writer is not None:
             state_writer.close()

@@ -294,6 +294,34 @@ def test_measured_adapter_lock_reports_slow_wait_without_changing_exclusion():
     assert facts['thread_name'] == 'test-lock-waiter'
 
 
+def test_safety_timer_liveness_monitor_records_executor_stacks_once():
+    import threading
+    import time
+    from types import SimpleNamespace
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
+
+    node = object.__new__(SafetySupervisorNode)
+    events = []
+    node.local_training = SimpleNamespace(emit=lambda *item: events.append(item))
+    node.get_clock = lambda: SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=123))
+    node._local_training_last_callback_entry_ns = time.monotonic_ns()-90_000_000
+    node._start_local_training_liveness_monitor()
+    try:
+        deadline = time.monotonic()+1.0
+        while not events and time.monotonic() < deadline:
+            time.sleep(0.005)
+    finally:
+        node._stop_local_training_liveness_monitor()
+
+    assert len(events) == 1
+    event, facts = events[0]
+    assert event == 'SAFETY_TIMER_LIVENESS_GAP'
+    assert facts['gap_ns'] >= 70_000_000
+    assert facts['ros_ns'] == 123
+    assert any(item['thread_name'] == 'local-training-safety-liveness-monitor'
+        for item in facts['executor_threads'])
+
+
 def test_local_safety_defers_only_normal_output_at_exact_scan_cutoff(local_adapter):
     f = local_adapter; adapter = f.adapter
     assert adapter.tick().source == f.candidate.SOURCE_SAFE_STOP
