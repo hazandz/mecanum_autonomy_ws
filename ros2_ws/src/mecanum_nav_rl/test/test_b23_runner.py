@@ -8124,7 +8124,7 @@ def test_step_close_joins_existing_policy_receipt_without_reissuing_stale_comman
     assert calls == []
 
 
-def test_step_close_joins_exact_safe_stop_application_while_stream_stays_live():
+def test_step_close_hands_joined_policy_to_callers_normal_safe_stop_path():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
 
     value, clock = worker()
@@ -8152,7 +8152,6 @@ def test_step_close_joins_exact_safe_stop_application_while_stream_stays_live():
     stop_receipt = receipt(FinalIssuedCommandReceipt.SOURCE_SAFE_STOP, 12, 21)
     state = NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
         applied_final_publisher_instance_id=55, applied_final_publish_sequence=21)
-    clock.ns_at_application = clock.ns + 10_000_000
     stream_enabled = [True]
     safe_stop_application_stream_states = []
     writer_acks = []
@@ -8183,9 +8182,7 @@ def test_step_close_joins_exact_safe_stop_application_while_stream_stays_live():
 
     def safe_stop_application_for_receipt(_receipt):
         safe_stop_application_stream_states.append(stream_enabled[0])
-        if stream_enabled[0] and clock.ns >= clock.ns_at_application:
-            return {'state':state, 'received_ns':clock.ns}
-        return None
+        pytest.fail('POLICY drain must hand SAFE_STOP close to its caller')
 
     value.now = clock.now
     value.final = NS(publisher_instance_id=55,
@@ -8209,13 +8206,14 @@ def test_step_close_joins_exact_safe_stop_application_while_stream_stays_live():
         event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
         maintain_output_until_applied=True))
 
-    assert result is stop_receipt
+    assert result is policy_receipt
     assert stream_enabled == [True]
-    assert safe_stop_application_stream_states and all(safe_stop_application_stream_states)
+    assert safe_stop_application_stream_states == []
     assert writer_acks == [True, True]
     joined = next(facts for name, facts in events
-        if name == 'SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE')
-    assert joined['final_publish_sequence'] == 21
+        if name == 'POLICY_APPLICATION_JOINED_BEFORE_CALLER_SAFE_STOP_CLOSE')
+    assert joined['policy_final_publish_sequence'] == 20
+    assert joined['selected_safe_stop_source_sequence'] == 12
 
 
 def test_step_close_checks_cutoff_during_writer_ack_fence():
