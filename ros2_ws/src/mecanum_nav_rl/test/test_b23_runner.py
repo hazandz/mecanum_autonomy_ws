@@ -270,8 +270,18 @@ def test_safety_executor_slow_cycle_identifies_ready_entity(monkeypatch):
     node = NS(get_name=lambda: 'safety_supervisor')
 
     class ReadyExecutor:
+        class HandlerTask:
+            def __init__(self):
+                async def callback_body():
+                    return None
+                self._handler = callback_body()
+            def __call__(self):
+                import asyncio
+                asyncio.run(self._handler)
+            def exception(self): return None
+            def result(self): return None
         def wait_for_ready_callbacks(self, *_args, **_kwargs):
-            return (lambda: None, entity, node)
+            return (self.HandlerTask(), entity, node)
 
         def spin_once(self, *, timeout_sec):
             handler, _entity, _node = self.wait_for_ready_callbacks(

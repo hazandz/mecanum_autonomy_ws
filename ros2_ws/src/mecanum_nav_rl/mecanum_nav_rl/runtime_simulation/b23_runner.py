@@ -4776,25 +4776,26 @@ class TrainingWorkerIO:
                     if isinstance(topic, str):
                         callback['topic'] = topic
                     self._safety_executor_last_ready_callback = callback
-                    # Measure the handler itself as well as the outer
-                    # spin_once cycle.  A slow executor cycle can otherwise
-                    # be misattributed to the last ready entity even when the
-                    # time was spent waiting for work or in executor internals.
-                    def timed_handler():
-                        handler_started_ns = time.monotonic_ns()
-                        handler_started_cpu_ns = time.thread_time_ns()
-                        try:
-                            return _handler()
-                        finally:
-                            self._safety_executor_last_handler_timing = {
-                                **callback,
-                                'started_ns':handler_started_ns,
-                                'completed_ns':time.monotonic_ns(),
-                                'thread_cpu_ns':time.thread_time_ns() - handler_started_cpu_ns,
-                            }
-                    timed_handler.exception = getattr(_handler, 'exception', lambda: None)
-                    timed_handler.result = getattr(_handler, 'result', lambda: None)
-                    return (timed_handler, entity, node)
+                    # Keep the rclpy Task identity intact: the executor tracks
+                    # it in its pending-task set. Wrap only its coroutine body
+                    # to distinguish callback work from executor wait/polling.
+                    import inspect
+                    callback_coroutine = getattr(_handler, '_handler', None)
+                    if inspect.iscoroutine(callback_coroutine):
+                        async def timed_coroutine():
+                            handler_started_ns = time.monotonic_ns()
+                            handler_started_cpu_ns = time.thread_time_ns()
+                            try:
+                                return await callback_coroutine
+                            finally:
+                                self._safety_executor_last_handler_timing = {
+                                    **callback,
+                                    'started_ns':handler_started_ns,
+                                    'completed_ns':time.monotonic_ns(),
+                                    'thread_cpu_ns':time.thread_time_ns() - handler_started_cpu_ns,
+                                }
+                        _handler._handler = timed_coroutine()
+                    return ready
 
                 # Preserve the executor implementation and its callback groups;
                 # record only the entity returned by rclpy when a cycle exceeds
