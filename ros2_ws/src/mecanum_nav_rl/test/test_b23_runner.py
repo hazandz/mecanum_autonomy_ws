@@ -4803,7 +4803,8 @@ def test_r02g_quiesces_and_drains_last_safety_publication_before_close():
 
     assert result is receipt
     diagnostic_names = {'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED',
-        'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED'}
+        'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED',
+        'EXACT_POLICY_APPLICATION_JOINED_FOR_CLOSE'}
     observed = [call for call in calls if call[0] not in diagnostic_names]
     assert observed[0] == ('stream',False)
     assert observed[1] == ('writer_ack',50)
