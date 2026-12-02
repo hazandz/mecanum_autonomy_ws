@@ -52,6 +52,7 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     ingress_receipt_snapshot, ingress_physics_pair_snapshot,
     instrument_executor_waits,
     r08_final_callback_diagnostic,
+    b23_local_training_receipt_qos,
 )
 
 
@@ -74,6 +75,15 @@ def test_heartbeat_trace_staging_directory_is_run_bound_and_private(tmp_path):
         assert default_root.stat().st_mode & 0o777 == 0o700
     finally:
         shutil.rmtree(default_root)
+
+
+def test_b23_receipt_reader_retains_bounded_history_without_changing_publisher_contract():
+    from rclpy.qos import HistoryPolicy, ReliabilityPolicy, DurabilityPolicy
+    qos = b23_local_training_receipt_qos()
+    assert qos.history == HistoryPolicy.KEEP_LAST
+    assert qos.depth == 64
+    assert qos.reliability == ReliabilityPolicy.RELIABLE
+    assert qos.durability == DurabilityPolicy.TRANSIENT_LOCAL
 
 
 def test_worker_failure_evidence_preserves_exception_cause_chain():

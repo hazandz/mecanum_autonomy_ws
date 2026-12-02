@@ -118,6 +118,22 @@ def ros_endpoint_qos_evidence(endpoint):
     return result
 
 
+def b23_local_training_receipt_qos():
+    """Retain the exact receipt burst needed for B1 cutoff joins.
+
+    The FinalTwistPublisher's offered public QoS remains reliable,
+    transient-local KEEP_LAST(1). This B2.3 LOCAL_TRAINING reader keeps a
+    bounded local receive queue because B1 reconciles distinct publication
+    identities and an executor delay must not collapse that evidence to the
+    latest state.
+    """
+    from rclpy.qos import (QoSProfile, HistoryPolicy, ReliabilityPolicy,
+        DurabilityPolicy)
+    return QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=64,
+        reliability=ReliabilityPolicy.RELIABLE,
+        durability=DurabilityPolicy.TRANSIENT_LOCAL)
+
+
 def ros_message_lost_evidence(topic, info, received_steady_ns):
     """Keep the middleware loss counters tied to the exact received topic."""
     return {'topic':topic, 'total_count':int(info.total_count),
@@ -4145,8 +4161,7 @@ class TrainingWorkerIO:
                 reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
             backend_qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=50,
                 reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
-            receipt_qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1,
-                reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            receipt_qos = b23_local_training_receipt_qos()
             sensor_qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=5,
                 reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
             self.safety_publisher = self.node.create_publisher(LocalTrainingSafetyInput,
@@ -4182,11 +4197,10 @@ class TrainingWorkerIO:
                     subscription = self.node.create_subscription(message, topic,
                         observed, qos, raw=True)
                 self.subscriptions.append(subscription)
-            # Keep the receipt topic's approved KEEP_LAST(1) QoS unchanged, but
-            # service it on its own executor. The worker's bounded batch handles
-            # high-rate sensor/status topics and can otherwise leave the single
-            # retained receipt behind a callback burst. A separate node/executor
-            # prevents that ingress backlog from delaying the cutoff proof.
+            # Keep receipt ingress on its own executor. The local reader's
+            # bounded history above preserves exact identities across callback
+            # bursts while the publisher's offered latest-state QoS stays
+            # unchanged.
             self.receipt_executor_node = Node(
                 'b23_receipt_ingress', context=self.context,
                 parameter_overrides=base_params)
