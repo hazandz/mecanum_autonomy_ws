@@ -8387,15 +8387,15 @@ def test_r02_close_fault_paths_align_receipt_window_before_pending_bind(close_af
 
     # Ordinary POLICY aligns to the observed post-reset cadence: the exact
     # receipt is selected at 80-99 ms to cutoff, while its application status
-    # is joined at 50-70 ms after the following physics tick/callback.
+    # is joined at 50-90 ms after the following physics tick/callback.
     events.clear()
     class AlignmentReached(Exception):
         pass
     async def observe_alignment(*, deadline_ns, zero_witness,
-            launch_window_ns=(50_000_000, 70_000_000), receipt_window_ns=None,
+            launch_window_ns=(50_000_000, 90_000_000), receipt_window_ns=None,
             force_alignment=False, max_native_age_ns=100_000_000):
         events.append('scan_alignment')
-        assert launch_window_ns == (50_000_000, 70_000_000)
+        assert launch_window_ns == (50_000_000, 90_000_000)
         assert receipt_window_ns == (80_000_000, 99_000_000)
         assert force_alignment and max_native_age_ns == 100_000_000
         raise AlignmentReached
@@ -8503,7 +8503,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         history.append(('scan_alignment', deadline_ns))
         expected_launch_window = ((70_000_000, 90_000_000)
             if timing in ('r09b_callback', 'r09b_before_bind', 'r02e_first_slot', 'r02g_close_path')
-            else (50_000_000, 70_000_000))
+            else (50_000_000, 90_000_000))
         assert launch_window_ns == expected_launch_window
         assert receipt_window_ns == (80_000_000, 99_000_000)
         if force_alignment:

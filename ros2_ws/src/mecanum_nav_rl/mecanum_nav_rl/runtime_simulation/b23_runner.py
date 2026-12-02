@@ -8272,12 +8272,13 @@ class TrainingWorkerIO:
                         # The exact SAFE_STOP publication is selected at
                         # 80-99 ms before cutoff. The application status is
                         # observed after the next physics tick and callback
-                        # join; R08 evidence shows the same valid application
-                        # at 50-60 ms remaining. Keep these phases separate:
+                        # join; R08 evidence shows valid applications at both
+                        # 50-60 and 80 ms remaining under scheduler variation.
+                        # Keep these phases separate:
                         # this witness anchors preparation, then the existing
                         # pre-bind refresh obtains a new exact zero immediately
                         # before OP_BIND_PENDING_STEP.
-                        launch_window_ns=(50_000_000, 70_000_000),
+                        launch_window_ns=(50_000_000, 90_000_000),
                         receipt_window_ns=(80_000_000, 99_000_000),
                         force_alignment=True,
                         max_native_age_ns=aligned_zero_max_native_age_ns)
