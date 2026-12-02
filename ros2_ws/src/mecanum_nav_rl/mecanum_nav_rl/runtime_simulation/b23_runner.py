@@ -3444,14 +3444,6 @@ async def drain_final_publication_before_close(
                     'quiesce_policy_stream': quiesce_policy_stream,
                     'selector_quiesced_for_policy_join':quiesced_policy_output,
                     'steady_ns': io.now()})
-                if maintain_output_until_applied:
-                    # Close the periodic selector at the first exact native
-                    # application. Sleeping first leaves a timer window in
-                    # which a duplicate POLICY receipt and then SAFE_STOP can
-                    # be queued together; the native gate correctly cancels
-                    # that POLICY. Writer fencing below still discovers and
-                    # joins any callback that had already entered publish.
-                    adapter.set_stream_enabled(False)
             remaining_ns = deadline_ns - io.now()
             if remaining_ns <= 0:
                 raise TimeoutError('latest Safety-key receipt did not quiesce before close')
@@ -3592,21 +3584,45 @@ async def drain_final_publication_before_close(
                 adapter.set_stream_enabled(True)
                 continue
             adapter.set_stream_enabled(False)
+            remaining_ns = deadline_ns - io.now()
+            if remaining_ns <= 0:
+                raise TimeoutError('latest Safety output writer fence deadline expired')
+            ack_wait_started_ns = io.now()
+            io.emit('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED', {
+                'source_sequence':getattr(current_output, 'sequence', None),
+                'remaining_ns':remaining_ns,
+                'quiesce_policy_stream':quiesce_policy_stream,
+                'steady_ns':ack_wait_started_ns})
+            acknowledged = await asyncio.to_thread(
+                wait_for_all_acked, Duration(nanoseconds=remaining_ns))
+            io.emit('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED', {
+                'acknowledged':acknowledged,
+                'elapsed_ns':io.now() - ack_wait_started_ns,
+                'quiesce_policy_stream':quiesce_policy_stream,
+                'steady_ns':io.now()})
+            if acknowledged is not True:
+                raise TimeoutError('latest Safety output was not acknowledged before close')
             frozen_output = copy.deepcopy(adapter.last_output)
-            if output_identity(frozen_output) != output_identity(output):
-                frozen_receipt = latest_receipt(frozen_output)
-                frozen_application = (exact_output_application(frozen_receipt)
-                    if frozen_receipt is not None else None)
-                if frozen_receipt is None or frozen_application is None:
-                    adapter.set_stream_enabled(True)
-                    io.emit('POLICY_STREAM_REOPENED_FOR_INFLIGHT_RECEIPT', {
-                        'source_sequence':getattr(frozen_output, 'sequence', None),
-                        'output_stamp_ns':(stamp_ns(frozen_output.header.stamp)
-                            if getattr(frozen_output, 'header', None) is not None else None),
-                        'latest_receipt_publish_sequence':getattr(
-                            frozen_receipt, 'final_publish_sequence', None),
-                        'steady_ns':io.now()})
-                    continue
+            frozen_receipt = latest_receipt(frozen_output)
+            frozen_application = (exact_output_application(frozen_receipt)
+                if frozen_receipt is not None else None)
+            if (frozen_receipt is None or frozen_application is None
+                    or frozen_receipt.final_publish_sequence
+                        < current_receipt.final_publish_sequence):
+                adapter.set_stream_enabled(True)
+                io.emit('POLICY_STREAM_REOPENED_FOR_INFLIGHT_RECEIPT', {
+                    'source_sequence':getattr(frozen_output, 'sequence', None),
+                    'output_stamp_ns':(stamp_ns(frozen_output.header.stamp)
+                        if getattr(frozen_output, 'header', None) is not None else None),
+                    'current_receipt_publish_sequence':getattr(
+                        current_receipt, 'final_publish_sequence', None),
+                    'latest_receipt_publish_sequence':getattr(
+                        frozen_receipt, 'final_publish_sequence', None),
+                    'steady_ns':io.now()})
+                continue
+            if (output_identity(frozen_output) != output_identity(output)
+                    or frozen_receipt.final_publish_sequence
+                        > current_receipt.final_publish_sequence):
                 # The selector is frozen and this newer output has its own
                 # exact final receipt and native application. Bind that
                 # frozen identity directly instead of repeating two writer

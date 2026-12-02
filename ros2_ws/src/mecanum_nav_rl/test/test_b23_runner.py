@@ -7642,14 +7642,22 @@ def test_final_output_drain_keeps_policy_stream_live_until_exact_application():
             applied_final_publisher_instance_id=55, applied_final_publish_sequence=20),
         21:NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
             applied_final_publisher_instance_id=55, applied_final_publish_sequence=21),
+        22:NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
+            applied_final_publisher_instance_id=55, applied_final_publish_sequence=22),
     }
     application_sequences = []
     stream_calls = []
     ack_calls = []
     def writer_ack(_timeout):
-        assert not any(enabled is False for enabled in stream_calls), (
-            'keep POLICY refresh live until native application joins')
+        if len(ack_calls) < 2:
+            assert not any(enabled is False for enabled in stream_calls), (
+                'keep POLICY refresh live until native application joins')
         ack_calls.append('ack')
+        if len(ack_calls) == 3:
+            # A same-output POLICY receipt can already be in flight when the
+            # selector lock closes. The post-close writer fence must discover
+            # and join its exact application before allowing SAFE_STOP.
+            receipts[8] = receipt(8, 22, 270_000_000)
         return True
     def set_stream_enabled(enabled):
         stream_calls.append(enabled)
@@ -7667,8 +7675,11 @@ def test_final_output_drain_keeps_policy_stream_live_until_exact_application():
             # being joined. The drain must fence and validate that exact output.
             adapter.last_output = in_flight
         elif item.final_publish_sequence == 21:
+            assert not any(enabled is False for enabled in stream_calls), (
+                'keep POLICY refresh live through the newest exact application')
+        elif item.final_publish_sequence == 22:
             assert any(enabled is False for enabled in stream_calls), (
-                'selector is quiesced after the first exact application')
+                'join the final writer-fenced receipt after selector quiesce')
         application = {'state':states[item.final_publish_sequence], 'received_ns':item.final_publish_sequence}
         return application
 
@@ -7689,10 +7700,10 @@ def test_final_output_drain_keeps_policy_stream_live_until_exact_application():
         io, adapter, deadline_ns=1_000_000_000,
         maintain_output_until_applied=True))
 
-    assert result.final_publish_sequence == 21
-    assert application_sequences == [20, 21]
+    assert result.final_publish_sequence == 22
+    assert application_sequences == [20, 21, 22]
     assert stream_calls and all(enabled is False for enabled in stream_calls)
-    assert ack_calls == ['ack', 'ack']
+    assert ack_calls == ['ack', 'ack', 'ack']
 
 
 def test_final_output_drain_uses_prior_real_policy_receipt_when_latest_key_output_is_cutoff_deferred():
@@ -8173,7 +8184,7 @@ def test_reset_path_does_not_drain_when_latest_output_is_already_safe_stop():
 
 
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
-def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_source):
+def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last_source):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
     value, clock = worker()
     calls, events = [], []
