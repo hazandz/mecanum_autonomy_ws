@@ -3534,9 +3534,36 @@ async def drain_final_publication_before_close(
                             'closing_safe_stop': closing_receipt}
                     return None
 
-                joined = await io.until(
-                    exact_policy_or_closing_zero,
-                    deadline_ns=deadline_ns, phase='latest POLICY application before close')
+                try:
+                    joined = await io.until(
+                        exact_policy_or_closing_zero,
+                        deadline_ns=deadline_ns, phase='latest POLICY application before close')
+                except TimeoutError:
+                    latest = getattr(io.ingress, 'backend_state', None)
+                    io.emit('POLICY_APPLICATION_WAIT_TIMED_OUT', {
+                        'source_sequence':receipt.sequence,
+                        'receipt_publish_sequence':receipt.final_publish_sequence,
+                        'receipt_publish_stamp_ns':(stamp_ns(receipt.header.stamp)
+                            if getattr(receipt, 'header', None) is not None else None),
+                        'lifecycle':list((receipt.episode_generation, receipt.reset_epoch,
+                            receipt.runtime_generation)),
+                        'session_id':getattr(receipt, 'session_id', None),
+                        'transition_id':getattr(receipt, 'transition_id', None),
+                        'wait_started_ns':application_wait_started_ns,
+                        'wait_elapsed_ns':io.now() - application_wait_started_ns,
+                        'deadline_ns':deadline_ns,
+                        'latest_status_sequence':getattr(latest, 'status_sequence', None),
+                        'latest_physics_iteration':getattr(latest, 'physics_iteration', None),
+                        'latest_applied_final_publish_sequence':getattr(
+                            latest, 'applied_final_publish_sequence', None),
+                        'latest_applied_receipt_valid':getattr(
+                            latest, 'applied_receipt_valid', None),
+                        'latest_status_stamp_ns':(stamp_ns(latest.header.stamp)
+                            if latest is not None and getattr(latest, 'header', None) is not None
+                            else None),
+                        'latest_status_received_ns':getattr(latest, 'received_ns', None),
+                        'steady_ns':io.now()})
+                    raise
                 application = joined['application']
                 if joined['closing_safe_stop'] is not None:
                     closing_receipt = joined['closing_safe_stop']
