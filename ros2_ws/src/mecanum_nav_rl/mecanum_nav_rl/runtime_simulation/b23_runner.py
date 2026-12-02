@@ -2954,7 +2954,7 @@ async def drain_final_publication_before_close(
         io, adapter, *, deadline_ns,
         event_name='FINAL_OUTPUT_DRAINED_BEFORE_CLOSE',
         maintain_output_until_applied=False, retry_policy_cutoff=None,
-        quiesce_policy_stream=False):
+        quiesce_policy_stream=False, output_frozen=False):
     """Quiesce Safety and join its last output before publishing a close zero.
 
     A POLICY output already selected by the steady Safety timer can still be
@@ -3034,7 +3034,8 @@ async def drain_final_publication_before_close(
         # TTL hoặc Safety có thể đã chuyển sang SAFE_STOP trong lúc join.
         # Step close sẽ kiểm receipt zero thật, native application và trạng
         # thái đã đóng. Không chờ một POLICY mà Safety không còn được phát.
-        if maintain_output_until_applied and retry_policy_cutoff is not None:
+        if (maintain_output_until_applied and not output_frozen
+                and retry_policy_cutoff is not None):
             retry_policy_cutoff()
         current = adapter.last_output
         if maintain_output_until_applied and is_zero_safe_stop_output(current):
@@ -3071,6 +3072,13 @@ async def drain_final_publication_before_close(
             if first_snapshot is None or first_snapshot.source not in (
                     CommandEnvelope.SOURCE_POLICY, CommandEnvelope.SOURCE_SAFE_STOP):
                 raise RuntimeError('cannot bind the last Safety output before close')
+            if output_frozen:
+                # The caller disabled the selector under its timer lock, so
+                # no callback can change last_output after this single writer
+                # fence. A second fence would consume the watchdog budget
+                # without strengthening the frozen-output proof.
+                output = first_snapshot
+                break
             remaining_ns = deadline_ns - io.now()
             if remaining_ns <= 0:
                 raise TimeoutError('last Safety output acknowledgement deadline expired')
@@ -3141,7 +3149,8 @@ async def drain_final_publication_before_close(
             remaining_ns = deadline_ns - io.now()
             if remaining_ns <= 0:
                 raise TimeoutError('latest Safety-key receipt did not quiesce before close')
-            await asyncio.sleep(min(0.01, remaining_ns / 1_000_000_000))
+            if not output_frozen:
+                await asyncio.sleep(min(0.01, remaining_ns / 1_000_000_000))
             if keep_closing_zero_stream() is zero_stream:
                 return None
             newest = latest_receipt(output)
@@ -3149,7 +3158,8 @@ async def drain_final_publication_before_close(
                 raise RuntimeError('latest Safety-key receipt disappeared before close')
             if newest.final_publish_sequence < receipt.final_publish_sequence:
                 raise RuntimeError('Safety-key receipt publication sequence regressed before close')
-            if newest.final_publish_sequence == receipt.final_publish_sequence:
+            if (output_frozen
+                    or newest.final_publish_sequence == receipt.final_publish_sequence):
                 break
             receipt = newest
         if maintain_output_until_applied:
@@ -7159,6 +7169,16 @@ class TrainingWorkerIO:
                 and not already_zero_safe_stop
                 and last_output.source == CommandEnvelope.SOURCE_POLICY)
             adapter.set_policy_hold(not maintain_policy_output)
+            if maintain_policy_output:
+                # The prior B1 transaction already proves one exact POLICY
+                # application. Freeze the selector now, then fence and join
+                # any output callback that entered before this lock. Keeping
+                # the periodic selector live through two writer fences can
+                # cross the fixed native receipt watchdog at a scan cutoff.
+                adapter.set_stream_enabled(False)
+                self.emit('STEP_PRE_CLOSE_POLICY_SELECTOR_FROZEN', {
+                    'source_sequence': last_output.sequence,
+                    'steady_ns': self.now()})
         # Keep the already-bound slot's SafetyInput fresh while the reliable
         # final-output writer is fenced below. This republishes only the same
         # current admission token from newer producer samples. A POLICY output
@@ -7196,7 +7216,8 @@ class TrainingWorkerIO:
                 self, adapter, deadline_ns=deadline_ns,
                 event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
                 maintain_output_until_applied=maintain_policy_output,
-                retry_policy_cutoff=retry_policy_cutoff)
+                retry_policy_cutoff=(retry_policy_cutoff if not maintain_policy_output else None),
+                output_frozen=maintain_policy_output)
             if maintain_policy_output:
                 adapter.set_policy_hold(True)
         elif already_zero_safe_stop:

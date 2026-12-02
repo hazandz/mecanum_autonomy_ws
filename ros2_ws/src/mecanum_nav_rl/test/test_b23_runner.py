@@ -7897,8 +7897,8 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
     policy_application_ready_ns = [None]
     def policy_application_for_receipt(receipt):
         if last_source == 'policy':
-            assert (adapter.stream_enabled or receipt.final_publish_sequence == 22), (
-                'keep POLICY live while joining the exact application for the cutoff retry')
+            assert not adapter.stream_enabled, (
+                'freeze the Safety selector before joining the exact POLICY application')
             calls.append(('policy_application', receipt.final_publish_sequence, clock.ns))
             if policy_application_ready_ns[0] is None:
                 policy_application_ready_ns[0] = clock.ns + 20_000_000
@@ -7949,13 +7949,10 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
     assert ('inhibit', False) in calls
     if last_source == 'policy':
         assert ('stream', False) in calls
-        assert calls.index(('stream', False)) > next(
+        assert calls.index(('stream', False)) < next(
             index for index, call in enumerate(calls)
             if call[0] == 'policy_application_ready' and call[1] == 20)
-        assert retry_stream_states and any(retry_stream_states)
-        assert any(name in ('POLICY_STREAM_RETAINED_FOR_LATEST_RECEIPT',
-                'POLICY_OUTPUT_SELECTED_WITHOUT_FINAL_PUBLICATION')
-            for name, _ in events)
+        assert not retry_stream_states
     else:
         assert ('stream', False) not in calls
     if last_source == 'safe_stop':
@@ -7966,7 +7963,7 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
         assert events[1][1]['native_input_watermark'] == 10
     else:
         names = [name for name, _ in events]
-        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') >= 2
+        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') == 1
         assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') == names.count(
             'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED')
         assert names.index('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') < names.index('SAFETY_OUTPUT_WRITER_ACKED')
@@ -12377,6 +12374,8 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
                 calls.append('timer-emitted-zero')
             self.policy_hold = hold
             calls.append(('hold', hold))
+        def set_stream_enabled(self, enabled):
+            calls.append(('stream', enabled))
         def tick(self):
             calls.append('tick')
     adapter = Adapter()
@@ -12387,6 +12386,8 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
     async def drain(io, current, **kwargs):
         assert current.last_output is policy
         assert current.policy_hold is False
+        assert ('stream', False) in calls
+        assert kwargs.get('output_frozen') is True
         assert kwargs.get('quiesce_policy_stream', False) is False
         raise DrainReached
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
@@ -12395,7 +12396,7 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
     assert 'timer-emitted-zero' not in calls
 
 
-def test_freeze_step_retries_only_the_draining_policy_identity(monkeypatch):
+def test_freeze_step_skips_cutoff_retry_after_policy_selector_is_frozen(monkeypatch):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
     import mecanum_nav_rl.runtime_simulation.b23_runner as runner
     value, clock = worker()
@@ -12403,7 +12404,7 @@ def test_freeze_step_retries_only_the_draining_policy_identity(monkeypatch):
     policy.source, policy.sequence = policy.SOURCE_POLICY, 7
     policy.episode_generation, policy.reset_epoch, policy.runtime_generation = 1, 2, 3
     adapter = NS(lock=threading.RLock(), last_output=policy, safe_stop_sequence=0,
-        set_policy_hold=lambda _: None, tick=lambda: None)
+        set_policy_hold=lambda _: None, set_stream_enabled=lambda _: None, tick=lambda: None)
     value.safety = NS(local_training=adapter)
     value.ingress.pending_ack = None
     calls = []
@@ -12414,11 +12415,10 @@ def test_freeze_step_retries_only_the_draining_policy_identity(monkeypatch):
     class DrainReached(Exception):
         pass
     async def drain(_io, _adapter, **kwargs):
-        kwargs['retry_policy_cutoff']()
-        kwargs['retry_policy_cutoff']()
+        assert kwargs.get('output_frozen') is True
+        assert kwargs.get('retry_policy_cutoff') is None
         raise DrainReached
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
     with pytest.raises(DrainReached):
         asyncio.run(value.freeze_step_streams(deadline_ns=clock.ns + 1_000_000_000))
-    assert calls == [dict(step_index=7, identity=(1, 2, 3), last_boundary_ns=0),
-                     dict(step_index=7, identity=(1, 2, 3), last_boundary_ns=200)]
+    assert calls == []
