@@ -3127,11 +3127,24 @@ async def drain_final_publication_before_close(
                     io, receipt=receipt, deadline_ns=deadline_ns,
                     route='last-output-before-close')
             else:
+                application_wait_started_ns = io.now()
+                io.emit(event_name + '_EXACT_APPLICATION_WAIT', {
+                    'source_sequence':receipt.sequence,
+                    'receipt_publish_sequence':receipt.final_publish_sequence,
+                    'receipt_publish_stamp_ns':(stamp_ns(receipt.header.stamp)
+                        if getattr(receipt, 'header', None) is not None else None),
+                    'steady_ns':application_wait_started_ns})
                 application = await io.until(
                     lambda: keep_closing_zero_stream() or exact_policy_application(receipt),
                     deadline_ns=deadline_ns, phase='latest POLICY application before close')
                 if application is zero_stream:
                     return None
+                io.emit(event_name + '_EXACT_APPLICATION_READY', {
+                    'source_sequence':receipt.sequence,
+                    'receipt_publish_sequence':receipt.final_publish_sequence,
+                    'application_received_ns':application.get('received_ns'),
+                    'wait_ns':io.now() - application_wait_started_ns,
+                    'steady_ns':io.now()})
                 io.emit('EXACT_POLICY_APPLICATION_JOINED_FOR_CLOSE', {
                     'source_sequence': receipt.sequence,
                     'final_publish_sequence': receipt.final_publish_sequence,
@@ -7235,12 +7248,20 @@ class TrainingWorkerIO:
         # A pending POLICY output was joined above before this closing
         # SAFE_STOP. If the stream was already a zero SAFE_STOP, it remained
         # active while the same close barrier was refreshed below.
-        adapter.tick()
+        zero_output = adapter.tick()
         # Revoke the consumed slot token and let native observe a fresh
         # closing sample before freezing the stream.  Merely pausing here can
         # leave POLICY_OPEN carrying an already-consumed token; native then
         # rejects every later sample and the watermark drain cannot complete.
         await self.inhibit_and_drain(deadline_ns=deadline_ns)
+        self.emit('STEP_PRE_CLOSE_ZERO_TICK_RESULT', {
+            'source':getattr(zero_output, 'source', None),
+            'source_sequence':getattr(zero_output, 'sequence', None),
+            'output_stamp_ns':(stamp_ns(zero_output.header.stamp)
+                if zero_output is not None and getattr(zero_output, 'header', None) is not None else None),
+            'stream_enabled':getattr(adapter, 'stream_enabled', None),
+            'policy_hold':getattr(adapter, 'policy_hold', None),
+            'steady_ns':self.now()})
         await self.until(lambda: adapter.last_output
             if adapter.safe_stop_sequence > previous_safe_stop
             and adapter.last_output is not None
