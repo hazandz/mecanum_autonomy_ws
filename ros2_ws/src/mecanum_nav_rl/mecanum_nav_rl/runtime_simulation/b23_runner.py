@@ -2953,7 +2953,8 @@ def is_zero_safe_stop_output(output):
 async def drain_final_publication_before_close(
         io, adapter, *, deadline_ns,
         event_name='FINAL_OUTPUT_DRAINED_BEFORE_CLOSE',
-        maintain_output_until_applied=False, retry_policy_cutoff=None):
+        maintain_output_until_applied=False, retry_policy_cutoff=None,
+        quiesce_policy_stream=False):
     """Quiesce Safety and join its last output before publishing a close zero.
 
     A POLICY output already selected by the steady Safety timer can still be
@@ -2964,7 +2965,7 @@ async def drain_final_publication_before_close(
     """
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
     from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
-    if not maintain_output_until_applied:
+    if not maintain_output_until_applied or quiesce_policy_stream:
         adapter.set_stream_enabled(False)
     # A source sequence can have more than one final publication (for example,
     # periodic Safety ticks can republish the still-current POLICY candidate).
@@ -3084,9 +3085,10 @@ async def drain_final_publication_before_close(
         # callback pump can observe queued receipts, then rejoin the newest
         # same-key publication. Keep repeating within the original step deadline
         # until that newest receipt has a native application and no later receipt
-        # appeared during the handoff. When requested, keep the current POLICY
-        # command publishing during this wait; the caller holds its command
-        # sequence and does not issue a new POLICY step.
+        # appeared during the handoff. Keep the current POLICY command
+        # publishing during this wait unless the caller explicitly quiesced
+        # the selector; the caller holds its command sequence and does not
+        # issue a new POLICY step.
         while True:
             if receipt.source == CommandEnvelope.SOURCE_SAFE_STOP:
                 application = await await_r02g_exact_safe_stop_application(
@@ -3144,7 +3146,8 @@ async def drain_final_publication_before_close(
     io.emit(event_name, {
         'source': receipt.source, 'source_sequence': receipt.sequence,
         'final_publish_sequence': receipt.final_publish_sequence,
-        'output_stream_maintained_until_application': maintain_output_until_applied,
+        'output_stream_maintained_until_application': (
+            maintain_output_until_applied and not quiesce_policy_stream),
         'frozen_output_identity_matched_application': True,
         'receipt_publish_stamp_ns': (stamp_ns(receipt.header.stamp)
             if getattr(receipt, 'header', None) is not None else None),
@@ -7097,7 +7100,8 @@ class TrainingWorkerIO:
                 self, adapter, deadline_ns=deadline_ns,
                 event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
                 maintain_output_until_applied=maintain_policy_output,
-                retry_policy_cutoff=retry_policy_cutoff)
+                retry_policy_cutoff=retry_policy_cutoff,
+                quiesce_policy_stream=maintain_policy_output)
             if maintain_policy_output:
                 adapter.set_policy_hold(True)
         elif already_zero_safe_stop:
@@ -8764,21 +8768,6 @@ class TrainingWorkerIO:
                 try:
                     try:
                         transition = commit_b1_with_bounded_thread_handoff(b1, cutoff)
-                        # The exact native POLICY application that backed this
-                        # B1 commit has now been consumed. Stop periodic Safety
-                        # output before returning to the caller: otherwise a
-                        # duplicate final POLICY receipt can race the next
-                        # SAFE_STOP while the next step closes the old slot.
-                        # The next freeze_step_streams() fences and joins any
-                        # callback already in flight before it enables the
-                        # SAFE_STOP path. This does not alter watchdog or
-                        # freshness limits and does not fabricate application.
-                        self.safety.local_training.set_stream_enabled(False)
-                        self.emit('POLICY_STREAM_DISABLED_AFTER_B1_COMMIT', {
-                            'step_index': token.step_index,
-                            'transition_id': token.transition_id,
-                            'cutoff_ns': cutoff,
-                            'steady_ns': self.now()})
                     finally:
                         wall_ns = time.monotonic_ns() - attempt_wall_ns
                         if wall_ns > 20_000_000:

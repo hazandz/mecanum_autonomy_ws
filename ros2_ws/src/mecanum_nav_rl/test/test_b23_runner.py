@@ -7687,8 +7687,9 @@ def test_step_output_drain_retains_exact_application_snapshot_across_later_physi
     first, inflight = output(70_000_000), output(75_000_000)
     state = NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
         applied_final_publisher_instance_id=55, applied_final_publish_sequence=1148)
+    stream_calls = []
     adapter = NS(last_output=first,
-        set_stream_enabled=lambda _enabled: None,
+        set_stream_enabled=lambda enabled: stream_calls.append(enabled),
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
     app_calls = []
     def exact_application(_receipt):
@@ -7717,10 +7718,11 @@ def test_step_output_drain_retains_exact_application_snapshot_across_later_physi
     result = asyncio.run(drain_final_publication_before_close(
         io, adapter, deadline_ns=121648900000000,
         event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
-        maintain_output_until_applied=True))
+        maintain_output_until_applied=True, quiesce_policy_stream=True))
 
     assert result is receipt
     assert len(app_calls) == 1
+    assert stream_calls and all(enabled is False for enabled in stream_calls)
     assert events[-1][0] == 'STEP_PRE_CLOSE_OUTPUT_DRAINED'
 
 
@@ -8829,7 +8831,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         assert refresh is not None
         if fresh_aligned is not None:
             assert fresh_aligned < refresh
-        stream_off = max(i for i in stream_off_indices if i < bind)
+        stream_off = max(stream_off_indices)
         zero_ready = refresh
         assert zero_ready < stream_off < bind < issued < hold_off_after_issue < stream_on_after_issue
     admission_published = next(i for i, row in enumerate(history)
@@ -8907,16 +8909,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
             f'normal completion unexpectedly reached the campaign deadline: {history!r}')
     assert all(row[0] != 'align_policy_boundary' for row in history)
     assert ('stream', False) in history  # pending-step freeze before bind
-    committed_stream_stop = next((i for i, row in enumerate(history)
-        if row[0] == 'POLICY_STREAM_DISABLED_AFTER_B1_COMMIT'), None)
-    if committed_stream_stop is not None:
-        complete_index = (tags.index('POLICY_STEP_COMPLETE')
-            if 'POLICY_STEP_COMPLETE' in tags else len(tags))
-        assert issued < committed_stream_stop < complete_index, (
-            f'committed POLICY stream must stop immediately before the step returns: {history!r}')
-        assert history[committed_stream_stop][1]['transition_id'] == pending.transition_id
-    assert any(i > issued and row == ('stream', False) for i, row in enumerate(history)) == (
-        committed_stream_stop is not None)
+    assert not any(i > issued and row == ('stream', False) for i, row in enumerate(history))
 
 
 def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
@@ -12344,6 +12337,7 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
     async def drain(io, current, **kwargs):
         assert current.last_output is policy
         assert current.policy_hold is False
+        assert kwargs['quiesce_policy_stream'] is True
         raise DrainReached
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
     with pytest.raises(DrainReached):
