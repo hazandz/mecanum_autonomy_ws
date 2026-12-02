@@ -3221,7 +3221,15 @@ async def drain_final_publication_before_close(
                         'latest_receipt_publish_sequence':getattr(
                             frozen_receipt, 'final_publish_sequence', None),
                         'steady_ns':io.now()})
-                continue
+                    continue
+                # The selector is frozen and this newer output has its own
+                # exact final receipt and native application. Bind that
+                # frozen identity directly instead of repeating two writer
+                # ACK fences. The caller next publishes and verifies a
+                # SAFE_STOP, whose application barrier also catches any late
+                # in-flight POLICY callback.
+                output, receipt, application = (
+                    frozen_output, frozen_receipt, frozen_application)
         break
     if not isinstance(application, dict) or application.get('state') is None:
         raise RuntimeError('last Safety output lacks exact native application evidence')
