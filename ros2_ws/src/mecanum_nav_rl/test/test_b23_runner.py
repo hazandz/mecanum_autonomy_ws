@@ -262,6 +262,14 @@ def test_scan_history_snapshot_takes_producer_lock():
     assert runner_module.ingress_scan_snapshot(ingress) == ((10,'a'), (20,'b'))
 
 
+@pytest.mark.parametrize(('now_ns', 'received_ns', 'expected'), [
+    (100, 100, True), (120, 100, True), (121, 100, False), (99, 100, False),
+])
+def test_native_zero_selection_enforces_original_age_bound(now_ns, received_ns, expected):
+    assert runner_module.native_zero_ingress_is_fresh(
+        now_ns, received_ns, max_age_ns=20) is expected
+
+
 def test_worker_async_task_snapshot_captures_suspended_production_task():
     async def blocked_worker():
         release = asyncio.Event()
@@ -1616,12 +1624,12 @@ def test_policy_bind_realigns_after_exact_zero_application_is_observed_late(
             assert poll_interval_s==0.0005
         if phase=='post-cutoff native SAFE_STOP ingress with POLICY bind window':
             if len(waits)==1:
-                clock.update(ros_ns=3_540_000_000,steady_ns=200)
+                clock.update(ros_ns=3_540_000_000,steady_ns=201)
                 ingress.receipts.append(first); ingress.backend_state=first_state
                 write_native(first,201)
             else:
                 assert len(waits)==3
-                clock.update(ros_ns=3_640_000_000,steady_ns=500)
+                clock.update(ros_ns=3_640_000_000,steady_ns=501)
                 ingress.receipts.append(second); ingress.backend_state=second_state
                 write_native(second,501)
             value=predicate()

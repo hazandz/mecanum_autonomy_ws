@@ -983,6 +983,13 @@ def ingress_scan_snapshot(ingress):
         return tuple(ingress.scans.items())
 
 
+def native_zero_ingress_is_fresh(now_ns, received_ns, *, max_age_ns):
+    """Kiểm giới hạn tuổi gốc trước khi chờ application của zero."""
+    return (type(now_ns) is int and type(received_ns) is int
+            and type(max_age_ns) is int and max_age_ns > 0
+            and 0 <= now_ns - received_ns <= max_age_ns)
+
+
 def ingress_physics_pair_snapshot(ingress):
     """Copy callback-owned physics history while holding its producer lock."""
     lock = getattr(ingress, 'lock', None)
@@ -7282,7 +7289,9 @@ class TrainingWorkerIO:
                     native_receive_ns = int(native_ingress['fields']['receive_ns'])
                 except (KeyError, TypeError, ValueError):
                     continue
-                if native_receive_ns <= 0:
+                if (native_receive_ns <= 0
+                        or not native_zero_ingress_is_fresh(
+                            self.now(), native_receive_ns, max_age_ns=max_native_age_ns)):
                     continue
                 return {'receipt':receipt, 'publication':publication,
                     'native_ingress':native_ingress, 'native_receive_ns':native_receive_ns,
