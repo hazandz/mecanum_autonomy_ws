@@ -7749,6 +7749,78 @@ def test_final_output_drain_uses_prior_real_policy_receipt_when_latest_key_outpu
     assert selected_event['last_applied_final_publish_sequence'] == 20
 
 
+def test_final_output_drain_joins_applied_safe_stop_when_policy_application_is_not_observable():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+
+    policy = NS(source=CommandEnvelope.SOURCE_POLICY, source_instance_id=44,
+        sequence=8, episode_generation=1, reset_epoch=2, runtime_generation=3,
+        header=NS(frame_id='base_link', stamp=NS(sec=1, nanosec=260_000_000)),
+        twist=NS(linear=NS(x=.1, y=0., z=0.),
+            angular=NS(x=0., y=0., z=0.)))
+    safe_stop = NS(source=CommandEnvelope.SOURCE_SAFE_STOP, source_instance_id=55,
+        sequence=109, episode_generation=1, reset_epoch=2, runtime_generation=3,
+        header=NS(frame_id='base_link', stamp=NS(sec=1, nanosec=280_000_000)),
+        twist=NS(linear=NS(x=0., y=0., z=0.),
+            angular=NS(x=0., y=0., z=0.)))
+
+    def receipt(*, source, source_id, sequence, publish_sequence, stamp_ns):
+        value = FinalIssuedCommandReceipt()
+        value.header.frame_id = 'base_link'
+        value.header.stamp.sec, value.header.stamp.nanosec = divmod(stamp_ns, 1_000_000_000)
+        value.source = source
+        value.source_instance_id = source_id
+        value.sequence = sequence
+        value.episode_generation, value.reset_epoch, value.runtime_generation = 1, 2, 3
+        value.final_publisher_instance_id = 55
+        value.final_publish_sequence = publish_sequence
+        return value
+
+    policy_receipt = receipt(source=FinalIssuedCommandReceipt.SOURCE_POLICY,
+        source_id=44, sequence=8, publish_sequence=20, stamp_ns=1_260_000_000)
+    safe_receipt = receipt(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
+        source_id=55, sequence=109, publish_sequence=21, stamp_ns=1_280_000_000)
+    state = NS(applied_receipt_valid=True, local_zero_override=False,
+        fault_flags=0, applied_final_publisher_instance_id=55,
+        applied_final_publish_sequence=21)
+    adapter = NS(last_output=policy, set_stream_enabled=lambda _enabled: None,
+        set_policy_hold=lambda _hold: None,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
+    events = []
+
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        if phase == 'latest POLICY application before close':
+            # The real timer can select a zero SAFE_STOP while the previous
+            # POLICY receipt is still waiting for its exact status join.
+            adapter.last_output = safe_stop
+        value = predicate()
+        if value is None:
+            raise AssertionError(f'unexpected wait in {phase}')
+        return value
+
+    ingress = NS(policy_application_for_receipt=lambda _receipt: None,
+        application_for_receipt=lambda value: (
+            {'state': state, 'received_ns': 123} if value is safe_receipt else None))
+    final = NS(publisher_instance_id=55,
+        latest_publication_for_output=lambda value: (
+            policy_receipt if value.source == CommandEnvelope.SOURCE_POLICY
+                and value.sequence == 8 else
+            safe_receipt if value.source == CommandEnvelope.SOURCE_SAFE_STOP
+                and value.sequence == 109 else None))
+    io = NS(now=lambda: 200, final=final, ingress=ingress,
+        emit=lambda name, facts: events.append((name, facts)), until=until,
+        pause=asyncio.sleep)
+
+    result = asyncio.run(drain_final_publication_before_close(
+        io, adapter, deadline_ns=1_000_000_000,
+        maintain_output_until_applied=True))
+
+    assert result is safe_receipt
+    joined = next(facts for name, facts in events
+        if name == 'SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE')
+    assert joined['policy_final_publish_sequence'] == 20
+    assert joined['final_publish_sequence'] == 21
+
+
 def test_step_output_drain_retains_exact_application_snapshot_across_later_physics_tick():
     """A later current-status sample must not erase an already joined app proof."""
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt

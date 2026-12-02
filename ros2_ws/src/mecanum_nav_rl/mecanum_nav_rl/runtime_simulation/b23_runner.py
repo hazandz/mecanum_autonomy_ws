@@ -3047,6 +3047,37 @@ async def drain_final_publication_before_close(
             policy_application_cache[receipt_cdr] = copy.deepcopy(application)
         return application
 
+    def exact_output_application(receipt):
+        """Validate an output receipt with the validator owned by its source."""
+        from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+        if getattr(receipt, 'source', None) == FinalIssuedCommandReceipt.SOURCE_SAFE_STOP:
+            validate = getattr(io.ingress, 'application_for_receipt', None)
+            return validate(receipt) if callable(validate) else None
+        return exact_policy_application(receipt)
+
+    def applied_zero_after_policy(policy_receipt):
+        """Return an actually applied later SAFE_STOP that closes a POLICY wait."""
+        from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+        current_output = copy.deepcopy(adapter.last_output)
+        if (current_output is None
+                or current_output.source != CommandEnvelope.SOURCE_SAFE_STOP
+                or not is_zero_safe_stop_output(current_output)):
+            return None
+        candidate = latest_receipt(current_output)
+        if candidate is None:
+            return None
+        if (candidate.source != CommandEnvelope.SOURCE_SAFE_STOP
+                or candidate.final_publisher_instance_id != policy_receipt.final_publisher_instance_id
+                or candidate.final_publish_sequence <= policy_receipt.final_publish_sequence):
+            return None
+        validate = getattr(io.ingress, 'application_for_receipt', None)
+        if not callable(validate):
+            return None
+        application = validate(candidate)
+        if not isinstance(application, dict) or application.get('state') is None:
+            return None
+        return candidate, application
+
     def prior_policy_receipt_for_output(value):
         """Find the last actual publication for a POLICY key before a cutoff output."""
         from mecanum_nav_rl_interfaces.msg import CommandEnvelope
@@ -3219,9 +3250,47 @@ async def drain_final_publication_before_close(
                     'receipt_publish_stamp_ns':(stamp_ns(receipt.header.stamp)
                         if getattr(receipt, 'header', None) is not None else None),
                     'steady_ns':application_wait_started_ns})
-                application = await io.until(
-                    lambda: exact_policy_application(receipt),
+                def exact_policy_or_closing_zero():
+                    application = exact_policy_application(receipt)
+                    if application is not None:
+                        return {'application': application, 'closing_safe_stop': None}
+                    closing = applied_zero_after_policy(receipt)
+                    if closing is not None:
+                        closing_receipt, closing_application = closing
+                        return {'application': closing_application,
+                            'closing_safe_stop': closing_receipt}
+                    return None
+
+                joined = await io.until(
+                    exact_policy_or_closing_zero,
                     deadline_ns=deadline_ns, phase='latest POLICY application before close')
+                application = joined['application']
+                if joined['closing_safe_stop'] is not None:
+                    closing_receipt = joined['closing_safe_stop']
+                    state = application['state']
+                    if (not state.applied_receipt_valid or state.local_zero_override
+                            or state.fault_flags != 0
+                            or state.applied_final_publisher_instance_id
+                                != closing_receipt.final_publisher_instance_id
+                            or state.applied_final_publish_sequence
+                                != closing_receipt.final_publish_sequence):
+                        raise RuntimeError('closing SAFE_STOP lacks exact clean native application')
+                    io.emit('SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE', {
+                        'source_sequence': closing_receipt.sequence,
+                        'final_publish_sequence': closing_receipt.final_publish_sequence,
+                        'policy_final_publish_sequence': receipt.final_publish_sequence,
+                        'application_received_ns': application.get('received_ns'),
+                        'steady_ns': io.now()})
+                    io.emit(event_name, {
+                        'source': closing_receipt.source,
+                        'source_sequence': closing_receipt.sequence,
+                        'final_publish_sequence': closing_receipt.final_publish_sequence,
+                        'output_stream_maintained_until_application': False,
+                        'frozen_output_identity_matched_application': True,
+                        'receipt_publish_stamp_ns': stamp_ns(closing_receipt.header.stamp),
+                        'application_received_ns': application.get('received_ns'),
+                        'steady_ns': io.now()})
+                    return closing_receipt
                 io.emit(event_name + '_EXACT_APPLICATION_READY', {
                     'source_sequence':receipt.sequence,
                     'receipt_publish_sequence':receipt.final_publish_sequence,
@@ -3288,7 +3357,7 @@ async def drain_final_publication_before_close(
                     'steady_ns':io.now()})
                 return receipt
             current_receipt = latest_receipt(current_output)
-            current_application = (exact_policy_application(current_receipt)
+            current_application = (exact_output_application(current_receipt)
                 if current_receipt is not None else None)
             if current_receipt is None:
                 # Safety may have selected a newer POLICY output which the
@@ -3345,7 +3414,7 @@ async def drain_final_publication_before_close(
             frozen_output = copy.deepcopy(adapter.last_output)
             if output_identity(frozen_output) != output_identity(output):
                 frozen_receipt = latest_receipt(frozen_output)
-                frozen_application = (exact_policy_application(frozen_receipt)
+                frozen_application = (exact_output_application(frozen_receipt)
                     if frozen_receipt is not None else None)
                 if frozen_receipt is None or frozen_application is None:
                     adapter.set_stream_enabled(True)
