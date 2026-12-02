@@ -3807,7 +3807,7 @@ def _new_local_training_safety_executor(context):
 # reliable samples cannot monopolize the GIL; Safety's timer, freshness,
 # cutoff, and native watchdog limits remain unchanged.
 SAFETY_EXECUTOR_WAIT_S = None
-SAFETY_EXECUTOR_GIL_YIELD_S = 0.001
+SAFETY_EXECUTOR_GIL_YIELD_S = 0.0001
 
 
 def instrument_executor_waits(executor, *, now_ns=time.monotonic_ns,

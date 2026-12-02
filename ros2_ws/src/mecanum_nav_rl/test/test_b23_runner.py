@@ -252,6 +252,18 @@ def test_safety_executor_waits_for_ready_timer_instead_of_zero_timeout_polling(m
     assert calls == [None]
 
 
+def test_safety_executor_yields_briefly_after_dispatch(monkeypatch):
+    yields = []
+    class ReadyExecutor:
+        def spin_once(self, *, timeout_sec):
+            worker.stop_requested = True
+    worker = NS(stop_requested=False, safety_executor_error=None,
+        safety_executor=ReadyExecutor(), emit=lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runner_module.time, 'sleep', yields.append)
+    TrainingWorkerIO._spin_safety_executor(worker)
+    assert yields == [0.0001]
+
+
 def test_scan_history_snapshot_takes_producer_lock():
     lock = threading.RLock()
     class GuardedScans(dict):
