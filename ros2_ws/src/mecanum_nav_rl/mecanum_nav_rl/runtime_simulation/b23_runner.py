@@ -8122,6 +8122,7 @@ class TrainingWorkerIO:
                 return boundary
             resume_stream = not adapter.stream_enabled
             prior_policy_hold = adapter.policy_hold
+            prior_output = getattr(adapter, 'last_output', None)
             if resume_stream:
                 # A single post-cutoff retry is allowed after the close path
                 # quiesced the periodic selector. Keep the adapter lock across
@@ -8130,14 +8131,26 @@ class TrainingWorkerIO:
                 adapter.stream_enabled = True
                 adapter.policy_hold = False
             try:
-                adapter.tick()
+                tick_result = adapter.tick()
             finally:
                 if resume_stream:
                     adapter.stream_enabled = False
                     adapter.policy_hold = prior_policy_hold
+            selected = getattr(adapter, 'last_output', None)
             self.emit('LIVE_POLICY_SAFETY_TICK_AFTER_CUTOFF', {
                 'step_index': step_index, 'boundary_ns': boundary,
-                'steady_ns': self.now(), 'ros_ns': self.ros_now()})
+                'steady_ns': self.now(), 'ros_ns': self.ros_now(),
+                'tick_returned_output': tick_result is not None,
+                'last_scheduled_tick_ros_ns': getattr(adapter, 'last_scheduled_tick_ros_ns', None),
+                'last_tick_ros_ns': getattr(adapter, 'last_tick_ros_ns', None),
+                'last_deferred_scan_cutoff_ns': getattr(adapter, '_last_deferred_scan_cutoff_ns', None),
+                'prior_output_source': getattr(prior_output, 'source', None),
+                'prior_output_sequence': getattr(prior_output, 'sequence', None),
+                'selected_output_source': getattr(selected, 'source', None),
+                'selected_output_sequence': getattr(selected, 'sequence', None),
+                'selected_output_changed': selected is not prior_output,
+                'stream_enabled_after': adapter.stream_enabled,
+                'policy_hold_after': adapter.policy_hold})
         return boundary
 
     async def tick_policy_after_deferred_scan_cutoff(self, *, deadline_ns,

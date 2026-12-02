@@ -12424,7 +12424,8 @@ def test_live_cutoff_retry_uses_one_quiesced_production_tick_without_reopening_s
     io.descriptor = {'run_id':'run','invocation_id':'inv'}
     io.ingress = NS(lifecycle=NS(episode_generation=1,reset_epoch=2,runtime_generation=3))
     io.final = NS(publisher_instance_id=34, publication_for_source_sequence=lambda **_:None)
-    io.emit = lambda *_args:None
+    emitted=[]
+    io.emit = lambda *args:emitted.append(args)
     command = CommandEnvelope()
     command.source, command.source_instance_id, command.sequence = command.SOURCE_POLICY,31,7
     command.episode_generation, command.reset_epoch, command.runtime_generation = 1,2,3
@@ -12437,6 +12438,11 @@ def test_live_cutoff_retry_uses_one_quiesced_production_tick_without_reopening_s
         last_boundary_ns=100,resume_quiesced_selector=True)==200
     assert seen==[(True,False)]
     assert adapter.stream_enabled is False and adapter.policy_hold is True
+    facts=next(facts for name,facts in emitted if name=='LIVE_POLICY_SAFETY_TICK_AFTER_CUTOFF')
+    assert facts['tick_returned_output'] is False
+    assert facts['prior_output_source']==command.SOURCE_POLICY
+    assert facts['selected_output_source']==command.SOURCE_POLICY
+    assert facts['stream_enabled_after'] is False and facts['policy_hold_after'] is True
 
 
 @pytest.mark.parametrize('hooks', [(), ('drop_native_policy_receipt_once',)])
