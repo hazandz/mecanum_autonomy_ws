@@ -3111,6 +3111,13 @@ async def drain_final_publication_before_close(
             deadline_ns=deadline_ns, phase='latest last Safety-key receipt before close')
         if receipt is zero_stream:
             return None
+        if (maintain_output_until_applied
+                and receipt.source == CommandEnvelope.SOURCE_POLICY):
+            # Once a concrete POLICY receipt exists, stop the periodic selector
+            # while joining it. A newer receipt may already be in flight; the
+            # loop below fences and joins that receipt before allowing a
+            # SAFE_STOP to overtake it in the native queue.
+            adapter.set_stream_enabled(False)
         # A reliable writer ACK confirms transport to the reader, not completion
         # of its callback. Yield the worker/event loop briefly so its bounded
         # callback pump can observe queued receipts, then rejoin the newest
@@ -3134,10 +3141,8 @@ async def drain_final_publication_before_close(
                         if getattr(receipt, 'header', None) is not None else None),
                     'steady_ns':application_wait_started_ns})
                 application = await io.until(
-                    lambda: keep_closing_zero_stream() or exact_policy_application(receipt),
+                    lambda: exact_policy_application(receipt),
                     deadline_ns=deadline_ns, phase='latest POLICY application before close')
-                if application is zero_stream:
-                    return None
                 io.emit(event_name + '_EXACT_APPLICATION_READY', {
                     'source_sequence':receipt.sequence,
                     'receipt_publish_sequence':receipt.final_publish_sequence,
@@ -3163,8 +3168,6 @@ async def drain_final_publication_before_close(
                 raise TimeoutError('latest Safety-key receipt did not quiesce before close')
             if not output_frozen:
                 await asyncio.sleep(min(0.01, remaining_ns / 1_000_000_000))
-            if keep_closing_zero_stream() is zero_stream:
-                return None
             newest = latest_receipt(output)
             if newest is None:
                 raise RuntimeError('latest Safety-key receipt disappeared before close')
@@ -3172,6 +3175,8 @@ async def drain_final_publication_before_close(
                 raise RuntimeError('Safety-key receipt publication sequence regressed before close')
             if (output_frozen
                     or newest.final_publish_sequence == receipt.final_publish_sequence):
+                if keep_closing_zero_stream() is zero_stream:
+                    return None
                 break
             receipt = newest
         if maintain_output_until_applied:

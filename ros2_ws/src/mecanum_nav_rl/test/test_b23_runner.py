@@ -7634,7 +7634,10 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
         value.final_command.linear.x = .1
         return value
 
-    first, inflight = output(7, 260_000_000), output(8, 270_000_000)
+    first = output(7, 260_000_000)
+    zero = output(9, 280_000_000)
+    zero.source = CommandEnvelope.SOURCE_SAFE_STOP
+    zero.twist.linear.x = 0.
     receipts = {7:receipt(7, 20, 260_000_000), 8:receipt(8, 21, 270_000_000)}
     states = {
         20:NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
@@ -7643,20 +7646,25 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
             applied_final_publisher_instance_id=55, applied_final_publish_sequence=21),
     }
     switched = [False]
+    application_sequences = []
+    latest_lookup_count = [0]
     stream_calls = []
     adapter = NS(last_output=first,
         set_stream_enabled=lambda enabled: stream_calls.append(enabled),
+        set_policy_hold=lambda _hold: None,
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
 
     def application_for_receipt(item):
+        application_sequences.append(item.final_publish_sequence)
         if item.final_publish_sequence == 21:
             assert stream_calls and all(enabled is False for enabled in stream_calls), (
                 'the steady Safety selector must be stopped before the post-application yield')
         application = {'state':states[item.final_publish_sequence], 'received_ns':item.final_publish_sequence}
         if item.final_publish_sequence == 20 and not switched[0]:
-            # A timer callback that had already entered publish completes
-            # after the stream is disabled and leaves one newer output to join.
-            adapter.last_output = inflight
+            # A duplicate POLICY receipt is already in flight when the
+            # selector moves to SAFE_STOP. Join that receipt's exact native
+            # application before treating the zero output as a close barrier.
+            adapter.last_output = zero
             switched[0] = True
         return application
 
@@ -7666,15 +7674,22 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
             raise AssertionError(f'unexpected wait in {phase}')
         return value
 
+    def latest_for_output(item):
+        latest_lookup_count[0] += 1
+        if latest_lookup_count[0] >= 2:
+            return receipts[8]
+        return receipts[item.sequence]
+
     io = NS(now=lambda:100, final=NS(publisher_instance_id=55,
-        latest_publication_for_output=lambda item:receipts[item.sequence]),
+        latest_publication_for_output=latest_for_output),
         ingress=NS(policy_application_for_receipt=application_for_receipt),
         emit=lambda *_args:None, until=until, pause=asyncio.sleep)
     result = asyncio.run(drain_final_publication_before_close(
         io, adapter, deadline_ns=1_000_000_000,
         maintain_output_until_applied=True))
 
-    assert result.final_publish_sequence == 21
+    assert result is None
+    assert application_sequences == [20, 21]
     assert len(stream_calls) >= 2 and all(enabled is False for enabled in stream_calls)
 
 
@@ -7845,7 +7860,7 @@ def test_step_close_checks_cutoff_during_frozen_writer_ack_fence():
 
 
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
-def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_source):
+def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_source):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
     value, clock = worker()
     calls, events = [], []
@@ -7928,8 +7943,8 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
     policy_application_ready_ns = [None]
     def policy_application_for_receipt(receipt):
         if last_source == 'policy':
-            assert adapter.stream_enabled, (
-                'retain the same Safety command until its exact native application')
+            assert not adapter.stream_enabled, (
+                'quiesce repeated POLICY publications while joining their native applications')
             calls.append(('policy_application', receipt.final_publish_sequence, clock.ns))
             if policy_application_ready_ns[0] is None:
                 policy_application_ready_ns[0] = clock.ns + 20_000_000
@@ -7980,10 +7995,10 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
     assert ('inhibit', False) in calls
     if last_source == 'policy':
         assert ('stream', False) in calls
-        assert next(
+        assert calls.index(('stream', False)) < next(
             index for index, call in enumerate(calls)
-            if call[0] == 'policy_application_ready' and call[1] == 20
-        ) < calls.index(('stream', False))
+            if call[0] == 'policy_application' and call[1] == 20
+        )
         assert not retry_stream_states
     else:
         assert ('stream', False) not in calls
