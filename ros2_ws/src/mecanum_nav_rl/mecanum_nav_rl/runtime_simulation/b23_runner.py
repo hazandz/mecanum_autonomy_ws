@@ -3045,9 +3045,13 @@ async def drain_final_publication_before_close(
         # TTL hoặc Safety có thể đã chuyển sang SAFE_STOP trong lúc join.
         # Step close sẽ kiểm receipt zero thật, native application và trạng
         # thái đã đóng. Không chờ một POLICY mà Safety không còn được phát.
-        if maintain_output_until_applied and retry_policy_cutoff is not None:
-            retry_policy_cutoff()
         current = adapter.last_output
+        if (maintain_output_until_applied and retry_policy_cutoff is not None
+                and current is not None
+                and current.source == CommandEnvelope.SOURCE_POLICY
+                and latest_receipt(current) is None):
+            retry_policy_cutoff()
+            current = adapter.last_output
         if (maintain_output_until_applied and not quiesced_policy_output
                 and is_zero_safe_stop_output(current)):
             adapter.set_policy_hold(True)
@@ -3124,9 +3128,15 @@ async def drain_final_publication_before_close(
                 if getattr(output, 'header', None) is not None else None),
             'steady_ns': io.now()})
         def latest_policy_receipt():
-            if retry_policy_cutoff is not None:
+            receipt = latest_receipt(output)
+            # A cutoff retry is for a selected POLICY with no final receipt.
+            # If a receipt already exists, join that exact publication first;
+            # re-ticking a stale stored command can correctly select SAFE_STOP
+            # and put it ahead of the still-pending POLICY application.
+            if receipt is None and retry_policy_cutoff is not None:
                 retry_policy_cutoff()
-            return latest_receipt(output)
+                receipt = latest_receipt(output)
+            return receipt
 
         receipt = await io.until(lambda: (latest_policy_receipt()
                 if quiesced_policy_output else

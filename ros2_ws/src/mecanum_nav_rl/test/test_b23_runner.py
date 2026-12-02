@@ -7816,6 +7816,43 @@ def test_step_close_checks_cutoff_while_waiting_for_latest_policy_receipt():
     assert len(calls) >= 3
 
 
+def test_step_close_joins_existing_policy_receipt_without_reissuing_stale_command():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    value, clock = worker()
+    policy = NS(source=CommandEnvelope.SOURCE_POLICY, source_instance_id=44,
+        sequence=7, episode_generation=1, reset_epoch=2, runtime_generation=3,
+        header=NS(frame_id='base_link', stamp=NS(sec=1, nanosec=20)),
+        twist=NS(linear=NS(x=.1, y=0., z=0.),
+            angular=NS(x=0., y=0., z=0.)))
+    receipt = NS(source=CommandEnvelope.SOURCE_POLICY, sequence=7,
+        final_publish_sequence=20, final_publisher_instance_id=55,
+        header=NS(frame_id='base_link', stamp=NS(sec=1, nanosec=20)))
+    state = NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
+        applied_final_publisher_instance_id=55, applied_final_publish_sequence=20)
+    application = {'state':state, 'received_ns':clock.ns+1}
+    calls=[]
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        result=predicate()
+        assert result is not None, f'unexpected wait in {phase}'
+        return result
+    value.now=clock.now
+    value.until=until
+    value.emit=lambda *_args:None
+    value.final=NS(publisher_instance_id=55,
+        latest_publication_for_output=lambda _output:receipt)
+    value.ingress=NS(policy_application_for_receipt=lambda _receipt:application)
+    adapter=NS(last_output=policy,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout:True)),
+        set_stream_enabled=lambda _enabled:None,
+        set_policy_hold=lambda _hold:None)
+    def retry(): calls.append('retry')
+    result=asyncio.run(drain_final_publication_before_close(
+        value,adapter,deadline_ns=clock.ns+90_000_000,
+        maintain_output_until_applied=True,retry_policy_cutoff=retry))
+    assert result is receipt
+    assert calls == []
+
+
 def test_step_close_checks_cutoff_during_writer_ack_fence():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
     value, clock = worker()
