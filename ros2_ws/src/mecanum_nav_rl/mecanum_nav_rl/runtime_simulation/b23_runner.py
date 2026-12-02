@@ -4768,7 +4768,16 @@ class TrainingWorkerIO:
                 self.safety_executor, 'wait_for_ready_callbacks', None)
             if original_ready_callbacks is not None:
                 def record_ready_callback(*args, **kwargs):
+                    wait_started_ns = time.monotonic_ns()
+                    wait_started_cpu_ns = time.thread_time_ns()
                     ready = original_ready_callbacks(*args, **kwargs)
+                    wait_completed_ns = time.monotonic_ns()
+                    self._safety_executor_last_wait_timing = {
+                        'started_ns':wait_started_ns,
+                        'completed_ns':wait_completed_ns,
+                        'wall_ns':wait_completed_ns - wait_started_ns,
+                        'thread_cpu_ns':time.thread_time_ns() - wait_started_cpu_ns,
+                    }
                     _handler, entity, node = ready
                     callback = {'entity_type':type(entity).__name__,
                         'node_name':node.get_name() if hasattr(node, 'get_name') else None}
@@ -4816,6 +4825,7 @@ class TrainingWorkerIO:
                 started_thread_cpu_ns = time.thread_time_ns()
                 self._safety_executor_last_ready_callback = None
                 self._safety_executor_last_handler_timing = None
+                self._safety_executor_last_wait_timing = None
                 self.safety_executor.spin_once(timeout_sec=SAFETY_EXECUTOR_WAIT_S)
                 spin_completed_ns = time.monotonic_ns()
                 spin_completed_thread_cpu_ns = time.thread_time_ns()
@@ -4843,6 +4853,7 @@ class TrainingWorkerIO:
                         'thread_native_id':threading.get_native_id(),
                         'selected_callback':self._safety_executor_last_ready_callback,
                         'selected_callback_execution':self._safety_executor_last_handler_timing,
+                        'ready_callback_wait':self._safety_executor_last_wait_timing,
                     })
                 previous_completed_ns = completed_ns
                 previous_thread_cpu_ns = completed_thread_cpu_ns
