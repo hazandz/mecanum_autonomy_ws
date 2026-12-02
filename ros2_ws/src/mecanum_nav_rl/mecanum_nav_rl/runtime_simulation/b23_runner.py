@@ -3162,7 +3162,24 @@ async def drain_final_publication_before_close(
             current_receipt = latest_receipt(current_output)
             current_application = (exact_policy_application(current_receipt)
                 if current_receipt is not None else None)
-            if current_receipt is None or current_application is None:
+            if current_receipt is None:
+                # Safety may have selected a newer POLICY output which the
+                # final publisher explicitly deferred at scan cutoff. A
+                # selected command without a final publication has no native
+                # receipt to join. The prior output's exact application is
+                # already proven above; return it so the caller can inhibit
+                # admission and publish the ordinary SAFE_STOP. Waiting for
+                # this unpublished output would let the fixed native watchdog
+                # expire while the final publisher correctly withholds it.
+                io.emit('POLICY_OUTPUT_SELECTED_WITHOUT_FINAL_PUBLICATION', {
+                    'step_index':getattr(current_output, 'sequence', None),
+                    'source_instance_id':getattr(current_output, 'source_instance_id', None),
+                    'output_stamp_ns':(stamp_ns(current_output.header.stamp)
+                        if getattr(current_output, 'header', None) is not None else None),
+                    'last_applied_final_publish_sequence':receipt.final_publish_sequence,
+                    'steady_ns':io.now()})
+                break
+            if current_application is None:
                 io.emit('POLICY_STREAM_RETAINED_FOR_LATEST_RECEIPT', {
                     'source_sequence':getattr(current_output, 'sequence', None),
                     'output_stamp_ns':(stamp_ns(current_output.header.stamp)
@@ -3170,6 +3187,7 @@ async def drain_final_publication_before_close(
                     'latest_receipt_publish_sequence':getattr(
                         current_receipt, 'final_publish_sequence', None),
                     'steady_ns':io.now()})
+                adapter.set_stream_enabled(True)
                 continue
             adapter.set_stream_enabled(False)
             frozen_output = copy.deepcopy(adapter.last_output)

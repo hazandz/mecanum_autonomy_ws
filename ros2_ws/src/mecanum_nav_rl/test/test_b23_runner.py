@@ -7716,7 +7716,9 @@ def test_step_output_drain_retains_exact_application_snapshot_across_later_physi
     events = []
     io = NS(now=lambda: 121648743551748,
         final=NS(publisher_instance_id=55,
-            latest_publication_for_output=lambda _output: receipt),
+            latest_publication_for_output=lambda current: receipt
+                if (current.header.stamp.sec, current.header.stamp.nanosec)
+                    == (27, 70_000_000) else None),
         ingress=NS(policy_application_for_receipt=exact_application),
         emit=lambda name, facts: events.append((name, facts)), until=until)
 
@@ -7728,6 +7730,8 @@ def test_step_output_drain_retains_exact_application_snapshot_across_later_physi
     assert result is receipt
     assert len(app_calls) == 1
     assert events[-1][0] == 'STEP_PRE_CLOSE_OUTPUT_DRAINED'
+    assert any(name == 'POLICY_OUTPUT_SELECTED_WITHOUT_FINAL_PUBLICATION'
+        for name, _facts in events)
 
 
 def test_step_close_keeps_zero_stream_when_policy_expires_during_receipt_join():
@@ -7949,7 +7953,8 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
             index for index, call in enumerate(calls)
             if call[0] == 'policy_application_ready' and call[1] == 20)
         assert retry_stream_states and any(retry_stream_states)
-        assert any(name == 'POLICY_STREAM_RETAINED_FOR_LATEST_RECEIPT'
+        assert any(name in ('POLICY_STREAM_RETAINED_FOR_LATEST_RECEIPT',
+                'POLICY_OUTPUT_SELECTED_WITHOUT_FINAL_PUBLICATION')
             for name, _ in events)
     else:
         assert ('stream', False) not in calls
