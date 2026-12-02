@@ -7853,12 +7853,19 @@ def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingr
 
     first, selected = output(1_260_000_000), output(1_280_000_000)
     first_receipt, selected_receipt = receipt(20, 1_260_000_000), receipt(21, 1_280_000_000)
+    older_receipt = receipt(19, 1_270_000_000)
+    older_row = {'event':'policy_final_published','run_id':'run','facts':{
+        'identity':[1,2,3], 'publish_sequence':19, 'publisher_instance_id':55,
+        'receipt_cdr_hex':bytes(serialize_message(older_receipt)).hex(),
+        'source_instance_id':44, 'source_sequence':8, 'step_index':8,
+        'transition_id':'transition-8'}}
     published_row = {'event':'policy_final_published','run_id':'run', 'facts':{
         'identity':[1,2,3], 'publish_sequence':21, 'publisher_instance_id':55,
         'receipt_cdr_hex':bytes(serialize_message(selected_receipt)).hex(),
         'source_instance_id':44, 'source_sequence':8, 'step_index':8,
         'transition_id':'transition-8'}}
-    (tmp_path/'policy_final_published.jsonl').write_text(json.dumps(published_row)+'\n')
+    (tmp_path/'policy_final_published.jsonl').write_text(
+        json.dumps(older_row)+'\n'+json.dumps(published_row)+'\n')
     states = {20:NS(applied_receipt_valid=True,local_zero_override=False,fault_flags=0,
             applied_final_publisher_instance_id=55,applied_final_publish_sequence=20),
         21:NS(applied_receipt_valid=True,local_zero_override=False,fault_flags=0,

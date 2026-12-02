@@ -3045,17 +3045,22 @@ async def drain_final_publication_before_close(
                     or published.source_instance_id != value.source_instance_id
                     or published.sequence != value.sequence
                     or published.step_index != value.sequence
-                    or not published.transition_id
-                    or published.transition_id != facts.get('transition_id')
                     or published.final_publisher_instance_id != io.final.publisher_instance_id
                     or (published.episode_generation, published.reset_epoch,
                         published.runtime_generation)
                         != (value.episode_generation, value.reset_epoch,
-                            value.runtime_generation)
-                    or stamp_ns(published.header.stamp) != expected_stamp
+                            value.runtime_generation)):
+                raise RuntimeError('final POLICY publication ledger identity differs from selected output')
+            # The same POLICY key may have older publications with a different
+            # stamp or selected command. They are real history, but only rows
+            # for this exact current Safety output can fence its missing ingress.
+            if (stamp_ns(published.header.stamp) != expected_stamp
                     or (published.final_command.linear.x, published.final_command.linear.y,
                         published.final_command.angular.z) != expected_command):
-                raise RuntimeError('final POLICY publication ledger identity differs from selected output')
+                continue
+            if (not published.transition_id
+                    or published.transition_id != facts.get('transition_id')):
+                raise RuntimeError('final POLICY publication transition binding is invalid')
             sequence = facts.get('publish_sequence')
             if type(sequence) is not int or sequence <= 0 or sequence != published.final_publish_sequence:
                 raise RuntimeError('final POLICY publication ledger sequence is invalid')
