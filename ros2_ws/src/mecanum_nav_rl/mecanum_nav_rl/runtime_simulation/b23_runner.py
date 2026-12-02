@@ -4764,6 +4764,24 @@ class TrainingWorkerIO:
 
     def _spin_safety_executor(self):
         try:
+            original_ready_callbacks = getattr(
+                self.safety_executor, 'wait_for_ready_callbacks', None)
+            if original_ready_callbacks is not None:
+                def record_ready_callback(*args, **kwargs):
+                    for ready in original_ready_callbacks(*args, **kwargs):
+                        _handler, entity, node = ready
+                        callback = {'entity_type':type(entity).__name__,
+                            'node_name':node.get_name() if hasattr(node, 'get_name') else None}
+                        topic = getattr(entity, 'topic_name', None)
+                        if isinstance(topic, str):
+                            callback['topic'] = topic
+                        self._safety_executor_last_ready_callback = callback
+                        yield ready
+
+                # Preserve the executor implementation and its callback groups;
+                # record only the entity returned by rclpy when a cycle exceeds
+                # the diagnostic threshold, so a delayed spin can be attributed.
+                self.safety_executor.wait_for_ready_callbacks = record_ready_callback
             previous_completed_ns = time.monotonic_ns()
             previous_thread_cpu_ns = time.thread_time_ns()
             # ``Executor.spin()`` immediately loops while reliable status
@@ -4777,6 +4795,7 @@ class TrainingWorkerIO:
             while not self.stop_requested:
                 started_ns = time.monotonic_ns()
                 started_thread_cpu_ns = time.thread_time_ns()
+                self._safety_executor_last_ready_callback = None
                 self.safety_executor.spin_once(timeout_sec=SAFETY_EXECUTOR_WAIT_S)
                 spin_completed_ns = time.monotonic_ns()
                 spin_completed_thread_cpu_ns = time.thread_time_ns()
@@ -4802,6 +4821,7 @@ class TrainingWorkerIO:
                         'completed_ns':completed_ns,
                         'thread_name':threading.current_thread().name,
                         'thread_native_id':threading.get_native_id(),
+                        'selected_callback':self._safety_executor_last_ready_callback,
                     })
                 previous_completed_ns = completed_ns
                 previous_thread_cpu_ns = completed_thread_cpu_ns
