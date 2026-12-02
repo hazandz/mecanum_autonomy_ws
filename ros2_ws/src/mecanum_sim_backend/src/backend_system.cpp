@@ -4400,6 +4400,23 @@ private:
       }
       if (ros_publish_elapsed_ns)
         *ros_publish_elapsed_ns = steady_clock_now_() - ros_publish_started_ns;
+      if (msg.applied_receipt_valid)
+      {
+        const auto publish_return_ns = steady_clock_now_();
+        EmitStructuredDiagnostic([&]() {
+          gzmsg << "B23_APPLIED_STATUS_PUBLISH_TIMING"
+              << " publisher_instance=" << msg.applied_final_publisher_instance_id
+              << " publish_sequence=" << msg.applied_final_publish_sequence
+              << " physics_iteration=" << msg.applied_physics_iteration
+              << " sim_stamp_ns=" << stamp_ns
+              << " status_sequence=" << msg.status_sequence
+              << " publish_begin_ns=" << ros_publish_started_ns
+              << " publish_return_ns=" << publish_return_ns
+              << " publish_duration_ns=" << publish_return_ns - ros_publish_started_ns
+              << std::endl;
+          std::fflush(stdout);
+        });
+      }
       const auto trace_after_started_ns = steady_clock_now_();
       if (heartbeat_trace_writer_)
         RecordHeartbeatTrace(2, msg.status_sequence);

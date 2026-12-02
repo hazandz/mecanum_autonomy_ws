@@ -525,13 +525,14 @@ class LocalTrainingIngress:
 
     def on_backend(self, msg):
         pair_evidence = []
+        callback_entry_ns = self.now()
         try:
-            return self._on_backend(msg, pair_evidence)
+            return self._on_backend(msg, pair_evidence, callback_entry_ns)
         finally:
             for event, facts in pair_evidence:
                 self.emit(event, facts)
 
-    def _on_backend(self, msg, pair_evidence):
+    def _on_backend(self, msg, pair_evidence, callback_entry_ns):
         if not isinstance(msg, SimulationContactState):
             self._fail('backend state type mismatch')
         with self.lock:
@@ -550,6 +551,16 @@ class LocalTrainingIngress:
             self.backend_state, self.backend_received_ns, self._last_status_bytes = copy.deepcopy(msg), received, raw
             self._record_application(msg, raw, received)
             stamp = stamp_ns(msg.header.stamp)
+            if msg.applied_receipt_valid:
+                pair_evidence.append(('B23_APPLIED_STATUS_CALLBACK', {
+                    'publisher_instance_id':msg.applied_final_publisher_instance_id,
+                    'publish_sequence':msg.applied_final_publish_sequence,
+                    'physics_iteration':msg.applied_physics_iteration,
+                    'status_sequence':msg.status_sequence,
+                    'stamp_ns':stamp,
+                    'callback_entry_ns':callback_entry_ns,
+                    'receive_ns':received,
+                    'processing_ns':self.now()}))
             if msg.paused:
                 return
             if self.lifecycle is not None and lifecycle_identity(msg) != lifecycle_identity(self.lifecycle):
