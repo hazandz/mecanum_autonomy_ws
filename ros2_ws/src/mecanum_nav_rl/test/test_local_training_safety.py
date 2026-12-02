@@ -167,12 +167,12 @@ def test_local_safety_preserves_issuance_and_both_ttl_clocks(local_adapter):
     assert a.tick().source == f.candidate.SOURCE_SAFE_STOP
     phase_timing = a.last_tick_phase_timing
     assert set(phase_timing) == {
-        'accepted_publish_wall_ns', 'safety_state_publish_wall_ns',
+        'accepted_publish_wall_ns', 'safety_state_enqueue_wall_ns',
         'safety_event_emit_wall_ns', 'tick_total_wall_ns'}
     assert all(type(value) is int and value >= 0 for value in phase_timing.values())
     assert phase_timing['tick_total_wall_ns'] >= sum(
         phase_timing[key] for key in (
-            'accepted_publish_wall_ns', 'safety_state_publish_wall_ns',
+            'accepted_publish_wall_ns', 'safety_state_enqueue_wall_ns',
             'safety_event_emit_wall_ns'))
     for _ in range(4):
         f.advance(); command = a.tick()
@@ -218,6 +218,39 @@ def test_local_safety_state_publication_does_not_hold_selector_lock(local_adapte
     f.adapter.tick()
 
     assert ownership == [False], 'telemetry publication must not hold the Safety selector lock'
+
+
+def test_latest_safety_state_writer_coalesces_without_blocking_submit():
+    import threading
+    from types import SimpleNamespace
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import LatestSafetyStateWriter
+
+    entered = threading.Event()
+    release = threading.Event()
+    latest_done = threading.Event()
+    published = []
+
+    def publish(message):
+        if message.sequence == 1:
+            entered.set()
+            assert release.wait(1.0)
+        published.append(message.sequence)
+        if message.sequence == 3:
+            latest_done.set()
+
+    writer = LatestSafetyStateWriter(
+        publish, emit=lambda *_:None, on_error=lambda error:pytest.fail(str(error)))
+    try:
+        writer.submit(SimpleNamespace(sequence=1))
+        assert entered.wait(1.0)
+        writer.submit(SimpleNamespace(sequence=2))
+        writer.submit(SimpleNamespace(sequence=3))
+        release.set()
+        assert latest_done.wait(1.0)
+        assert published == [1, 3]
+    finally:
+        release.set()
+        writer.close()
 
 
 def test_local_safety_defers_only_normal_output_at_exact_scan_cutoff(local_adapter):

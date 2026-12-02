@@ -27,6 +27,75 @@ def scan_values_valid(msg: LaserScan) -> bool:
                     or value == math.inf for value in msg.ranges))
 
 
+class LatestSafetyStateWriter:
+    """Publish the newest SafetyState without blocking the command timer."""
+
+    def __init__(self, publish, *, emit, on_error, slow_ns=20_000_000):
+        self._publish = publish
+        self._emit = emit
+        self._on_error = on_error
+        self._slow_ns = slow_ns
+        self._condition = threading.Condition()
+        self._pending = None
+        self._stopping = False
+        self._coalesced = 0
+        self._thread = threading.Thread(
+            target=self._run, name='local-training-safety-state-writer', daemon=True)
+        self._thread.start()
+
+    def submit(self, message):
+        import copy
+        queued = copy.deepcopy(message)
+        queued_ns = time.monotonic_ns()
+        with self._condition:
+            if self._stopping:
+                raise RuntimeError('SafetyState writer is stopping')
+            if self._pending is not None:
+                self._coalesced += 1
+            self._pending = (queued, queued_ns, self._coalesced)
+            self._condition.notify()
+
+    def _run(self):
+        while True:
+            with self._condition:
+                self._condition.wait_for(
+                    lambda: self._pending is not None or self._stopping)
+                if self._pending is None and self._stopping:
+                    return
+                message, queued_ns, coalesced = self._pending
+                self._pending = None
+            started_ns = time.monotonic_ns()
+            try:
+                self._publish(message)
+            except BaseException as error:
+                self._on_error(error)
+                return
+            completed_ns = time.monotonic_ns()
+            wall_ns = completed_ns - started_ns
+            if wall_ns >= self._slow_ns:
+                stamp = getattr(getattr(message, 'header', None), 'stamp', None)
+                stamp_value_ns = (stamp.sec * 1_000_000_000 + stamp.nanosec
+                    if stamp is not None else None)
+                try:
+                    self._emit('SAFETY_STATE_PUBLISH_SLOW', {
+                        'queued_ns':queued_ns, 'started_ns':started_ns,
+                        'completed_ns':completed_ns,
+                        'queue_delay_ns':started_ns - queued_ns,
+                        'publish_wall_ns':wall_ns,
+                        'coalesced_pending_states_total':coalesced,
+                        'state_stamp_ns':stamp_value_ns,
+                    })
+                except BaseException as error:
+                    self._on_error(error)
+                    return
+
+    def close(self, timeout_s=0.05):
+        with self._condition:
+            self._stopping = True
+            self._condition.notify_all()
+        self._thread.join(timeout_s)
+
+
 class SafetySupervisorNode(Node):
     _POLICY_NAMES = (
         "freshness_ns.command_ttl", "freshness_ns.scan_max_age",
@@ -60,6 +129,15 @@ class SafetySupervisorNode(Node):
                 CommandEnvelope, "/mecanum/safety_accepted_cmd", reliable)
             self._state_pub = self.create_publisher(SafetyState, '/mecanum/safety_state', reliable)
             self.local_training = LocalTrainingSafetyAdapter(self, local_training_context, emit=evidence_sink)
+            def state_writer_failed(error):
+                with self.local_training.lock:
+                    self.local_training.fault = 'SAFETY_STATE_PUBLISH'
+                self.local_training.emit('SAFETY_STATE_PUBLISH_FAILED', {
+                    'error':repr(error), 'steady_ns':time.monotonic_ns()})
+            self._local_training_state_writer = LatestSafetyStateWriter(
+                self._state_pub.publish, emit=self.local_training.emit,
+                on_error=state_writer_failed)
+            self.local_training.publish_state = self._local_training_state_writer.submit
             self._local_training_steady_now_ns = _steady_now_ns or time.monotonic_ns
             self._local_training_last_timer_ns = None
             self._local_training_last_callback_wall_ns = None
@@ -375,6 +453,9 @@ def main(args: list[str] | None = None) -> None:
         else:
             rclpy.spin(node)
     finally:
+        state_writer = getattr(node, '_local_training_state_writer', None)
+        if state_writer is not None:
+            state_writer.close()
         if executor is not None:
             executor.shutdown()
         node.destroy_node()
@@ -1050,7 +1131,7 @@ class LocalTrainingSafetyAdapter:
         self.last_tick_phase_timing = {
             'accepted_publish_wall_ns': (
                 accepted_publish_completed_ns - accepted_publish_started_ns),
-            'safety_state_publish_wall_ns': (
+            'safety_state_enqueue_wall_ns': (
                 state_publish_completed_ns - accepted_publish_completed_ns),
             'safety_event_emit_wall_ns': (
                 event_completed_ns - state_publish_completed_ns),
