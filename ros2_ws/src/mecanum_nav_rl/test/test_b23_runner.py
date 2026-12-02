@@ -1573,20 +1573,20 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
     from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
 
     worker=object.__new__(TrainingWorkerIO)
-    clock={'ros_ns':4_400_000_000,'steady_ns':500}
+    clock={'ros_ns':4_950_000_000,'steady_ns':500}
     life=EpisodeLifecycleIdentity(1,2,3)
     identity=lifecycle_identity(life)
     def receipt(sequence,stamp):
         return IssuedCommandReceiptView(stamp,77,sequence,ReceiptSource.SAFE_STOP,
             88,sequence,0,'',life,'session','a'*64,(0.,0.,0.),sequence,'base_link',True)
-    old,selected=receipt(1,4_390_000_000),receipt(2,4_410_000_000)
+    old,selected=receipt(1,4_940_000_000),receipt(2,5_040_000_000)
     state=NS(fault_flags=0,paused=False,local_zero_override=False,
         applied_receipt_valid=True,applied_final_publisher_instance_id=77,
         applied_final_publish_sequence=2,backend_instance_id=99,
         session_id='session',config_hash='a'*64,episode_generation=1,
-        reset_epoch=2,runtime_generation=3,applied_physics_iteration=442,
-        physics_iteration=442,applied_sim_stamp=NS(sec=4,nanosec=420_000_000),
-        header=NS(stamp=NS(sec=4,nanosec=420_000_000)))
+        reset_epoch=2,runtime_generation=3,applied_physics_iteration=505,
+        physics_iteration=505,applied_sim_stamp=NS(sec=5,nanosec=50_000_000),
+        header=NS(stamp=NS(sec=5,nanosec=50_000_000)))
     publication=NS(final_publisher_instance_id=77,final_publish_sequence=2,
         source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
         final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)))
@@ -1612,26 +1612,26 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
     async def until(predicate,*,deadline_ns,phase,poll_interval_s=0.002):
         waits.append(phase)
         if phase=='post-cutoff native SAFE_STOP ingress with POLICY bind window':
-            clock.update(ros_ns=4_410_000_000,steady_ns=550)
+            clock.update(ros_ns=5_040_000_000,steady_ns=550)
             ingress.receipts.append(selected)
             row={'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','server_leader_pid':777,
                 'invocation_id':'inv-1','fields':{'publisher':'77','key':'2',
-                'source_sequence':'2','stamp_ns':'4410000000','receive_ns':'550'}}
+                'source_sequence':'2','stamp_ns':'5040000000','receive_ns':'550'}}
             native_path.write_text(json.dumps(row)+'\n')
             return predicate()
         assert phase=='exact post-cutoff SAFE_STOP application in POLICY bind window'
-        # The selected receipt was admitted with 90 ms left; the exact applied
-        # status is observed at 70 ms, inside the unchanged required window.
+        # The selected receipt was admitted with 60 ms left; its exact applied
+        # status is observed at the unchanged 50 ms lower bind-window edge.
         worker.native_safe_stop_ingress_for_receipt = lambda _receipt: pytest.fail(
             'the selected exact native record must not be reparsed during application wait')
-        clock.update(ros_ns=4_430_000_000,steady_ns=600)
+        clock.update(ros_ns=5_050_000_000,steady_ns=600)
         return predicate()
 
     worker.until=until
     result=asyncio.run(worker.align_policy_step_launch_window(
         deadline_ns=2_000_000_000,zero_witness={'receipt':old,'state':state,
-            'received_ns':450},launch_window_ns=(70_000_000,90_000_000),
-        receipt_window_ns=(80_000_000,99_000_000)))
+            'received_ns':450},launch_window_ns=(50_000_000,90_000_000),
+        receipt_window_ns=(50_000_000,99_000_000),force_alignment=True))
     assert result['receipt'] is selected
     assert result['state'] is state
     assert result['received_ns']==600
@@ -1639,10 +1639,10 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
         'post-cutoff native SAFE_STOP ingress with POLICY bind window',
         'exact post-cutoff SAFE_STOP application in POLICY bind window']
     assert events[-1][0]=='POLICY_STEP_BIND_WINDOW_ZERO_APPLIED'
-    assert events[-1][1]['remaining_to_cutoff_ns']==70_000_000
-    assert events[-2][1]['remaining_to_cutoff_ns']==90_000_000
-    assert events[-2][1]['receipt_selection_window_ns']==[80_000_000,99_000_000]
-    assert events[-2][1]['application_bind_window_ns']==[70_000_000,90_000_000]
+    assert events[-1][1]['remaining_to_cutoff_ns']==50_000_000
+    assert events[-2][1]['remaining_to_cutoff_ns']==60_000_000
+    assert events[-2][1]['receipt_selection_window_ns']==[50_000_000,99_000_000]
+    assert events[-2][1]['application_bind_window_ns']==[50_000_000,90_000_000]
 
 
 def test_policy_bind_realigns_after_exact_zero_application_is_observed_late(
@@ -8887,8 +8887,8 @@ def test_r02_close_fault_paths_align_receipt_window_before_pending_bind(close_af
         ('stream_enabled', False), 'begin_pending_step']
 
     # Ordinary POLICY aligns to the observed post-reset cadence: the exact
-    # receipt is selected at 80-99 ms to cutoff, while its application status
-    # is joined at 50-90 ms after the following physics tick/callback.
+    # receipt may be selected at 50-99 ms to cutoff, while its application
+    # status must still join inside the 50-90 ms bind window.
     events.clear()
     class AlignmentReached(Exception):
         pass
@@ -8897,7 +8897,7 @@ def test_r02_close_fault_paths_align_receipt_window_before_pending_bind(close_af
             force_alignment=False, max_native_age_ns=100_000_000):
         events.append('scan_alignment')
         assert launch_window_ns == (50_000_000, 90_000_000)
-        assert receipt_window_ns == (80_000_000, 99_000_000)
+        assert receipt_window_ns == (50_000_000, 99_000_000)
         assert force_alignment and max_native_age_ns == 100_000_000
         raise AlignmentReached
     value.align_policy_step_launch_window = observe_alignment
@@ -9006,7 +9006,10 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
             if timing in ('r09b_callback', 'r09b_before_bind', 'r02e_first_slot', 'r02g_close_path')
             else (50_000_000, 90_000_000))
         assert launch_window_ns == expected_launch_window
-        assert receipt_window_ns == (80_000_000, 99_000_000)
+        expected_receipt_window = ((80_000_000, 99_000_000)
+            if timing in ('r09b_callback', 'r09b_before_bind', 'r02e_first_slot', 'r02g_close_path')
+            else (50_000_000, 99_000_000))
+        assert receipt_window_ns == expected_receipt_window
         if force_alignment:
             assert max_native_age_ns == 100_000_000
         if timing == 'near_scan_cutoff':
@@ -12888,7 +12891,7 @@ def test_policy_step_reanchors_exact_zero_immediately_before_b1_bind(hooks):
     with pytest.raises(BindReached):
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
     expected_native_age_ns = 20_000_000 if hooks else 100_000_000
-    assert events == ['freeze', ('align', True, expected_native_age_ns, (80_000_000, 99_000_000)),
+    assert events == ['freeze', ('align', True, expected_native_age_ns, (50_000_000, 99_000_000)),
                       'refresh', ('stream', False), 'begin']
 
 
