@@ -3013,6 +3013,12 @@ async def drain_final_publication_before_close(
         # and then SAFE_STOP ahead of this drain. The native watchdog remains
         # the bound while exact receipt/application evidence is joined.
         adapter.set_stream_enabled(False)
+        # set_stream_enabled takes the same adapter lock as the complete
+        # production tick, including its publish call. Once it returns, an
+        # already-running callback has finished and no later tick can change
+        # the selected output. Bind the post-fence identity and use one writer
+        # ACK; a second ACK/yield only consumes the native watchdog budget.
+        initial_output = copy.deepcopy(adapter.last_output)
 
     zero_stream = object()
     # A valid application is a fact about one immutable receipt, captured in
@@ -3088,7 +3094,7 @@ async def drain_final_publication_before_close(
             if first_snapshot is None or first_snapshot.source not in (
                     CommandEnvelope.SOURCE_POLICY, CommandEnvelope.SOURCE_SAFE_STOP):
                 raise RuntimeError('cannot bind the last Safety output before close')
-            if output_frozen:
+            if output_frozen or quiesced_policy_output:
                 # The caller disabled the selector under its timer lock, so
                 # no callback can change last_output after this single writer
                 # fence. A second fence would consume the watchdog budget
@@ -3199,14 +3205,14 @@ async def drain_final_publication_before_close(
             remaining_ns = deadline_ns - io.now()
             if remaining_ns <= 0:
                 raise TimeoutError('latest Safety-key receipt did not quiesce before close')
-            if not output_frozen:
+            if not (output_frozen or quiesced_policy_output):
                 await asyncio.sleep(min(0.01, remaining_ns / 1_000_000_000))
             newest = latest_receipt(output)
             if newest is None:
                 raise RuntimeError('latest Safety-key receipt disappeared before close')
             if newest.final_publish_sequence < receipt.final_publish_sequence:
                 raise RuntimeError('Safety-key receipt publication sequence regressed before close')
-            if (output_frozen
+            if (output_frozen or quiesced_policy_output
                     or newest.final_publish_sequence == receipt.final_publish_sequence):
                 if keep_closing_zero_stream() is zero_stream:
                     return None

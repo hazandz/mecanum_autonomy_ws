@@ -7635,9 +7635,7 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
         return value
 
     first = output(7, 260_000_000)
-    zero = output(9, 280_000_000)
-    zero.source = CommandEnvelope.SOURCE_SAFE_STOP
-    zero.twist.linear.x = 0.
+    in_flight = output(8, 270_000_000)
     receipts = {7:receipt(7, 20, 260_000_000), 8:receipt(8, 21, 270_000_000)}
     states = {
         20:NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
@@ -7645,21 +7643,22 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
         21:NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
             applied_final_publisher_instance_id=55, applied_final_publish_sequence=21),
     }
-    switched = [False]
     application_sequences = []
-    latest_lookup_count = [0]
     stream_calls = []
+    ack_calls = []
     def writer_ack(_timeout):
         assert stream_calls and all(enabled is False for enabled in stream_calls)
-        if not switched[0]:
-            # A Safety callback already in flight at quiesce can select zero
-            # before its transport ACK returns. The drain must still join the
-            # captured POLICY receipt and any newer POLICY receipt in flight.
-            adapter.last_output = zero
-            switched[0] = True
+        ack_calls.append('ack')
         return True
+    def set_stream_enabled(enabled):
+        stream_calls.append(enabled)
+        if not enabled:
+            # The production setter shares the selector lock. A callback that
+            # began before quiesce finishes before this returns; bind its final
+            # POLICY output before the single writer fence.
+            adapter.last_output = in_flight
     adapter = NS(last_output=first,
-        set_stream_enabled=lambda enabled: stream_calls.append(enabled),
+        set_stream_enabled=set_stream_enabled,
         set_policy_hold=lambda _hold: None,
         node=NS(_accepted_pub=NS(wait_for_all_acked=writer_ack)))
 
@@ -7678,9 +7677,6 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
         return value
 
     def latest_for_output(item):
-        latest_lookup_count[0] += 1
-        if latest_lookup_count[0] >= 2:
-            return receipts[8]
         return receipts[item.sequence]
 
     io = NS(now=lambda:100, final=NS(publisher_instance_id=55,
@@ -7692,8 +7688,9 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
         maintain_output_until_applied=True))
 
     assert result.final_publish_sequence == 21
-    assert application_sequences == [20, 21]
-    assert len(stream_calls) >= 2 and all(enabled is False for enabled in stream_calls)
+    assert application_sequences == [21]
+    assert stream_calls and all(enabled is False for enabled in stream_calls)
+    assert ack_calls == ['ack']
 
 
 def test_step_output_drain_retains_exact_application_snapshot_across_later_physics_tick():
@@ -7870,7 +7867,7 @@ def test_step_close_checks_cutoff_during_writer_ack_fence():
         asyncio.run(drain_final_publication_before_close(
             value, adapter, deadline_ns=clock.ns + 100_000_000,
             maintain_output_until_applied=True, retry_policy_cutoff=retry))
-    assert calls.count('ack') == 2 and 'retry' in calls
+    assert calls.count('ack') == 1 and 'retry' in calls
 
 
 def test_step_close_checks_cutoff_during_frozen_writer_ack_fence():
@@ -8092,7 +8089,7 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_
         assert events[1][1]['native_input_watermark'] == 10
     else:
         names = [name for name, _ in events]
-        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') == 2
+        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') == 1
         assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') == names.count(
             'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED')
         assert names.index('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') < names.index('SAFETY_OUTPUT_WRITER_ACKED')
