@@ -7168,43 +7168,6 @@ class TrainingWorkerIO:
             'steady_ns': self.now()})
         return receipt, application['state'], application['received_ns']
 
-    def retry_alignment_zero_after_cutoff(self, *, target_cutoff_ns,
-            last_boundary_ns, receipt_window_ns):
-        """Đánh giá lại SAFE_STOP thật trong cửa sổ chọn receipt sau cutoff."""
-        from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
-        adapter = self.safety.local_training
-        if (getattr(adapter, 'lock', None) is None
-                or not getattr(adapter, 'stream_enabled', False)
-                or not getattr(adapter, 'policy_hold', False)):
-            return last_boundary_ns
-        with adapter.lock:
-            now_ros = self.ros_now()
-            safety_ros = adapter.node.get_clock().now().nanoseconds
-            period = adapter.scan_period_ns
-            boundary = (now_ros // period) * period
-            if (boundary < target_cutoff_ns or boundary <= last_boundary_ns
-                    or safety_ros // period != now_ros // period
-                    or not is_zero_safe_stop_output(adapter.last_output)
-                    or not adapter.policy_hold or not adapter.stream_enabled
-                    or not policy_bind_launch_window_ready(
-                        policy_bind_launch_window_remaining_ns(now_ros, period),
-                        window_ns=receipt_window_ns)
-                    or not policy_bind_launch_window_ready(
-                        policy_bind_launch_window_remaining_ns(safety_ros, period),
-                        window_ns=receipt_window_ns)):
-                return last_boundary_ns
-            output_stamp = stamp_ns(adapter.last_output.header.stamp)
-            if (output_stamp > boundary and output_stamp // period == boundary // period
-                    and policy_bind_launch_window_ready(
-                        policy_bind_launch_window_remaining_ns(output_stamp, period),
-                        window_ns=receipt_window_ns)):
-                return boundary
-            adapter.tick()
-            self.emit('POLICY_BIND_ALIGNMENT_ZERO_TICK', {
-                'boundary_ns': boundary, 'ros_ns': now_ros,
-                'safety_ros_ns': safety_ros, 'steady_ns': self.now()})
-            return boundary
-
     async def align_policy_step_launch_window(self, *, deadline_ns, zero_witness,
             launch_window_ns=(70_000_000, 90_000_000), receipt_window_ns=None,
             force_alignment=False, max_native_age_ns=100_000_000):
@@ -7258,14 +7221,7 @@ class TrainingWorkerIO:
             raise RuntimeError('cannot align POLICY bind without a current lifecycle identity')
         expected_lifecycle = lifecycle_identity(life)
 
-        last_alignment_tick_boundary = 0
         def fresh_received_zero_after_cutoff_with_window():
-            nonlocal last_alignment_tick_boundary
-            if force_alignment:
-                last_alignment_tick_boundary = self.retry_alignment_zero_after_cutoff(
-                    target_cutoff_ns=target_cutoff_ns,
-                    last_boundary_ns=last_alignment_tick_boundary,
-                    receipt_window_ns=receipt_window_ns)
             state = self.ingress.backend_state
             if state is None or state.fault_flags != 0 or state.paused:
                 return None
