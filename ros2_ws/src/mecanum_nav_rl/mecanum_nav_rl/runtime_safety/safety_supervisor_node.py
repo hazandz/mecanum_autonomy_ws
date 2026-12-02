@@ -44,15 +44,16 @@ class LatestSafetyStateWriter:
         self._thread.start()
 
     def submit(self, message):
-        import copy
-        queued = copy.deepcopy(message)
+        # LocalTrainingSafetyAdapter hands off a newly constructed state and
+        # does not mutate it after this call. Transfer that message directly;
+        # deep-copying ROS messages here can itself block the 20 ms Safety tick.
         queued_ns = time.monotonic_ns()
         with self._condition:
             if self._stopping:
                 raise RuntimeError('SafetyState writer is stopping')
             if self._pending is not None:
                 self._coalesced += 1
-            self._pending = (queued, queued_ns, self._coalesced)
+            self._pending = (message, queued_ns, self._coalesced)
             self._condition.notify()
 
     def _run(self):
