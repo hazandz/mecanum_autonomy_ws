@@ -990,6 +990,17 @@ def native_zero_ingress_is_fresh(now_ns, received_ns, *, max_age_ns):
             and 0 <= now_ns - received_ns <= max_age_ns)
 
 
+def commit_b1_with_bounded_thread_handoff(b1, cutoff):
+    """Giới hạn thời gian nhường thread chỉ trong B1 commit, rồi khôi phục."""
+    import sys
+    previous = sys.getswitchinterval()
+    try:
+        sys.setswitchinterval(0.001)
+        return b1.commit_step(cutoff)
+    finally:
+        sys.setswitchinterval(previous)
+
+
 def ingress_physics_pair_snapshot(ingress):
     """Copy callback-owned physics history while holding its producer lock."""
     lock = getattr(ingress, 'lock', None)
@@ -8593,8 +8604,21 @@ class TrainingWorkerIO:
                 available_cutoffs, cutoff_fallback_cursor,
                 preferred_cutoff=recent_pending_cutoff)
             for attempt_index, cutoff in enumerate(cutoffs):
+                attempt_wall_ns = time.monotonic_ns()
+                attempt_thread_ns = time.thread_time_ns()
+                attempt_process_ns = time.process_time_ns()
                 try:
-                    transition = b1.commit_step(cutoff)
+                    try:
+                        transition = commit_b1_with_bounded_thread_handoff(b1, cutoff)
+                    finally:
+                        wall_ns = time.monotonic_ns() - attempt_wall_ns
+                        if wall_ns > 20_000_000:
+                            self.emit('B1_COMMIT_ATTEMPT_SLOW', {
+                                'cutoff_ns': cutoff, 'step_index': token.step_index,
+                                'wall_ns': wall_ns,
+                                'thread_cpu_ns': time.thread_time_ns() - attempt_thread_ns,
+                                'process_cpu_ns': time.process_time_ns() - attempt_process_ns,
+                                'steady_ns': self.now()})
                 except B1SnapshotPending as error:
                     last_pending = str(error)
                     recent_pending_cutoff = policy_cutoff_pending_preference(

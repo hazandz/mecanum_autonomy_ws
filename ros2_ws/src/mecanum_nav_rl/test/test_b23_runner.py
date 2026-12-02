@@ -264,6 +264,20 @@ def test_safety_executor_yields_briefly_after_dispatch(monkeypatch):
     assert yields == [0.0001]
 
 
+def test_b1_commit_temporarily_bounds_thread_switch_and_restores_on_error():
+    import sys
+    original = sys.getswitchinterval()
+    observed = []
+    class B1:
+        def commit_step(self, cutoff):
+            observed.append((cutoff, sys.getswitchinterval()))
+            raise RuntimeError('commit rejected')
+    with pytest.raises(RuntimeError, match='commit rejected'):
+        runner_module.commit_b1_with_bounded_thread_handoff(B1(), 123)
+    assert observed == [(123, 0.001)]
+    assert sys.getswitchinterval() == original
+
+
 def test_scan_history_snapshot_takes_producer_lock():
     lock = threading.RLock()
     class GuardedScans(dict):
