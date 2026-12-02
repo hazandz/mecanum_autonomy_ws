@@ -8407,7 +8407,7 @@ def test_r02d_inhibits_before_waiting_for_native_hold_marker():
     'r09b_before_bind','candidate_after_admission','pending_cutoff_dedup',
     'nominal_issued_cutoff','prebind_elapsed_deadline',
     'admission_refresh_after_issue','r02e_first_slot','r02g_close_path'])
-def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timing):
+def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timing, monkeypatch):
     from builtin_interfaces.msg import Time
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput, SafetyLifecycleState
     from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
@@ -8429,6 +8429,21 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     value.document = {'training': {'local_training': {'max_vx_mps': .25, 'max_vy_mps': .2, 'max_wz_radps': .8}}}
     value.policy_source_id = 33
     history = []
+    actual_output_drain = runner_module.drain_final_publication_before_close
+    output_drain_calls = []
+    async def drain_latest_zero(io, selected_adapter, *, deadline_ns,
+                                event_name, **_kwargs):
+        if not output_drain_calls:
+            output_drain_calls.append(event_name)
+            return await actual_output_drain(io, selected_adapter,
+                deadline_ns=deadline_ns, event_name=event_name, **_kwargs)
+        assert io is value and selected_adapter is adapter
+        assert deadline_ns > clock.ns
+        history.append(('final_zero_writer_fence', event_name))
+        history.append(('STEP_PRE_CLOSE_OUTPUT_DRAINED', {'event_name': event_name}))
+        return {'receipt': 'exact latest SAFE_STOP'}
+    if timing == 'r09b_before_bind':
+        monkeypatch.setattr(runner_module, 'drain_final_publication_before_close', drain_latest_zero)
     prebind_refresh_times = []
     async def aligned_window(*, deadline_ns, zero_witness, launch_window_ns,
             receipt_window_ns=None, force_alignment=False, max_native_age_ns=100_000_000):
@@ -8794,15 +8809,20 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         assert refresh is None
         stream_on_before_bind = next(i for i, row in enumerate(history)
             if row == ('stream', True))
+        zero_writer_fence = next(i for i, row in enumerate(history)
+            if row[0] == 'final_zero_writer_fence')
         callback_index=tags.index('r09b_fixture_before_pending_bind')
         clear_zero_index=tags.index('r09b_clear_scan_zero_applied')
         assert stream_off_initial < drain_index < stream_on_before_bind
         assert tags.index('b1_begin_step') < callback_index < clear_zero_index < bind
+        assert clear_zero_index < zero_writer_fence < bind
+        assert history[zero_writer_fence][1] == 'R09B_PRE_BIND_SAFE_STOP_OUTPUT_DRAINED'
         fixture_drain = next(i for i, tag in enumerate(tags)
             if i > clear_zero_index and tag == 'r09b_inhibited_drain')
         assert tags.index('r09b_inhibited_refresh') < callback_index < clear_zero_index < fixture_drain < bind
         assert bind < issued < hold_off_after_issue < stream_on_after_issue
     else:
+        assert not any(row[0] == 'final_zero_writer_fence' for row in history)
         assert refresh is not None
         if fresh_aligned is not None:
             assert fresh_aligned < refresh

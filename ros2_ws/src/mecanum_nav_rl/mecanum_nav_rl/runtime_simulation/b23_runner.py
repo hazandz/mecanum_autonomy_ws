@@ -8268,6 +8268,15 @@ class TrainingWorkerIO:
             await self.wait_r09b_restored_scan_zero_before_bind(deadline_ns=deadline)
             await self.freeze_admission(deadline_ns=deadline)
             self.safety.local_training.set_stream_enabled(False)
+            # R09b re-enabled the real SAFE_STOP timer during its fixture
+            # task. A timer callback already in flight can publish after the
+            # stream is disabled; if that receipt reaches native after
+            # OP_BIND_PENDING_STEP it revokes the new admission. Fence the
+            # final-output writer and join its exact latest zero application
+            # before binding, under the original step deadline.
+            await drain_final_publication_before_close(
+                self, self.safety.local_training, deadline_ns=deadline,
+                event_name='R09B_PRE_BIND_SAFE_STOP_OUTPUT_DRAINED')
         ack = await self.control.transact(Control.Request.OP_BIND_PENDING_STEP,
             deadline_ns=deadline, pending_step_index=token.step_index,
             pending_source_sequence=token.step_index, pending_transition_id=token.transition_id,
