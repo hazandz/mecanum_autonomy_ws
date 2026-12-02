@@ -8163,7 +8163,7 @@ def test_r02_close_fault_paths_align_receipt_window_before_pending_bind(close_af
         events.append('scan_alignment')
         assert launch_window_ns == (70_000_000, 90_000_000)
         assert receipt_window_ns == (80_000_000, 99_000_000)
-        assert force_alignment and max_native_age_ns == 20_000_000
+        assert force_alignment and max_native_age_ns == 100_000_000
         raise AlignmentReached
     value.align_policy_step_launch_window = observe_alignment
     with pytest.raises(AlignmentReached):
@@ -8255,7 +8255,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         assert launch_window_ns == (70_000_000, 90_000_000)
         assert receipt_window_ns == (80_000_000, 99_000_000)
         if force_alignment:
-            assert max_native_age_ns == 20_000_000
+            assert max_native_age_ns == 100_000_000
         if timing == 'near_scan_cutoff':
             clock.ns = 1_070_000_000
         if timing == 'prebind_elapsed_deadline':
@@ -12040,7 +12040,8 @@ def test_policy_step_uses_recent_exact_aligned_zero_without_extra_refresh(hooks)
             raise BindReached
     with pytest.raises(BindReached):
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
-    assert events == ['freeze', ('align', True, 20_000_000, (80_000_000, 99_000_000)),
+    expected_native_age_ns = 20_000_000 if hooks else 100_000_000
+    assert events == ['freeze', ('align', True, expected_native_age_ns, (80_000_000, 99_000_000)),
                       ('stream', False), 'begin']
 
 

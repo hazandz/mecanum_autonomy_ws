@@ -8023,12 +8023,21 @@ class TrainingWorkerIO:
                     # Keep real zero output running until one exact native
                     # application is both recent and inside the bind window.
                     # An extra refresh can move the bind past the selected
-                    # scan phase and consume the native watchdog budget.
+                    # scan phase and consume the native watchdog budget. The
+                    # normal path uses the contract's 100 ms freshness ceiling:
+                    # the stricter 20 ms probe caused an already accepted,
+                    # exactly applied SAFE_STOP receipt to be discarded while
+                    # its backend application callback was still in flight.
+                    # Exact receipt identity and application checks remain
+                    # mandatory, and the absolute 100 ms contract is unchanged.
+                    aligned_zero_max_native_age_ns = (
+                        100_000_000 if normal_step else 20_000_000)
                     zero_witness = await self.align_policy_step_launch_window(
                         deadline_ns=deadline, zero_witness=zero_witness,
                         launch_window_ns=(70_000_000, 90_000_000),
                         receipt_window_ns=(80_000_000, 99_000_000),
-                        force_alignment=True, max_native_age_ns=20_000_000)
+                        force_alignment=True,
+                        max_native_age_ns=aligned_zero_max_native_age_ns)
                 elif close_after_held_receipt == 'safe_stop':
                     zero_witness = await self.align_policy_step_launch_window(
                         deadline_ns=deadline, zero_witness=zero_witness,
