@@ -3178,7 +3178,24 @@ async def drain_final_publication_before_close(
                         if getattr(current_output, 'header', None) is not None else None),
                     'last_applied_final_publish_sequence':receipt.final_publish_sequence,
                     'steady_ns':io.now()})
-                break
+                state = application['state']
+                if (not state.applied_receipt_valid or state.local_zero_override
+                        or state.fault_flags != 0
+                        or state.applied_final_publisher_instance_id
+                            != receipt.final_publisher_instance_id
+                        or state.applied_final_publish_sequence
+                            != receipt.final_publish_sequence):
+                    raise RuntimeError('last Safety output was not applied cleanly before close')
+                io.emit(event_name, {
+                    'source': receipt.source, 'source_sequence': receipt.sequence,
+                    'final_publish_sequence': receipt.final_publish_sequence,
+                    'output_stream_maintained_until_application': True,
+                    'frozen_output_identity_matched_application': True,
+                    'receipt_publish_stamp_ns': (stamp_ns(receipt.header.stamp)
+                        if getattr(receipt, 'header', None) is not None else None),
+                    'application_received_ns': application.get('received_ns'),
+                    'steady_ns': io.now()})
+                return receipt
             if current_application is None:
                 io.emit('POLICY_STREAM_RETAINED_FOR_LATEST_RECEIPT', {
                     'source_sequence':getattr(current_output, 'sequence', None),
