@@ -2553,6 +2553,21 @@ def test_r09b_waits_for_post_restore_clear_scan_and_applied_zero_before_pending_
     assert emitted[0][1]['clear_scan_stamp_ns']==1_120_000_000
 
 
+def test_r09b_fixture_refreshes_only_inhibited_admission():
+    from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput
+    io, _clock = worker()
+    calls = []
+    io.ingress = NS(lock=threading.RLock(), pending_ack=None,
+        admission_state=LocalTrainingSafetyInput.ADMISSION_INHIBITED,
+        inhibit=lambda: calls.append('refresh_inhibited'))
+    io.resume_r09b_fixture_inhibited_admission()
+    assert calls == ['refresh_inhibited']
+    io.ingress.pending_ack = object()
+    with pytest.raises(RuntimeError, match='inhibited'):
+        io.resume_r09b_fixture_inhibited_admission()
+    assert calls == ['refresh_inhibited']
+
+
 def test_r09b_fixture_pose_waits_for_current_receipt_keyed_zero_application():
     import asyncio
     from mecanum_nav_rl.runtime_simulation.b23_runner import R09B_TASK_FIXTURE, TrainingWorkerIO
@@ -8519,6 +8534,10 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         history.append(('r09b_clear_scan_zero_applied', deadline_ns))
     if timing == 'r09b_before_bind':
         value.wait_r09b_restored_scan_zero_before_bind = wait_r09b_clear_zero
+        value.resume_r09b_fixture_inhibited_admission = lambda: history.append(('r09b_inhibited_refresh',))
+        async def freeze_fixture_admission(*, deadline_ns):
+            history.append(('r09b_inhibited_drain', deadline_ns))
+        value.freeze_admission = freeze_fixture_admission
     async def align_r09b_application_cutoff(b1_adapter, *, policy_receipt,
             minimum_cutoff_ns, deadline_ns):
         history.append(('r09b_application_cutoff_aligned',
@@ -8598,6 +8617,9 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         clear_zero_index=tags.index('r09b_clear_scan_zero_applied')
         assert stream_off_initial < drain_index < stream_on_before_bind
         assert tags.index('b1_begin_step') < callback_index < clear_zero_index < bind
+        fixture_drain = next(i for i, tag in enumerate(tags)
+            if i > clear_zero_index and tag == 'r09b_inhibited_drain')
+        assert tags.index('r09b_inhibited_refresh') < callback_index < clear_zero_index < fixture_drain < bind
         assert bind < issued < hold_off_after_issue < stream_on_after_issue
     else:
         assert (refresh is None) != (fresh_aligned is None)

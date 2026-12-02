@@ -7093,6 +7093,16 @@ class TrainingWorkerIO:
         return {'receipt': receipt, 'state': applied_state,
             'received_ns': application['received_ns']}
 
+    def resume_r09b_fixture_inhibited_admission(self):
+        """Giữ mẫu measurement thật mới trong lúc fixture đang inhibited."""
+        from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput
+        with self.ingress.lock:
+            if (self.ingress.pending_ack is not None
+                    or self.ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_INHIBITED):
+                raise RuntimeError('R09b fixture requires inhibited admission without a pending token')
+            self.ingress.inhibit()
+        self.emit('R09B_INHIBITED_ADMISSION_REFRESH_RESUMED', {'steady_ns':self.now()})
+
     async def wait_r09b_restored_scan_zero_before_bind(self, *, deadline_ns):
         """Wait for a post-restore clear scan and drain its applied SAFE_STOP.
 
@@ -8127,9 +8137,11 @@ class TrainingWorkerIO:
             # Perform R09b fixture contact while SAFE_STOP receipts can still
             # refresh the native watchdog. The B1 step and barrier already
             # exist; contact remains in this transition's exact physics history.
+            self.resume_r09b_fixture_inhibited_admission()
             await before_pending_bind(deadline, token, barrier, zero_witness)
         if before_pending_bind is not None:
             await self.wait_r09b_restored_scan_zero_before_bind(deadline_ns=deadline)
+            await self.freeze_admission(deadline_ns=deadline)
             self.safety.local_training.set_stream_enabled(False)
         ack = await self.control.transact(Control.Request.OP_BIND_PENDING_STEP,
             deadline_ns=deadline, pending_step_index=token.step_index,
