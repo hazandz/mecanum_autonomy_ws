@@ -274,13 +274,17 @@ def test_safety_executor_slow_cycle_identifies_ready_entity(monkeypatch):
             return (lambda: None, entity, node)
 
         def spin_once(self, *, timeout_sec):
-            self.wait_for_ready_callbacks(timeout_sec, None, lambda: False)
+            handler, _entity, _node = self.wait_for_ready_callbacks(
+                timeout_sec, None, lambda: False)
+            handler()
+            assert handler.exception() is None
+            handler.result()
             worker.stop_requested = True
 
     worker = NS(stop_requested=False, safety_executor_error=None,
         safety_executor=ReadyExecutor(), emit=lambda name, facts:events.append((name, facts)))
-    wall = iter((0, 1, 30_000_001, 30_000_002))
-    cpu = iter((0, 1, 30_000_001, 30_000_002))
+    wall = iter((0, 1, 2, 30_000_002, 30_000_003, 30_000_004))
+    cpu = iter((0, 1, 2, 30_000_002, 30_000_003, 30_000_004))
     monkeypatch.setattr(runner_module.time, 'monotonic_ns', lambda:next(wall))
     monkeypatch.setattr(runner_module.time, 'thread_time_ns', lambda:next(cpu))
     monkeypatch.setattr(runner_module.time, 'sleep', lambda _seconds:None)
@@ -291,6 +295,10 @@ def test_safety_executor_slow_cycle_identifies_ready_entity(monkeypatch):
     assert events[0][1]['selected_callback'] == {
         'entity_type':'SimpleNamespace', 'node_name':'safety_supervisor',
         'topic':'/mecanum/local_training/safety_input'}
+    assert events[0][1]['selected_callback_execution'] == {
+        'entity_type':'SimpleNamespace', 'node_name':'safety_supervisor',
+        'topic':'/mecanum/local_training/safety_input',
+        'started_ns':2, 'completed_ns':30_000_002, 'thread_cpu_ns':30_000_000}
 
 
 def test_b1_commit_temporarily_bounds_thread_switch_and_restores_on_error():

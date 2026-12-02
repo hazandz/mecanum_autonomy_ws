@@ -4776,7 +4776,25 @@ class TrainingWorkerIO:
                     if isinstance(topic, str):
                         callback['topic'] = topic
                     self._safety_executor_last_ready_callback = callback
-                    return ready
+                    # Measure the handler itself as well as the outer
+                    # spin_once cycle.  A slow executor cycle can otherwise
+                    # be misattributed to the last ready entity even when the
+                    # time was spent waiting for work or in executor internals.
+                    def timed_handler():
+                        handler_started_ns = time.monotonic_ns()
+                        handler_started_cpu_ns = time.thread_time_ns()
+                        try:
+                            return _handler()
+                        finally:
+                            self._safety_executor_last_handler_timing = {
+                                **callback,
+                                'started_ns':handler_started_ns,
+                                'completed_ns':time.monotonic_ns(),
+                                'thread_cpu_ns':time.thread_time_ns() - handler_started_cpu_ns,
+                            }
+                    timed_handler.exception = getattr(_handler, 'exception', lambda: None)
+                    timed_handler.result = getattr(_handler, 'result', lambda: None)
+                    return (timed_handler, entity, node)
 
                 # Preserve the executor implementation and its callback groups;
                 # record only the entity returned by rclpy when a cycle exceeds
@@ -4796,6 +4814,7 @@ class TrainingWorkerIO:
                 started_ns = time.monotonic_ns()
                 started_thread_cpu_ns = time.thread_time_ns()
                 self._safety_executor_last_ready_callback = None
+                self._safety_executor_last_handler_timing = None
                 self.safety_executor.spin_once(timeout_sec=SAFETY_EXECUTOR_WAIT_S)
                 spin_completed_ns = time.monotonic_ns()
                 spin_completed_thread_cpu_ns = time.thread_time_ns()
@@ -4822,6 +4841,7 @@ class TrainingWorkerIO:
                         'thread_name':threading.current_thread().name,
                         'thread_native_id':threading.get_native_id(),
                         'selected_callback':self._safety_executor_last_ready_callback,
+                        'selected_callback_execution':self._safety_executor_last_handler_timing,
                     })
                 previous_completed_ns = completed_ns
                 previous_thread_cpu_ns = completed_thread_cpu_ns
