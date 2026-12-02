@@ -7859,18 +7859,23 @@ def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingr
         'receipt_cdr_hex':bytes(serialize_message(older_receipt)).hex(),
         'source_instance_id':44, 'source_sequence':8, 'step_index':8,
         'transition_id':'transition-8'}}
+    first_row = {'event':'policy_final_published','run_id':'run','facts':{
+        'identity':[1,2,3], 'publish_sequence':20, 'publisher_instance_id':55,
+        'receipt_cdr_hex':bytes(serialize_message(first_receipt)).hex(),
+        'source_instance_id':44, 'source_sequence':8, 'step_index':8,
+        'transition_id':'transition-8'}}
     published_row = {'event':'policy_final_published','run_id':'run', 'facts':{
         'identity':[1,2,3], 'publish_sequence':21, 'publisher_instance_id':55,
         'receipt_cdr_hex':bytes(serialize_message(selected_receipt)).hex(),
         'source_instance_id':44, 'source_sequence':8, 'step_index':8,
         'transition_id':'transition-8'}}
     (tmp_path/'policy_final_published.jsonl').write_text(
-        json.dumps(older_row)+'\n'+json.dumps(published_row)+'\n')
+        json.dumps(older_row)+'\n'+json.dumps(first_row)+'\n'+json.dumps(published_row)+'\n')
     states = {20:NS(applied_receipt_valid=True,local_zero_override=False,fault_flags=0,
             applied_final_publisher_instance_id=55,applied_final_publish_sequence=20),
         21:NS(applied_receipt_valid=True,local_zero_override=False,fault_flags=0,
             applied_final_publisher_instance_id=55,applied_final_publish_sequence=21)}
-    ingress_ready = [False]
+    ingress_ready = set()
     adapter = NS(last_output=first, set_stream_enabled=lambda _enabled: None,
         set_policy_hold=lambda _hold: None,
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
@@ -7879,8 +7884,10 @@ def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingr
     async def until(predicate, *, deadline_ns, phase, **_kwargs):
         if phase == 'latest POLICY application before close':
             adapter.last_output = selected
+        if phase == 'published POLICY receipt native ingress before close':
+            ingress_ready.add(20)
         if phase == 'published current POLICY receipt native ingress':
-            ingress_ready[0] = True
+            ingress_ready.add(21)
         value = predicate()
         if value is None:
             raise AssertionError(f'unexpected wait in {phase}')
@@ -7888,15 +7895,16 @@ def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingr
 
     def latest_for_output(value):
         if stamp_ns(value.header.stamp) == stamp_ns(first.header.stamp):
-            return first_receipt
-        return selected_receipt if ingress_ready[0] else None
+            return first_receipt if 20 in ingress_ready else None
+        return selected_receipt if 21 in ingress_ready else None
 
     ingress = NS(policy_application_for_receipt=lambda value:
         {'state':states[value.final_publish_sequence], 'received_ns':value.final_publish_sequence}
         if value.final_publish_sequence in states else None,
         application_for_receipt=lambda _value: None)
     final = NS(publisher_instance_id=55, latest_publication_for_output=latest_for_output,
-        publication_for_output=latest_for_output)
+        publication_for_output=latest_for_output,
+        publication_for_source_sequence=lambda **_kwargs:selected_receipt)
     io = NS(now=lambda:300, final=final, ingress=ingress,
         descriptor={'run_root':str(tmp_path),'run_id':'run'},
         emit=lambda name, facts: events.append((name,facts)), until=until,pause=asyncio.sleep)

@@ -3172,7 +3172,10 @@ async def drain_final_publication_before_close(
         if not same_identity:
             raise RuntimeError('prior POLICY receipt identity differs from selected output')
         if stamp_ns(candidate.header.stamp) >= stamp_ns(value.header.stamp):
-            raise RuntimeError('selected POLICY output lacks its same-time final receipt')
+            # The latest retained receipt for a reused POLICY key can belong
+            # to an output selected after this snapshot. It is not a prior
+            # receipt for the older output and must not be joined by key alone.
+            return None
         return candidate
 
     def keep_closing_zero_stream():
@@ -3271,6 +3274,13 @@ async def drain_final_publication_before_close(
                 # anchor; the later selected output is separately recognized
                 # below as unpublished and is closed by the normal SAFE_STOP path.
                 receipt = prior_policy_receipt_for_output(output)
+            if receipt is None:
+                published_sequence = latest_published_policy_sequence(output)
+                if published_sequence is not None:
+                    # Publication is known, but ingress has not caught up.
+                    # Return a wait marker; never retry the Safety tick or
+                    # close across this exact producer publication.
+                    return {'await_published_sequence':published_sequence}
             # A cutoff retry is for a selected POLICY with no final receipt.
             # If a real receipt already exists for this key, join it first;
             # re-ticking a stale stored command can correctly select SAFE_STOP
@@ -3284,6 +3294,14 @@ async def drain_final_publication_before_close(
                 if quiesced_policy_output else
                 keep_closing_zero_stream() or latest_receipt(output)),
             deadline_ns=deadline_ns, phase='latest last Safety-key receipt before close')
+        if (isinstance(receipt, dict)
+                and type(receipt.get('await_published_sequence')) is int):
+            published_sequence = receipt['await_published_sequence']
+            receipt = await io.until(
+                lambda: (candidate if (candidate := latest_receipt(output)) is not None
+                    and candidate.final_publish_sequence >= published_sequence else None),
+                deadline_ns=deadline_ns,
+                phase='published POLICY receipt native ingress before close')
         if receipt is zero_stream:
             return None
         if (maintain_output_until_applied
