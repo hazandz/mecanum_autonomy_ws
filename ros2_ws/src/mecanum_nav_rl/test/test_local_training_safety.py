@@ -258,6 +258,7 @@ def test_local_safety_defers_when_only_one_physics_step_remains(local_adapter):
     assert before == [{'boundary_ns':1_100_000_000,
         'ros_ns':1_090_000_000,'steady_ns':2_090_000_000,
         'remaining_ros_ns':10_000_000,'projected_remaining_steady_ns':10_000_000,
+        'projected_physics_step_steady_ns':10_000_000,
         'physics_step_ns':10_000_000,'observed_ros_delta_ns':10_000_000,
         'observed_steady_delta_ns':10_000_000}]
 
@@ -269,6 +270,21 @@ def test_local_safety_defers_when_only_one_physics_step_remains(local_adapter):
     assert f.clock.ros == 1_120_000_000
     assert len(f.published) == published_count + 1
     assert f.clock.steady - previous_tick == 40_000_000
+
+
+def test_local_safety_cutoff_guard_converts_physics_step_to_steady_clock(local_adapter):
+    f = local_adapter; adapter = f.adapter
+    assert adapter.tick().source == f.candidate.SOURCE_SAFE_STOP
+    # Sim time advanced 70 ms during 10 ms steady. With 30 ms to the scan
+    # cutoff, the 10 ms physics step is only about 1.43 ms steady; publication
+    # now can still be applied before the cutoff. The guard must compare both
+    # intervals after applying the same observed clock ratio.
+    f.clock.ros += 70_000_000
+    f.clock.steady += 10_000_000
+    output = adapter.tick()
+    assert output.source == f.candidate.SOURCE_POLICY
+    assert not any(name == 'SAFETY_OUTPUT_DEFERRED_BEFORE_SCAN_CUTOFF'
+        for name, _data in f.evidence)
 
 
 def test_local_safety_fault_stop_is_not_deferred_before_scan_cutoff(local_adapter):

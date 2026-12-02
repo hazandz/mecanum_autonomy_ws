@@ -934,20 +934,23 @@ class LocalTrainingSafetyAdapter:
                 ros_delta_ns = ros_ns - previous_ros_ns
                 steady_delta_ns = now - previous_schedule_ns
                 # Native application evidence is reported by a post-physics
-                # status sample. A publication exactly one physics step from
-                # the cutoff can still be observed one step later (the runtime
-                # trace showed publish=1.490 s, apply=1.510 s for a 1.500 s
-                # scan cutoff). Keep the strict source/freshness contract by
-                # deferring at equality as well; do not let that late receipt
-                # become the newest receipt selected at the cutoff.
-                if remaining_ros_ns * steady_delta_ns <= self.physics_step_ns * ros_delta_ns:
+                # status sample. Compare the remaining interval and one
+                # physics step in the same clock domain. The observed ROS /
+                # steady ratio converts both values equally and cancels; the
+                # previous cross-clock comparison deferred valid ticks when
+                # simulation ran faster than steady time.
+                projected_remaining_steady_ns = (
+                    remaining_ros_ns * steady_delta_ns // ros_delta_ns)
+                projected_physics_step_steady_ns = (
+                    self.physics_step_ns * steady_delta_ns // ros_delta_ns)
+                if remaining_ros_ns * steady_delta_ns <= self.physics_step_ns * steady_delta_ns:
                     if self._last_deferred_scan_cutoff_ns != boundary:
                         self._last_deferred_scan_cutoff_ns = boundary
                         self.emit('SAFETY_OUTPUT_DEFERRED_BEFORE_SCAN_CUTOFF', {
                             'boundary_ns': boundary, 'ros_ns': ros_ns,
                             'steady_ns': now, 'remaining_ros_ns': remaining_ros_ns,
-                            'projected_remaining_steady_ns': (
-                                remaining_ros_ns * steady_delta_ns // ros_delta_ns),
+                            'projected_remaining_steady_ns': projected_remaining_steady_ns,
+                            'projected_physics_step_steady_ns': projected_physics_step_steady_ns,
                             'physics_step_ns': self.physics_step_ns,
                             'observed_ros_delta_ns': ros_delta_ns,
                             'observed_steady_delta_ns': steady_delta_ns,
