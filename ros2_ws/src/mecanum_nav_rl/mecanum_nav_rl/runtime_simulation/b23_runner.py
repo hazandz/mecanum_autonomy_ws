@@ -7128,8 +7128,7 @@ class TrainingWorkerIO:
                 self, adapter, deadline_ns=deadline_ns,
                 event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
                 maintain_output_until_applied=maintain_policy_output,
-                retry_policy_cutoff=retry_policy_cutoff,
-                quiesce_policy_stream=maintain_policy_output)
+                retry_policy_cutoff=retry_policy_cutoff)
             if maintain_policy_output:
                 adapter.set_policy_hold(True)
         elif already_zero_safe_stop:

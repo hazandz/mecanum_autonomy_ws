@@ -7811,7 +7811,7 @@ def test_step_close_checks_cutoff_during_writer_ack_fence():
 
 
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
-def test_freeze_step_streams_quiesces_policy_and_keeps_zero_receipts_alive(last_source):
+def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_source):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
     value, clock = worker()
     calls, events = [], []
@@ -7836,7 +7836,11 @@ def test_freeze_step_streams_quiesces_policy_and_keeps_zero_receipts_alive(last_
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda timeout: (
             calls.append(('writer_ack', timeout.nanoseconds)) or True))))
     value.safety = NS(local_training=adapter)
-    value.retry_live_policy_cutoff_if_due = lambda **kwargs: kwargs['last_boundary_ns']
+    retry_stream_states = []
+    def retry_live_policy_cutoff_if_due(**kwargs):
+        retry_stream_states.append(adapter.stream_enabled)
+        return kwargs['last_boundary_ns']
+    value.retry_live_policy_cutoff_if_due = retry_live_policy_cutoff_if_due
     value.ingress.last_published_sample_sequence = 9
     value.ingress.last_published_admission_state = LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
     value.ingress.pending_ack = object() if last_source == 'policy' else None
@@ -7877,7 +7881,8 @@ def test_freeze_step_streams_quiesces_policy_and_keeps_zero_receipts_alive(last_
     policy_application_ready_ns = [None]
     def policy_application_for_receipt(receipt):
         if last_source == 'policy':
-            assert not adapter.stream_enabled, 'quiesce POLICY before joining its final native application'
+            assert adapter.stream_enabled, 'keep POLICY live while joining its exact native application'
+            calls.append(('policy_application', receipt.final_publish_sequence, clock.ns))
             if policy_application_ready_ns[0] is None:
                 policy_application_ready_ns[0] = clock.ns + 20_000_000
             if clock.ns < policy_application_ready_ns[0]:
@@ -7918,8 +7923,9 @@ def test_freeze_step_streams_quiesces_policy_and_keeps_zero_receipts_alive(last_
     assert ('inhibit', False) in calls
     if last_source == 'policy':
         assert ('stream', False) in calls
-        assert calls.index(('stream', False)) < next(
-            index for index, call in enumerate(calls) if call[0] == 'writer_ack')
+        assert calls.index(('stream', False)) > max(
+            index for index, call in enumerate(calls) if call[0] == 'policy_application')
+        assert retry_stream_states and any(retry_stream_states)
     else:
         assert ('stream', False) not in calls
     if last_source == 'safe_stop':
@@ -12350,7 +12356,7 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
     async def drain(io, current, **kwargs):
         assert current.last_output is policy
         assert current.policy_hold is False
-        assert kwargs['quiesce_policy_stream'] is True
+        assert kwargs.get('quiesce_policy_stream', False) is False
         raise DrainReached
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
     with pytest.raises(DrainReached):
