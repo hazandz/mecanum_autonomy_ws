@@ -3655,6 +3655,32 @@ async def drain_final_publication_before_close(
                     return None
                 break
             receipt = newest
+        if (use_exact_receipt_barrier
+                and receipt.source == CommandEnvelope.SOURCE_POLICY):
+            # Join the exact, stable POLICY receipt/application, then hand off
+            # immediately. The caller owns the next SAFE_STOP selection and
+            # its exact native-application barrier. Freezing the live selector
+            # and waiting for a writer ACK here can consume the remaining
+            # 100 ms watchdog budget before that SAFE_STOP reaches native.
+            io.emit('LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER', {
+                'source_sequence':receipt.sequence,
+                'final_publish_sequence':receipt.final_publish_sequence,
+                'application_received_ns':application.get('received_ns'),
+                'selector_quiesced':False,
+                'caller_safe_stop_application_required':True,
+                'steady_ns':io.now()})
+            io.emit(event_name, {
+                'source':receipt.source,
+                'source_sequence':receipt.sequence,
+                'final_publish_sequence':receipt.final_publish_sequence,
+                'output_stream_maintained_until_application':True,
+                'frozen_output_identity_matched_application':True,
+                'safe_stop_close_handed_to_caller':True,
+                'receipt_publish_stamp_ns':(stamp_ns(receipt.header.stamp)
+                    if getattr(receipt, 'header', None) is not None else None),
+                'application_received_ns':application.get('received_ns'),
+                'steady_ns':io.now()})
+            return receipt
         if maintain_output_until_applied:
             # Safety can select a newer output at a scan cutoff even though
             # FinalTwistPublisher has not produced a receipt for it. Keep the

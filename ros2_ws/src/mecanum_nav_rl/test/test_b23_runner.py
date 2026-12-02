@@ -8175,9 +8175,8 @@ def test_step_close_hands_joined_policy_to_callers_normal_safe_stop_path():
         return stop_receipt
 
     def policy_application_for_receipt(_receipt):
-        # Model Safety selecting a true zero immediately after the committed
-        # POLICY application is joined.
-        adapter.last_output = stop
+        # Model the reset close: POLICY remains selected until its caller
+        # inhibits the selector and owns the exact SAFE_STOP application.
         return {'state': NS(applied_receipt_valid=True, local_zero_override=False,
             fault_flags=0, applied_final_publisher_instance_id=55,
             applied_final_publish_sequence=20), 'received_ns': clock.ns}
@@ -8206,16 +8205,18 @@ def test_step_close_hands_joined_policy_to_callers_normal_safe_stop_path():
     result = asyncio.run(drain_final_publication_before_close(
         value, adapter, deadline_ns=clock.ns + 100_000_000,
         event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
-        maintain_output_until_applied=True))
+        maintain_output_until_applied=True,
+        receipt_barrier_for_live_policy=True))
 
     assert result is policy_receipt
     assert stream_enabled == [True]
     assert safe_stop_application_stream_states == []
-    assert writer_acks == [True, True]
+    assert adapter.last_output is policy
+    assert writer_acks == []
     joined = next(facts for name, facts in events
-        if name == 'POLICY_APPLICATION_JOINED_BEFORE_CALLER_SAFE_STOP_CLOSE')
-    assert joined['policy_final_publish_sequence'] == 20
-    assert joined['selected_safe_stop_source_sequence'] == 12
+        if name == 'LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER')
+    assert joined['final_publish_sequence'] == 20
+    assert joined['caller_safe_stop_application_required'] is True
 
 
 def test_step_close_checks_cutoff_during_writer_ack_fence():
@@ -8445,13 +8446,10 @@ def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last
     assert ('stream', True) in calls
     assert ('inhibit', False) in calls
     if last_source == 'policy':
-        assert ('stream', False) in calls
+        assert ('stream', False) not in calls
         assert ('safety_tick', False) not in calls, (
             'step close must drain the already selected POLICY output instead '
             'of creating a new publication inside the scan-cutoff window')
-        assert next(index for index, call in enumerate(calls)
-            if call[0] == 'policy_application_ready' and call[1] == 20) < calls.index(
-                ('stream', False))
         assert not retry_stream_states
     else:
         assert ('stream', False) not in calls
@@ -8466,12 +8464,11 @@ def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last
         assert names.index('LIVE_POLICY_CLOSE_USES_EXACT_RECEIPT_BARRIER') < names.index(
             'STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_WAIT')
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_READY') < names.index(
-            'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED')
-        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') == names.count(
-            'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED')
-        assert names.index('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') < names.index(
-            'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED')
-        assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_READY') < names.index(
+            'LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER')
+        assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED' not in names
+        assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED' not in names
+        assert not any(call[0] == 'writer_ack' for call in calls)
+        assert names.index('LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER') < names.index(
             'STEP_PRE_CLOSE_OUTPUT_DRAINED')
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') < names.index('INHIBITED_SAFETY_INPUT_DRAINED')
         inhibited = next(facts for name, facts in events if name == 'INHIBITED_SAFETY_INPUT_DRAINED')
@@ -8492,15 +8489,14 @@ def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last
     assert calls.index(('stream', True)) < tick_calls[-1] < calls.index(('inhibit', False))
     assert calls.index(('inhibit', False)) < calls.index(('pause_admission',))
     if last_source == 'policy':
-        assert calls.index(('stream', False)) < calls.index(('stream', True))
-        first_writer_ack = next(i for i, call in enumerate(calls) if call[0] == 'writer_ack')
         assert len(tick_calls) == 1
-        assert first_writer_ack < tick_calls[0] < calls.index(('inhibit', False))
+        assert calls.index(('stream', True)) < tick_calls[0] < calls.index(('inhibit', False))
     else:
         assert calls.index(('stream', True)) < calls.index(('safety_tick', True))
         assert not any(call[0] == 'writer_ack' for call in calls)
     if last_source == 'policy':
-        assert calls.index(('resume_current_admission',)) < first_writer_ack
+        assert calls.index(('resume_current_admission',)) < calls.index(
+            ('stream', True))
         assert policy_application_ready_ns[0] is not None
         assert clock.ns >= policy_application_ready_ns[0]
     else:
