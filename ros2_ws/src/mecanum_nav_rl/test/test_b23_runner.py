@@ -1684,8 +1684,9 @@ def test_policy_bind_realigns_after_exact_zero_application_is_observed_late(
     assert worker._native_safe_stop_ingress[('77','3','3','3640000000')]['fields']['receive_ns']=='501'
 
 
+@pytest.mark.parametrize('missing_first_application', [False, True])
 def test_policy_bind_realigns_when_selected_native_zero_expires_freshness(
-        tmp_path):
+        tmp_path, missing_first_application):
     from mecanum_nav_rl.core.issued_command_cutoff import (
         IssuedCommandReceiptView, ReceiptSource,
     )
@@ -1716,6 +1717,8 @@ def test_policy_bind_realigns_when_selected_native_zero_expires_freshness(
         2:{'state':first_state,'received_ns':1_010_000_000},
         3:{'state':second_state,'received_ns':1_205_000_000},
     }
+    if missing_first_application:
+        del applications[2]
     publications={sequence:NS(final_publisher_instance_id=77,
         final_publish_sequence=sequence,source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
         final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.))) for sequence in (2,3)}

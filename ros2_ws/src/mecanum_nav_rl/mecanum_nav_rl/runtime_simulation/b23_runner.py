@@ -7327,12 +7327,6 @@ class TrainingWorkerIO:
         aligned_receipt = aligned['receipt']
 
         def exact_aligned_zero_application():
-            application = self.ingress.application_for_receipt(aligned_receipt)
-            if not isinstance(application, dict):
-                return None
-            applied = application.get('state')
-            received_ns = application.get('received_ns')
-            latest = self.ingress.backend_state
             # Exact native ingress and receive timestamp were already
             # validated for this receipt when it was selected above.
             native_receive_ns = aligned['native_receive_ns']
@@ -7348,7 +7342,13 @@ class TrainingWorkerIO:
                 return {'freshness_expired': True, 'receipt': aligned_receipt,
                     'native_receive_ns': native_receive_ns,
                     'native_age_ns': native_age_ns,
-                    'application': application}
+                    'application': self.ingress.application_for_receipt(aligned_receipt)}
+            application = self.ingress.application_for_receipt(aligned_receipt)
+            if not isinstance(application, dict):
+                return None
+            applied = application.get('state')
+            received_ns = application.get('received_ns')
+            latest = self.ingress.backend_state
             if (applied is None or type(received_ns) is not int or latest is None
                     or aligned_receipt.source is not ReceiptSource.SAFE_STOP
                     or aligned_receipt.final_publisher_instance_id != self.final.publisher_instance_id
