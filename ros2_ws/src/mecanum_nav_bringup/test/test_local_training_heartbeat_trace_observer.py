@@ -290,6 +290,27 @@ def test_startup_timeout_reports_current_initialization_phase(monkeypatch):
     assert 'observer_startup_phase:thread_start' in observer.snapshot()['errors']
 
 
+def test_observer_preloads_ros_types_after_start_request_before_thread(monkeypatch):
+    import mecanum_nav_bringup.local_training_heartbeat_trace_observer as module
+    observer = _observer(FakeTraceApi([]))
+    observer.plan = SimpleNamespace(session_id='session-1', config_hash='a'*64,
+        environment={'ROS_DOMAIN_ID':'84'})
+    observer.ready_timeout_s = 0
+    types = (object(), object(), object(), object())
+    events = []
+    monkeypatch.setattr(module, '_load_ros_observer_types', lambda: events.append('import') or types)
+    class ThreadSentinel:
+        def __init__(self, **_kwargs): pass
+        def start(self):
+            assert observer._ros_types is types
+            events.append('start_thread')
+        def join(self, _timeout): pass
+        def is_alive(self): return False
+    monkeypatch.setattr(module.threading, 'Thread', ThreadSentinel)
+    assert observer.start() is False
+    assert events == ['import', 'start_thread']
+
+
 def test_joined_is_false_while_observer_thread_is_alive():
     """A live thread is never reported joined by its own finally block."""
     import threading

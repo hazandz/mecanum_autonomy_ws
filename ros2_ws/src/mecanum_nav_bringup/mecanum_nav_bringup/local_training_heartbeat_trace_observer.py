@@ -177,6 +177,15 @@ def measure_clock_domain_certificate(
     }
 
 
+def _load_ros_observer_types():
+    """Import ROS types after the explicit start request, without initializing ROS."""
+    from rclpy.context import Context
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    return Context, SingleThreadedExecutor, Node, SimulationContactState
+
+
 class LocalTrainingHeartbeatTraceObserver:
     """Own one optional rclpy subscription and one observer trace writer."""
 
@@ -217,6 +226,7 @@ class LocalTrainingHeartbeatTraceObserver:
         self._joined = False
         self._startup_succeeded = False
         self._startup_phase = 'thread_start'
+        self._ros_types = None
 
     def start(self):
         """Load the pinned native API and start an isolated executor thread."""
@@ -243,6 +253,13 @@ class LocalTrainingHeartbeatTraceObserver:
             self._api = self.api_loader(self.library_path)
         except BaseException as error:
             self._append_error(f'native_library:{type(error).__name__}')
+            self._ready.set()
+            self._joined = True
+            return False
+        try:
+            self._ros_types = _load_ros_observer_types()
+        except BaseException as error:
+            self._append_error(f'observer_import:{type(error).__name__}')
             self._ready.set()
             self._joined = True
             return False
@@ -275,10 +292,8 @@ class LocalTrainingHeartbeatTraceObserver:
     def _thread_main(self):
         try:
             self._startup_phase = 'imports'
-            from rclpy.context import Context
-            from rclpy.executors import SingleThreadedExecutor
-            from rclpy.node import Node
-            from mecanum_nav_rl_interfaces.msg import SimulationContactState
+            Context, SingleThreadedExecutor, Node, SimulationContactState = (
+                self._ros_types or _load_ros_observer_types())
 
             self._startup_phase = 'context_create'
             self._context = Context()
