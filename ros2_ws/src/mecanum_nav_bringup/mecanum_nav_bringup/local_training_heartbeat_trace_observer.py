@@ -216,6 +216,7 @@ class LocalTrainingHeartbeatTraceObserver:
         self._started = False
         self._joined = False
         self._startup_succeeded = False
+        self._startup_phase = 'thread_start'
 
     def start(self):
         """Load the pinned native API and start an isolated executor thread."""
@@ -251,6 +252,7 @@ class LocalTrainingHeartbeatTraceObserver:
         self._thread.start()
         if not self._ready.wait(max(0.0, self.ready_timeout_s)):
             self._append_error('observer_startup_timeout')
+            self._append_error(f'observer_startup_phase:{self._startup_phase}')
             self._stop.set()
             if self._context is not None and self._context.ok():
                 try:
@@ -272,24 +274,32 @@ class LocalTrainingHeartbeatTraceObserver:
 
     def _thread_main(self):
         try:
+            self._startup_phase = 'imports'
             from rclpy.context import Context
             from rclpy.executors import SingleThreadedExecutor
             from rclpy.node import Node
             from mecanum_nav_rl_interfaces.msg import SimulationContactState
 
+            self._startup_phase = 'context_create'
             self._context = Context()
+            self._startup_phase = 'context_init'
             self._context.init(args=None, domain_id=self._ros_domain_id)
+            self._startup_phase = 'node_create'
             self._node = Node(
                 'b2_heartbeat_trace_observer', context=self._context,
             )
+            self._startup_phase = 'executor_create'
             self._executor = SingleThreadedExecutor(context=self._context)
             self._executor.add_node(self._node)
+            self._startup_phase = 'subscription_create'
             self._node.create_subscription(
                 SimulationContactState,
                 '/mecanum/local_training/backend_state',
                 self._on_status, 50,
             )
+            self._startup_phase = 'timer_create'
             self._timer = self._node.create_timer(0.05, self._check_heartbeat)
+            self._startup_phase = 'ready'
             self._startup_succeeded = True
             self._ready.set()
             while not self._stop.is_set() and self._context.ok():
