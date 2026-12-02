@@ -249,7 +249,7 @@ def test_safety_executor_waits_for_ready_timer_instead_of_zero_timeout_polling(m
 
     TrainingWorkerIO._spin_safety_executor(worker)
 
-    assert calls == [None]
+    assert calls == [0.001]
 
 
 def test_safety_executor_yields_briefly_after_dispatch(monkeypatch):
@@ -825,7 +825,7 @@ def test_worker_safety_timer_executor_runs_independently_and_joins():
     assert observed['main_thread'] == 'b23-worker-ingress-executor'
     assert observed['main_thread'] != observed['safety_thread']
     assert observed['main_timeout'] == runner_module.WORKER_EXECUTOR_WAIT_S
-    assert observed['safety_timeout'] is None
+    assert observed['safety_timeout'] == 0.001
     assert observed['safety_shutdown_timeout'] == 1.0
     assert observed['context_shutdown'] is True
     assert worker.safety_thread is not None and not worker.safety_thread.is_alive()

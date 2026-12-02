@@ -561,6 +561,19 @@ def test_goal_settle_selects_only_a_fresh_applied_zero_receipt_under_override():
     assert selected[1]['native_zero_override'] is True
     assert selected[1]['native_actuator_inhibited'] is True
 
+    # A later nonzero command still invalidates the retained zero, even when
+    # the nonzero receipt has no application proof of its own. This guards the
+    # single-pass watermark optimization against weakening the zero hold.
+    later_nonzero = SimpleNamespace(final_publish_sequence=8, lifecycle=identity,
+        final_publisher_instance_id=11, source=ReceiptSource.POLICY,
+        session_id='bound-session', ingress_config_hash='a' * 64,
+        publish_stamp_ns=1_050_000_000, received_steady_ns=2_050_000_000,
+        final_command=(0.1, 0.0, 0.0), frame_id='base_link',
+        receipt_key='11:8', admission_valid=True)
+    source.receipts = [receipt, later_nonzero]
+    assert adapter._goal_settle_zero_receipt_candidate(
+        1_100_000_000, identity) is None
+
 
 def test_goal_settle_accepts_applied_safe_stop_zero_while_inhibited():
     """A bound SAFE_STOP zero is physical zero evidence during an inhibited gap."""
@@ -955,6 +968,36 @@ def test_goal_settle_zero_receipt_candidate_rejects_nonzero_and_stale_commands()
     receipt.final_command = (0.0, 0.0, 0.0)
     receipt.publish_stamp_ns = 500_000_000
     assert adapter._goal_settle_zero_receipt_candidate(1_100_000_000, identity) is None
+
+
+def test_stale_safety_state_at_b1_cutoff_remains_pending_within_step_deadline():
+    """A stale exact-cutoff Safety sample retries; it is never accepted or fatal."""
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
+
+    safety = SafetyState()
+    safety.header.stamp.sec = 1
+    safety.header.stamp.nanosec = 0
+    safety.reset_epoch = 3
+    safety.runtime_generation = 4
+    source = SimpleNamespace(lifecycle=None,
+        profile={'policy_ttl_ms':100},
+        safety_states=[(stamp_ns(safety.header.stamp), 1_000_000_000, safety)])
+    adapter = object.__new__(LocalTrainingB1Adapter)
+    adapter.ingress = source
+    with pytest.raises(B1SnapshotPending, match='goal-cutoff Safety state receive age expired') as caught:
+        adapter._goal_sample(
+            {'status':None,
+             'identity':SimpleNamespace(reset_epoch=3, runtime_generation=4),
+             'cutoff':1_400_000_000, 'ros_now':1_500_000_000,
+             'steady_now':1_500_000_000}, None, None, None, None)
+    assert caught.value.diagnostic == {
+        'safety_stamp_ns':1_000_000_000,
+        'safety_received_steady_ns':1_000_000_000,
+        'evaluation_ros_ns':1_500_000_000,
+        'evaluation_steady_ns':1_500_000_000,
+        'max_age_ns':100_000_000,
+    }
 
 
 def test_non_pending_response_cannot_leak_a_token():

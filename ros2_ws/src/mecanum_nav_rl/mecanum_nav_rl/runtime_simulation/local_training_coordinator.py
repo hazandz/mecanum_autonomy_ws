@@ -783,9 +783,20 @@ class LocalTrainingB1Adapter:
         safety = safety_state
         if safety is None:
             raise ValueError('actual Safety state/endpoint is missing')
-        validate_dual_clock_freshness(source_ros_ns=stamp_ns(safety.header.stamp),
-            now_ros_ns=facts['ros_now'], receive_steady_ns=safety_received_ns,
-            now_steady_ns=facts['steady_now'], max_age_ns=source.profile['policy_ttl_ms'] * 1_000_000)
+        max_safety_age_ns = source.profile['policy_ttl_ms'] * 1_000_000
+        try:
+            validate_dual_clock_freshness(source_ros_ns=stamp_ns(safety.header.stamp),
+                now_ros_ns=facts['ros_now'], receive_steady_ns=safety_received_ns,
+                now_steady_ns=facts['steady_now'], max_age_ns=max_safety_age_ns)
+        except ValueError as error:
+            if str(error) == 'input exceeds ROS or local steady receive age':
+                raise B1SnapshotPending('goal-cutoff Safety state receive age expired',
+                    diagnostic={'safety_stamp_ns':stamp_ns(safety.header.stamp),
+                        'safety_received_steady_ns':safety_received_ns,
+                        'evaluation_ros_ns':facts['ros_now'],
+                        'evaluation_steady_ns':facts['steady_now'],
+                        'max_age_ns':max_safety_age_ns}) from error
+            raise
         identity = facts['identity']
         key = (identity.episode_generation, identity.reset_epoch, identity.runtime_generation)
         selected = selection.receipt
@@ -900,6 +911,19 @@ class LocalTrainingB1Adapter:
             applications = dict(source._application_bytes)
             application_received = dict(source._application_received_ns)
 
+        # The selected historical zero remains valid only if no later
+        # nonzero final command was published by this lifecycle before the
+        # cutoff. Compute that watermark once: checking the whole receipt
+        # deque from inside each eligible zero candidate made this scan
+        # quadratic as the bounded stream filled during soak.
+        latest_nonzero_key = max((
+            (item.publish_stamp_ns, item.final_publish_sequence)
+            for item in receipts
+            if item.lifecycle == identity
+            and item.final_publisher_instance_id == source.final_publisher_id
+            and item.publish_stamp_ns <= cutoff_ns
+            and any(item.final_command)
+        ), default=None)
         eligible = []
         for receipt in receipts:
             if (receipt.lifecycle != identity
@@ -940,12 +964,9 @@ class LocalTrainingB1Adapter:
         if not eligible:
             return None
         applied_stamp, _sequence, selected, received = max(eligible)
-        if any(item.lifecycle == identity
-               and item.final_publisher_instance_id == source.final_publisher_id
-               and (selected.publish_stamp_ns, selected.final_publish_sequence)
-                   < (item.publish_stamp_ns, item.final_publish_sequence)
-               and item.publish_stamp_ns <= cutoff_ns
-               and any(item.final_command) for item in receipts):
+        if (latest_nonzero_key is not None
+                and (selected.publish_stamp_ns, selected.final_publish_sequence)
+                    < latest_nonzero_key):
             return None
         return selected, applied_stamp, received
 

@@ -3817,7 +3817,12 @@ def _new_local_training_safety_executor(context):
 # between timer ticks. Keep the explicit yield after each callback so queued
 # reliable samples cannot monopolize the GIL; Safety's timer, freshness,
 # cutoff, and native watchdog limits remain unchanged.
-SAFETY_EXECUTOR_WAIT_S = None
+# rclpy can keep polling an already-ready entity whose mutually exclusive
+# callback group is still busy. A bounded wait returns control to this loop so
+# the explicit GIL yield can run instead of holding the Safety executor thread
+# in an unbounded ready-entity scan. The 1 ms bound is within the existing
+# steady Safety cadence and does not alter command, receipt, or watchdog TTLs.
+SAFETY_EXECUTOR_WAIT_S = 0.001
 SAFETY_EXECUTOR_GIL_YIELD_S = 0.0001
 
 
