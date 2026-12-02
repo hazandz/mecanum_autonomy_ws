@@ -7679,7 +7679,7 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
 
     def latest_for_output(item):
         latest_lookup_count[0] += 1
-        if latest_lookup_count[0] >= 3:
+        if latest_lookup_count[0] >= 2:
             return receipts[8]
         return receipts[item.sequence]
 
@@ -7782,17 +7782,14 @@ def test_step_close_keeps_zero_stream_when_policy_expires_during_receipt_join():
         adapter.last_output = stop
 
     value.pause = pause
-    result = asyncio.run(drain_final_publication_before_close(
-        value, adapter, deadline_ns=clock.ns + 100_000_000,
-        maintain_output_until_applied=True))
+    with pytest.raises(TimeoutError, match='latest last Safety-key receipt before close'):
+        asyncio.run(drain_final_publication_before_close(
+            value, adapter, deadline_ns=clock.ns + 100_000_000,
+            maintain_output_until_applied=True))
 
-    assert result is None  # Chưa có proof native; freeze_step_streams sẽ kiểm tiếp.
-    assert history == [('hold', True)]
-    names = [name for name, _ in events]
-    assert names[:2] == ['SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED',
-        'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED']
-    assert names[-2:] == ['SAFETY_OUTPUT_WRITER_ACKED',
-        'STEP_PRE_CLOSE_SAFETY_SWITCHED_TO_ZERO']
+    assert history == [('stream', False)]
+    assert not any(name == 'STEP_PRE_CLOSE_SAFETY_SWITCHED_TO_ZERO'
+        for name, _ in events)
 
 
 def test_step_close_checks_cutoff_while_waiting_for_latest_policy_receipt():
@@ -7812,11 +7809,11 @@ def test_step_close_checks_cutoff_while_waiting_for_latest_policy_receipt():
         calls.append(clock.ns)
         if len(calls) == 3:
             adapter.last_output = stop
-    result = asyncio.run(drain_final_publication_before_close(
-        value, adapter, deadline_ns=clock.ns + 100_000_000,
-        maintain_output_until_applied=True, retry_policy_cutoff=retry))
-    assert len(calls) == 3
-    assert result is None
+    with pytest.raises(TimeoutError, match='latest last Safety-key receipt before close'):
+        asyncio.run(drain_final_publication_before_close(
+            value, adapter, deadline_ns=clock.ns + 100_000_000,
+            maintain_output_until_applied=True, retry_policy_cutoff=retry))
+    assert len(calls) >= 3
 
 
 def test_step_close_checks_cutoff_during_writer_ack_fence():
@@ -7832,11 +7829,11 @@ def test_step_close_checks_cutoff_during_writer_ack_fence():
     def retry():
         calls.append('retry')
         adapter.last_output = stop
-    result = asyncio.run(drain_final_publication_before_close(
-        value, adapter, deadline_ns=clock.ns + 100_000_000,
-        maintain_output_until_applied=True, retry_policy_cutoff=retry))
-    assert result is None
-    assert calls == ['ack', 'retry']
+    with pytest.raises(TimeoutError, match='latest last Safety-key receipt before close'):
+        asyncio.run(drain_final_publication_before_close(
+            value, adapter, deadline_ns=clock.ns + 100_000_000,
+            maintain_output_until_applied=True, retry_policy_cutoff=retry))
+    assert calls.count('ack') == 2 and 'retry' in calls
 
 
 def test_step_close_checks_cutoff_during_frozen_writer_ack_fence():
@@ -7854,12 +7851,12 @@ def test_step_close_checks_cutoff_during_frozen_writer_ack_fence():
     def retry():
         calls.append('retry')
         adapter.last_output = stop
-    result = asyncio.run(drain_final_publication_before_close(
-        value, adapter, deadline_ns=clock.ns + 100_000_000,
-        maintain_output_until_applied=True, retry_policy_cutoff=retry,
-        output_frozen=True))
-    assert result is None
-    assert calls == ['ack', 'retry', ('hold', True)]
+    with pytest.raises(TimeoutError, match='latest last Safety-key receipt before close'):
+        asyncio.run(drain_final_publication_before_close(
+            value, adapter, deadline_ns=clock.ns + 100_000_000,
+            maintain_output_until_applied=True, retry_policy_cutoff=retry,
+            output_frozen=True))
+    assert calls[:3] == [('stream', False), 'ack', 'retry']
 
 
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
@@ -12370,6 +12367,33 @@ def test_live_cutoff_retry_never_reopens_policy_after_safe_stop():
     assert ticks == []
 
 
+def test_live_cutoff_retry_uses_one_quiesced_production_tick_without_reopening_stream():
+    from builtin_interfaces.msg import Time
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    io = object.__new__(TrainingWorkerIO)
+    io.events = []
+    io._final_policy_publication_events = []
+    io._final_policy_deferral_for = lambda **_: {'facts':{'boundary_ns':200}}
+    io.ros_now, io.now = lambda:201, lambda:1100
+    io.policy_source_id = 31
+    io.descriptor = {'run_id':'run','invocation_id':'inv'}
+    io.ingress = NS(lifecycle=NS(episode_generation=1,reset_epoch=2,runtime_generation=3))
+    io.final = NS(publisher_instance_id=34, publication_for_source_sequence=lambda **_:None)
+    io.emit = lambda *_args:None
+    command = CommandEnvelope()
+    command.source, command.source_instance_id, command.sequence = command.SOURCE_POLICY,31,7
+    command.episode_generation, command.reset_epoch, command.runtime_generation = 1,2,3
+    command.header.stamp = Time(nanosec=199)
+    adapter = NS(lock=threading.RLock(),stream_enabled=False,policy_hold=True,
+        node=NS(get_clock=lambda:NS(now=lambda:NS(nanoseconds=201))),command=command,
+        last_output=command,tick=lambda:seen.append((adapter.stream_enabled,adapter.policy_hold)))
+    seen=[];io.safety=NS(local_training=adapter)
+    assert io.retry_live_policy_cutoff_if_due(step_index=7,identity=(1,2,3),
+        last_boundary_ns=100,resume_quiesced_selector=True)==200
+    assert seen==[(True,False)]
+    assert adapter.stream_enabled is False and adapter.policy_hold is True
+
+
 @pytest.mark.parametrize('hooks', [(), ('drop_native_policy_receipt_once',)])
 def test_policy_step_reanchors_exact_zero_immediately_before_b1_bind(hooks):
     from builtin_interfaces.msg import Time
@@ -12495,7 +12519,7 @@ def test_freeze_step_keeps_policy_live_until_output_drain(monkeypatch):
     value.safety = NS(local_training=adapter)
     value.ingress.pending_ack = None
     def retry(**kwargs):
-        assert adapter.stream_enabled is True
+        assert adapter.stream_enabled is False
         calls.append(kwargs)
         return 200
     value.retry_live_policy_cutoff_if_due = retry
@@ -12504,10 +12528,12 @@ def test_freeze_step_keeps_policy_live_until_output_drain(monkeypatch):
     async def drain(_io, _adapter, **kwargs):
         assert kwargs.get('output_frozen') is False
         assert callable(kwargs.get('retry_policy_cutoff'))
+        _adapter.set_stream_enabled(False)
         kwargs['retry_policy_cutoff']()
-        assert adapter.stream_enabled is True
+        assert adapter.stream_enabled is False
         raise DrainReached
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
     with pytest.raises(DrainReached):
         asyncio.run(value.freeze_step_streams(deadline_ns=clock.ns + 1_000_000_000))
-    assert calls == [('tick',), {'step_index':7, 'identity':(1,2,3), 'last_boundary_ns':0}]
+    assert calls == [('tick',), ('stream', False), {'step_index':7, 'identity':(1,2,3),
+        'last_boundary_ns':0, 'resume_quiesced_selector':True}]

@@ -3004,10 +3004,9 @@ async def drain_final_publication_before_close(
         latest_receipt = io.final.publication_for_output
 
     initial_output = copy.deepcopy(adapter.last_output)
-    initial_policy_receipt = (latest_receipt(initial_output)
-        if maintain_output_until_applied and initial_output is not None
-        and initial_output.source == CommandEnvelope.SOURCE_POLICY else None)
-    quiesced_policy_output = initial_policy_receipt is not None
+    quiesced_policy_output = (maintain_output_until_applied
+        and initial_output is not None
+        and initial_output.source == CommandEnvelope.SOURCE_POLICY)
     if quiesced_policy_output:
         # The current POLICY already has a final receipt. Stop the steady
         # selector before any writer-ACK wait can publish a trailing POLICY
@@ -3124,7 +3123,12 @@ async def drain_final_publication_before_close(
             'stamp_ns':(stamp_ns(output.header.stamp)
                 if getattr(output, 'header', None) is not None else None),
             'steady_ns': io.now()})
-        receipt = await io.until(lambda: (latest_receipt(output)
+        def latest_policy_receipt():
+            if retry_policy_cutoff is not None:
+                retry_policy_cutoff()
+            return latest_receipt(output)
+
+        receipt = await io.until(lambda: (latest_policy_receipt()
                 if quiesced_policy_output else
                 keep_closing_zero_stream() or latest_receipt(output)),
             deadline_ns=deadline_ns, phase='latest last Safety-key receipt before close')
@@ -7272,7 +7276,8 @@ class TrainingWorkerIO:
                 def retry_policy_cutoff():
                     retry_boundary[0] = self.retry_live_policy_cutoff_if_due(
                         step_index=last_output.sequence, identity=identity,
-                        last_boundary_ns=retry_boundary[0])
+                        last_boundary_ns=retry_boundary[0],
+                        resume_quiesced_selector=True)
 
             await drain_final_publication_before_close(
                 self, adapter, deadline_ns=deadline_ns,
@@ -8002,7 +8007,8 @@ class TrainingWorkerIO:
                 return row
         return None
 
-    def retry_live_policy_cutoff_if_due(self, *, step_index, identity, last_boundary_ns):
+    def retry_live_policy_cutoff_if_due(self, *, step_index, identity,
+            last_boundary_ns, resume_quiesced_selector=False):
         """Re-evaluate the real Safety selector after a later publisher cutoff."""
         from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
@@ -8042,9 +8048,12 @@ class TrainingWorkerIO:
                 or adapter.node.get_clock().now().nanoseconds <= boundary):
             return last_boundary_ns
         with adapter.lock:
+            quiesced_retry = (resume_quiesced_selector
+                and not adapter.stream_enabled)
             life = self.ingress.lifecycle
             command = adapter.command
-            if (not adapter.stream_enabled or adapter.policy_hold or life is None
+            if ((not adapter.stream_enabled and not resume_quiesced_selector)
+                    or (adapter.policy_hold and not quiesced_retry) or life is None
                     or (life.episode_generation, life.reset_epoch, life.runtime_generation) != tuple(identity)
                     or command is None or command.source != FinalIssuedCommandReceipt.SOURCE_POLICY
                     or command.sequence != step_index or command.source_instance_id != self.policy_source_id
@@ -8071,7 +8080,21 @@ class TrainingWorkerIO:
                     and (receipt.episode_generation, receipt.reset_epoch, receipt.runtime_generation) == tuple(identity)
                     and stamp_ns(receipt.header.stamp) > boundary):
                 return boundary
-            adapter.tick()
+            resume_stream = not adapter.stream_enabled
+            prior_policy_hold = adapter.policy_hold
+            if resume_stream:
+                # A single post-cutoff retry is allowed after the close path
+                # quiesced the periodic selector. Keep the adapter lock across
+                # enable/tick/disable so no timer callback can publish another
+                # POLICY or a SAFE_STOP into the same handoff window.
+                adapter.stream_enabled = True
+                adapter.policy_hold = False
+            try:
+                adapter.tick()
+            finally:
+                if resume_stream:
+                    adapter.stream_enabled = False
+                    adapter.policy_hold = prior_policy_hold
             self.emit('LIVE_POLICY_SAFETY_TICK_AFTER_CUTOFF', {
                 'step_index': step_index, 'boundary_ns': boundary,
                 'steady_ns': self.now(), 'ros_ns': self.ros_now()})
