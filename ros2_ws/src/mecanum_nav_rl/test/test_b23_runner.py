@@ -8124,6 +8124,95 @@ def test_step_close_joins_existing_policy_receipt_without_reissuing_stale_comman
     assert calls == []
 
 
+def test_step_close_freezes_selected_zero_before_joining_exact_safe_stop_application():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+
+    value, clock = worker()
+    events = []
+
+    def output(source, sequence):
+        return NS(source=source, source_instance_id='safety-session', sequence=sequence,
+            episode_generation=2, reset_epoch=3, runtime_generation=4,
+            header=NS(frame_id='base_link', stamp=NS(sec=10, nanosec=sequence)),
+            twist=NS(linear=NS(x=0.1 if source == CommandEnvelope.SOURCE_POLICY else 0.0,
+                y=0.0, z=0.0), angular=NS(x=0.0, y=0.0, z=0.0)))
+
+    policy, stop = output(CommandEnvelope.SOURCE_POLICY, 7), output(
+        CommandEnvelope.SOURCE_SAFE_STOP, 12)
+
+    def receipt(source, sequence, final_sequence):
+        return NS(source=source, source_instance_id='safety-session', sequence=sequence,
+            episode_generation=2, reset_epoch=3, runtime_generation=4,
+            final_publisher_instance_id=55, final_publish_sequence=final_sequence,
+            header=NS(frame_id='base_link', stamp=NS(sec=10, nanosec=sequence)),
+            final_command=NS(linear=NS(x=0.1 if source == FinalIssuedCommandReceipt.SOURCE_POLICY else 0.0,
+                y=0.0, z=0.0), angular=NS(x=0.0, y=0.0, z=0.0)))
+
+    policy_receipt = receipt(FinalIssuedCommandReceipt.SOURCE_POLICY, 7, 20)
+    stop_receipt = receipt(FinalIssuedCommandReceipt.SOURCE_SAFE_STOP, 12, 21)
+    state = NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
+        applied_final_publisher_instance_id=55, applied_final_publish_sequence=21)
+    application = {'state': state, 'received_ns': clock.ns + 1}
+    stream_enabled = [True]
+    safe_stop_application_stream_states = []
+    adapter = NS(last_output=policy,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
+
+    def set_stream_enabled(enabled):
+        stream_enabled[0] = enabled
+        if not enabled:
+            adapter.last_output = stop
+
+    adapter.set_stream_enabled = set_stream_enabled
+    adapter.set_policy_hold = lambda _hold: None
+
+    def latest_receipt(current):
+        if current.source == CommandEnvelope.SOURCE_POLICY:
+            return policy_receipt
+        return stop_receipt
+
+    def policy_application_for_receipt(_receipt):
+        # Model Safety selecting a true zero immediately after the committed
+        # POLICY application is joined.
+        adapter.last_output = stop
+        return {'state': NS(applied_receipt_valid=True, local_zero_override=False,
+            fault_flags=0, applied_final_publisher_instance_id=55,
+            applied_final_publish_sequence=20), 'received_ns': clock.ns}
+
+    def safe_stop_application_for_receipt(_receipt):
+        safe_stop_application_stream_states.append(stream_enabled[0])
+        return application if not stream_enabled[0] else None
+
+    value.now = clock.now
+    value.final = NS(publisher_instance_id=55,
+        latest_publication_for_output=latest_receipt,
+        publication_for_output=latest_receipt)
+    value.ingress = NS(policy_application_for_receipt=policy_application_for_receipt,
+        application_for_receipt=safe_stop_application_for_receipt)
+    value.emit = lambda name, facts: events.append((name, facts))
+
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        while clock.ns < deadline_ns:
+            result = predicate()
+            if result is not None:
+                return result
+            await clock.pause(0.001)
+        raise TimeoutError(f'{phase}: deadline expired')
+
+    value.until = until
+    result = asyncio.run(drain_final_publication_before_close(
+        value, adapter, deadline_ns=clock.ns + 100_000_000,
+        event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
+        maintain_output_until_applied=True))
+
+    assert result is stop_receipt
+    assert stream_enabled == [False]
+    assert safe_stop_application_stream_states == [False]
+    joined = next(facts for name, facts in events
+        if name == 'SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE')
+    assert joined['final_publish_sequence'] == 21
+
+
 def test_step_close_checks_cutoff_during_writer_ack_fence():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
     value, clock = worker()
