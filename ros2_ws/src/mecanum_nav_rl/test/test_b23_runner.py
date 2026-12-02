@@ -12057,6 +12057,35 @@ def test_live_cutoff_retry_does_not_duplicate_new_safety_output():
     assert ticks == ['tick', 'tick']
 
 
+def test_live_cutoff_retry_never_reopens_policy_after_safe_stop():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    io = object.__new__(TrainingWorkerIO)
+    ticks = []
+    io.events = []
+    io._final_policy_publication_events = []
+    io._final_policy_deferral_for = lambda **_: {'facts': {'boundary_ns': 200}}
+    io.ros_now, io.now = lambda: 201, lambda: 1100
+    io.policy_source_id = 31
+    io.descriptor = {'run_id': 'run', 'invocation_id': 'inv'}
+    io.ingress = NS(lifecycle=NS(episode_generation=1, reset_epoch=2, runtime_generation=3))
+    io.final = NS(publisher_instance_id=34, publication_for_source_sequence=lambda **_: None)
+    io.emit = lambda *_args: None
+    command = CommandEnvelope()
+    command.source, command.source_instance_id, command.sequence = command.SOURCE_POLICY, 31, 7
+    command.episode_generation, command.reset_epoch, command.runtime_generation = 1, 2, 3
+    stop = CommandEnvelope()
+    stop.source, stop.source_instance_id, stop.sequence = stop.SOURCE_SAFE_STOP, 32, 9
+    stop.episode_generation, stop.reset_epoch, stop.runtime_generation = 1, 2, 3
+    adapter = NS(lock=threading.RLock(), stream_enabled=True, policy_hold=False,
+        node=NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=201))),
+        command=command, last_output=stop, tick=lambda: ticks.append('tick'))
+    io.safety = NS(local_training=adapter)
+
+    assert io.retry_live_policy_cutoff_if_due(
+        step_index=7, identity=(1, 2, 3), last_boundary_ns=100) == 200
+    assert ticks == []
+
+
 @pytest.mark.parametrize('hooks', [(), ('drop_native_policy_receipt_once',)])
 def test_policy_step_uses_recent_exact_aligned_zero_without_extra_refresh(hooks):
     from builtin_interfaces.msg import Time

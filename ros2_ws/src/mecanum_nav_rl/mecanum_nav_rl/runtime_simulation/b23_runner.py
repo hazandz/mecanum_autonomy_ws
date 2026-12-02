@@ -7811,6 +7811,14 @@ class TrainingWorkerIO:
                     or (command.episode_generation, command.reset_epoch, command.runtime_generation) != tuple(identity)):
                 return boundary
             output = getattr(adapter, 'last_output', None)
+            # A SAFE_STOP selected after this POLICY candidate closes the
+            # output path.  A scan-cutoff retry must never re-evaluate the
+            # retained POLICY command after Safety has already switched to
+            # zero; doing so can enqueue a stale POLICY receipt immediately
+            # before the native receiver processes the SAFE_STOP.
+            if (output is not None
+                    and output.source == FinalIssuedCommandReceipt.SOURCE_SAFE_STOP):
+                return boundary
             if (output is not None and output.source == FinalIssuedCommandReceipt.SOURCE_POLICY
                     and output.source_instance_id == self.policy_source_id
                     and output.sequence == step_index
