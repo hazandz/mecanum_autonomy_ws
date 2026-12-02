@@ -563,6 +563,7 @@ class LocalTrainingIngress:
                 pair_evidence.append(joined)
 
     def _join_physics(self, stamp):
+        from nav_msgs.msg import Odometry
         from rclpy.serialization import deserialize_message
         if stamp not in self._oracles or stamp not in self._states:
             return
@@ -572,13 +573,42 @@ class LocalTrainingIngress:
         if status.physics_iteration == 0 or (self._last_join_iteration
                 and status.physics_iteration != self._last_join_iteration + 1):
             self._fail('physics iteration missing or gap at exact oracle/status join')
+        oracle_message = deserialize_message(oracle, Odometry)
         self._last_join_iteration = status.physics_iteration
         pair = TrustedPhysicsPair(stamp, status.physics_iteration, oracle, backend,
                                   oracle_received, backend_received)
         self._retain_physics_pair(pair)
-        return ('PHYSICS_PAIR', {'iteration': pair.iteration, 'stamp_ns': stamp,
+        return ('PHYSICS_PAIR', {
+            'iteration': pair.iteration, 'stamp_ns': stamp,
             'oracle_received_ns': oracle_received, 'backend_received_ns': backend_received,
-            'trusted_oracle_cdr_hex': oracle.hex(), 'backend_cdr_hex': backend.hex()})
+            'oracle_sha256': hashlib.sha256(oracle).hexdigest(),
+            'backend_sha256': hashlib.sha256(backend).hexdigest(),
+            'oracle_frame_id': oracle_message.header.frame_id,
+            'oracle_child_frame_id': oracle_message.child_frame_id,
+            'oracle_stamp_ns': stamp_ns(oracle_message.header.stamp),
+            'body_twist': [oracle_message.twist.twist.linear.x,
+                oracle_message.twist.twist.linear.y,
+                oracle_message.twist.twist.angular.z],
+            'backend_schema_version': int(status.schema_version),
+            'backend_frame_id': status.header.frame_id,
+            'backend_stamp_ns': stamp_ns(status.header.stamp),
+            'physics_iteration': int(status.physics_iteration),
+            'session_id': status.session_id, 'config_hash': status.config_hash,
+            'backend_instance_id': int(status.backend_instance_id),
+            'identity': [int(status.episode_generation), int(status.reset_epoch),
+                int(status.runtime_generation)],
+            'status_sequence': int(status.status_sequence),
+            'applied_receipt_valid': bool(status.applied_receipt_valid),
+            'applied_final_publisher_instance_id': int(
+                status.applied_final_publisher_instance_id),
+            'applied_final_publish_sequence': int(status.applied_final_publish_sequence),
+            'applied_physics_iteration': int(status.applied_physics_iteration),
+            'applied_sim_stamp_ns': stamp_ns(status.applied_sim_stamp),
+            'actuator_inhibited': bool(status.actuator_inhibited),
+            'local_zero_override': bool(status.local_zero_override),
+            'paused': bool(status.paused), 'contact_active': bool(status.contact_active),
+            'fault_flags': int(status.fault_flags),
+        })
 
     def _retain_physics_pair(self, pair):
         """Retain a bounded pair and its exact-stamp index in lockstep."""

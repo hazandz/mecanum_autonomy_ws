@@ -4726,7 +4726,8 @@ class TrainingWorkerIO:
             wire=bytes(raw)
             received_ns = self.now()
             self.emit('INGRESS_WIRE_RECEIVED', {'topic':topic,
-                'received_ns':received_ns, 'wire_cdr_hex':wire.hex(),
+                'received_ns':received_ns, 'wire_bytes':len(wire),
+                'wire_sha256':hashlib.sha256(wire).hexdigest(),
                 'message_info':{key:value for key,value in info.items() if type(value) is int}})
             try:
                 message = deserialize_message(wire,message_type)
@@ -9554,9 +9555,9 @@ def _r08_motion_coverage(root, *, run_id, invocation_id, session_id,
     The fixed soak schedule asks for a 100 ms ROS window containing 11
     consecutive 100 Hz Physics samples for each of six action families. A
     publication or backend ledger count alone cannot establish this evidence;
-    the raw trusted-oracle and backend CDRs are decoded and joined here.
+    exact-stamp physics facts are checked against receipt and application
+    ledgers, with source CDR hashes retained for audit.
     """
-    from nav_msgs.msg import Odometry
     from rclpy.serialization import deserialize_message
     from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt, SimulationContactState
 
@@ -9695,46 +9696,55 @@ def _r08_motion_coverage(root, *, run_id, invocation_id, session_id,
                     or event.get('role') != 'worker'):
                 raise RuntimeError('R08 Physics sample has a foreign run or invocation identity')
             facts = event.get('facts', {})
-            try:
-                status = deserialize_message(bytes.fromhex(facts['backend_cdr_hex']),
-                                             SimulationContactState)
-                oracle = deserialize_message(bytes.fromhex(facts['trusted_oracle_cdr_hex']),
-                                             Odometry)
-            except (KeyError, ValueError, TypeError) as error:
-                raise RuntimeError(f'R08 Physics CDR invalid at line {line_number}') from error
             stamp = facts.get('stamp_ns')
             iteration = facts.get('iteration')
-            status_stamp = (status.header.stamp.sec * 1_000_000_000
-                            + status.header.stamp.nanosec)
-            oracle_stamp = (oracle.header.stamp.sec * 1_000_000_000
-                            + oracle.header.stamp.nanosec)
+            identity = tuple(facts.get('identity', ()))
+            twist = facts.get('body_twist')
+            hashes = (facts.get('oracle_sha256'), facts.get('backend_sha256'))
+            if (not isinstance(twist, list) or len(twist) != 3
+                    or not all(type(value) in (int, float) and math.isfinite(value)
+                               for value in twist)
+                    or any(not isinstance(value, str) or len(value) != 64
+                           or any(char not in '0123456789abcdef' for char in value)
+                           for value in hashes)):
+                raise RuntimeError(f'R08 Physics facts/hash invalid at line {line_number}')
             if (type(stamp) is not int or type(iteration) is not int
-                    or status.physics_iteration != iteration or status_stamp != stamp
-                    or oracle_stamp != stamp or oracle.header.frame_id != 'world'
-                    or oracle.child_frame_id != 'base_link'):
+                    or facts.get('physics_iteration') != iteration
+                    or facts.get('backend_schema_version') != SimulationContactState.SCHEMA_VERSION
+                    or type(facts.get('status_sequence')) is not int
+                    or facts['status_sequence'] <= 0
+                    or facts.get('backend_stamp_ns') != stamp
+                    or facts.get('oracle_stamp_ns') != stamp
+                    or facts.get('backend_frame_id') != 'b2_training_arena'
+                    or facts.get('oracle_frame_id') != 'world'
+                    or facts.get('oracle_child_frame_id') != 'base_link'
+                    or len(identity) != 3 or any(type(value) is not int for value in identity)):
                 raise RuntimeError(f'R08 Physics sample identity/stamp mismatch at line {line_number}')
             continuity = (previous_iteration is None or
                           (iteration == previous_iteration + 1
                            and stamp == previous_stamp + 10_000_000))
             previous_iteration, previous_stamp = iteration, stamp
-            identity = (status.episode_generation, status.reset_epoch,
-                        status.runtime_generation)
-            key = (identity, status.applied_final_publisher_instance_id,
-                   status.applied_final_publish_sequence)
+            key = (identity, facts.get('applied_final_publisher_instance_id'),
+                   facts.get('applied_final_publish_sequence'))
+            if (type(key[1]) is not int or key[1] <= 0
+                    or type(key[2]) is not int or key[2] <= 0):
+                raise RuntimeError(f'R08 Physics application key invalid at line {line_number}')
             receipt = receipt_by_key.get(key)
             application = applied_by_key.get(key)
             qualifying = (identity in episode_index and receipt is not None
                 and application is not None
                 and receipt['transition_id'] == application[2]
-                and status.session_id == session_id
-                and status.config_hash == config_hash
-                and status.backend_instance_id == backend_instance_id
-                and status.applied_receipt_valid and not status.actuator_inhibited
-                and not status.local_zero_override and not status.paused
-                and not status.contact_active and status.fault_flags == 0
-                and status.applied_physics_iteration == application[0]
-                and status.applied_sim_stamp.sec * 1_000_000_000
-                    + status.applied_sim_stamp.nanosec == application[1])
+                and facts.get('session_id') == session_id
+                and facts.get('config_hash') == config_hash
+                and facts.get('backend_instance_id') == backend_instance_id
+                and facts.get('applied_receipt_valid') is True
+                and facts.get('actuator_inhibited') is False
+                and facts.get('local_zero_override') is False
+                and facts.get('paused') is False
+                and facts.get('contact_active') is False
+                and facts.get('fault_flags') == 0
+                and facts.get('applied_physics_iteration') == application[0]
+                and facts.get('applied_sim_stamp_ns') == application[1])
             episode = episode_index.get(identity)
             if qualifying:
                 issue = issue_by_identity_step.get((identity, receipt['source_sequence']))
@@ -9746,9 +9756,7 @@ def _r08_motion_coverage(root, *, run_id, invocation_id, session_id,
                 continue
             kind_index = episode % 6
             kind, measured, command_direction = thresholds[kind_index]
-            x, y, wz = (oracle.twist.twist.linear.x,
-                        oracle.twist.twist.linear.y,
-                        oracle.twist.twist.angular.z)
+            x, y, wz = twist
             command = receipt['command']
             if not command_direction(*command):
                 window.clear()

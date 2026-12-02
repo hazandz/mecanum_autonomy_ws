@@ -4059,6 +4059,7 @@ def test_r07b_callback_records_and_drops_only_the_rollback_oracle_sample():
 
 def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingress():
     from collections import OrderedDict, deque
+    from nav_msgs.msg import Odometry
     from rclpy.serialization import serialize_message
     from mecanum_nav_rl.runtime_simulation.b23_runner import r07b_post_rollback_fault_flags
     from mecanum_nav_rl.runtime_simulation.local_training_coordinator import BackendSessionIdentity
@@ -4066,6 +4067,10 @@ def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingres
     from mecanum_nav_rl_interfaces.msg import SimulationContactState
 
     identity = BackendSessionIdentity('r07b-pair-epoch', 'a'*64, 'b'*64, 11, 12)
+    oracle = Odometry()
+    oracle.header.frame_id, oracle.child_frame_id = 'world', 'base_link'
+    oracle.header.stamp.sec, oracle.header.stamp.nanosec = 0, 10_000_000
+    oracle_wire = serialize_message(oracle)
     def status(*, sequence, iteration, stamp_ns, flags=0, backend_id=12):
         value = SimulationContactState()
         value.schema_version = value.SCHEMA_VERSION
@@ -4099,7 +4104,7 @@ def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingres
 
     # Đây là đúng lỗi quan sát được: iteration 1 không thể nối với high-water 36.
     stale = object.__new__(LocalTrainingIngress)
-    stale._oracles = OrderedDict({10_000_000:(b'new-epoch-oracle', 12)})
+    stale._oracles = OrderedDict({10_000_000:(oracle_wire, 12)})
     stale._states = OrderedDict({10_000_000:(serialize_message(current), 13)})
     stale._last_join_iteration = 36
     stale.physics_pairs = deque()
@@ -4154,7 +4159,7 @@ def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingres
     assert sum(name == 'B23_R07B_PHYSICS_PAIR_EPOCH_RESET' for name, _facts in events) == 1
 
     # The next exact oracle/status pair in the verified new epoch can join.
-    ingress._oracles[10_000_000] = (b'new-epoch-oracle', 71)
+    ingress._oracles[10_000_000] = (oracle_wire, 71)
     ingress._states[10_000_000] = (serialize_message(current), 72)
     pair = ingress._join_physics(10_000_000)
     assert pair[0] == 'PHYSICS_PAIR'
@@ -9752,7 +9757,9 @@ def test_subscription_keeps_actual_wire_before_decode_and_callback_failure():
     def consumer(msg):
         seen.append(msg)
         assert events[-1][0]=='INGRESS_WIRE_RECEIVED'
-        assert events[-1][1]['wire_cdr_hex']==wire.hex()
+        assert events[-1][1]['wire_bytes']==len(wire)
+        assert events[-1][1]['wire_sha256']==hashlib.sha256(wire).hexdigest()
+        assert 'wire_cdr_hex' not in events[-1][1]
         return 'actual-result'
     receive=value.observed_callback(Odometry,'/actual/oracle',consumer)
     assert receive(wire,info)=='actual-result' and seen==[original]
@@ -11905,6 +11912,7 @@ def test_r06_fault_verifier_requires_real_reason_and_preserves_inhibit(tmp_path,
 
 
 def _write_r08_motion_fixture(root, *, velocities=None, gap_at=None):
+    import hashlib
     import json
     from rclpy.serialization import serialize_message
     from nav_msgs.msg import Odometry
@@ -11979,6 +11987,8 @@ def _write_r08_motion_fixture(root, *, velocities=None, gap_at=None):
             status.session_id, status.config_hash = 'session', 'config'
             status.backend_instance_id = 3000
             status.episode_generation, status.reset_epoch, status.runtime_generation = identity
+            status.schema_version = status.SCHEMA_VERSION
+            status.status_sequence = current_iteration
             status.physics_iteration = current_iteration
             status.applied_receipt_valid = True
             status.applied_final_publisher_instance_id = publisher_id
@@ -11990,11 +12000,30 @@ def _write_r08_motion_fixture(root, *, velocities=None, gap_at=None):
             oracle.header.stamp.sec, oracle.header.stamp.nanosec = divmod(stamp, 1_000_000_000)
             oracle.twist.twist.linear.x, oracle.twist.twist.linear.y, oracle.twist.twist.angular.z = (
                 float(value) for value in velocities[episode])
+            status_cdr = serialize_message(status)
+            oracle_cdr = serialize_message(oracle)
             physics_rows.append({'event':'PHYSICS_PAIR','run_id':'R08-TEST',
                 'invocation_id':'inv-test','role':'worker','facts':{
                     'iteration':current_iteration,'stamp_ns':stamp,
-                    'backend_cdr_hex':serialize_message(status).hex(),
-                    'trusted_oracle_cdr_hex':serialize_message(oracle).hex()}})
+                    'physics_iteration':status.physics_iteration,
+                    'backend_schema_version':status.schema_version,
+                    'status_sequence':status.status_sequence,
+                    'backend_frame_id':status.header.frame_id,
+                    'backend_stamp_ns':stamp,'oracle_stamp_ns':stamp,
+                    'oracle_frame_id':oracle.header.frame_id,
+                    'oracle_child_frame_id':oracle.child_frame_id,
+                    'body_twist':[oracle.twist.twist.linear.x,
+                        oracle.twist.twist.linear.y,oracle.twist.twist.angular.z],
+                    'oracle_sha256':hashlib.sha256(oracle_cdr).hexdigest(),
+                    'backend_sha256':hashlib.sha256(status_cdr).hexdigest(),
+                    'identity':list(identity),'session_id':'session','config_hash':'config',
+                    'backend_instance_id':3000,
+                    'applied_final_publisher_instance_id':publisher_id,
+                    'applied_final_publish_sequence':publish_sequence,
+                    'applied_receipt_valid':True,'actuator_inhibited':False,
+                    'local_zero_override':False,'paused':False,'contact_active':False,
+                    'fault_flags':0,'applied_physics_iteration':first_iteration,
+                    'applied_sim_stamp_ns':first_stamp}})
             iteration += 1
 
     for filename, rows in (

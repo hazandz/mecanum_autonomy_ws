@@ -145,8 +145,11 @@ def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source,
     assert len(ingress.physics_pairs) == len(pair_records) == 1
     assert pair_records[0]['iteration'] == 1
     assert pair_records[0]['stamp_ns'] == f.clock.ros
-    assert pair_records[0]['trusted_oracle_cdr_hex']
-    assert pair_records[0]['backend_cdr_hex']
+    assert len(pair_records[0]['oracle_sha256']) == 64
+    assert len(pair_records[0]['backend_sha256']) == 64
+    assert pair_records[0]['oracle_frame_id'] == 'world'
+    assert pair_records[0]['oracle_child_frame_id'] == 'base_link'
+    assert pair_records[0]['body_twist'] == [0.02, -0.03, 0.0]
 
 
 def test_pending_ack_requires_new_sample_before_build_and_publish(source):
