@@ -3068,14 +3068,15 @@ async def drain_final_publication_before_close(
         return max(matches) if matches else None
 
     initial_output = copy.deepcopy(adapter.last_output)
-    quiesced_policy_output = (maintain_output_until_applied
+    quiesced_policy_output = ((quiesce_policy_stream or output_frozen)
+        and maintain_output_until_applied
         and initial_output is not None
         and initial_output.source == CommandEnvelope.SOURCE_POLICY)
     if quiesced_policy_output:
-        # The current POLICY already has a final receipt. Stop the steady
-        # selector before any writer-ACK wait can publish a trailing POLICY
-        # and then SAFE_STOP ahead of this drain. The native watchdog remains
-        # the bound while exact receipt/application evidence is joined.
+        # Callers that explicitly request a frozen POLICY stream keep their
+        # existing one-receipt barrier. Normal step close leaves the selector
+        # live until exact native application so a delayed backend callback
+        # cannot consume the 100 ms receipt-watchdog budget without refresh.
         adapter.set_stream_enabled(False)
         # set_stream_enabled takes the same adapter lock as the complete
         # production tick, including its publish call. Once it returns, an
@@ -3254,7 +3255,7 @@ async def drain_final_publication_before_close(
                 and prior_policy_receipt_for_output(current) is None):
             retry_policy_cutoff()
             current = adapter.last_output
-        if (maintain_output_until_applied and not quiesced_policy_output
+        if (not maintain_output_until_applied and not quiesced_policy_output
                 and is_zero_safe_stop_output(current)):
             adapter.set_policy_hold(True)
             io.emit('STEP_PRE_CLOSE_SAFETY_SWITCHED_TO_ZERO', {
@@ -3355,8 +3356,8 @@ async def drain_final_publication_before_close(
             return receipt
 
         receipt = await io.until(lambda: (latest_policy_receipt()
-                if quiesced_policy_output else
-                keep_closing_zero_stream() or latest_receipt(output)),
+            if maintain_output_until_applied or quiesced_policy_output else
+            keep_closing_zero_stream() or latest_receipt(output)),
             deadline_ns=deadline_ns, phase='latest last Safety-key receipt before close')
         if (isinstance(receipt, dict)
                 and type(receipt.get('await_published_sequence')) is int):
@@ -3368,21 +3369,14 @@ async def drain_final_publication_before_close(
                 phase='published POLICY receipt native ingress before close')
         if receipt is zero_stream:
             return None
-        if (maintain_output_until_applied
-                and receipt.source == CommandEnvelope.SOURCE_POLICY):
-            # Once a concrete POLICY receipt exists, stop the periodic selector
-            # while joining it. A newer receipt may already be in flight; the
-            # loop below fences and joins that receipt before allowing a
-            # SAFE_STOP to overtake it in the native queue.
-            adapter.set_stream_enabled(False)
         # A reliable writer ACK confirms transport to the reader, not completion
         # of its callback. Yield the worker/event loop briefly so its bounded
         # callback pump can observe queued receipts, then rejoin the newest
         # same-key publication. Keep repeating within the original step deadline
         # until that newest receipt has a native application and no later receipt
-        # appeared during the handoff. For a POLICY with an existing receipt,
-        # the periodic selector was quiesced before the writer fence; only
-        # publications already in flight can remain to join.
+        # appeared during the handoff. The normal POLICY close keeps periodic
+        # refresh alive until application is joined, then quiesces the selector
+        # under its lock and fences the reliable writer before SAFE_STOP.
         while True:
             if receipt.source == CommandEnvelope.SOURCE_SAFE_STOP:
                 application = await await_r02g_exact_safe_stop_application(

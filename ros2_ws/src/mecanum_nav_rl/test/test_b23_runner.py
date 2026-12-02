@@ -7611,7 +7611,7 @@ def test_final_output_drain_resnapshots_same_sequence_after_writer_ack():
     assert selected == [260_000_000, 260_000_000, 260_000_000]
 
 
-def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_output():
+def test_final_output_drain_keeps_policy_stream_live_until_exact_application():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
 
     def output(sequence, stamp_ns):
@@ -7647,16 +7647,12 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
     stream_calls = []
     ack_calls = []
     def writer_ack(_timeout):
-        assert stream_calls and all(enabled is False for enabled in stream_calls)
+        assert not any(enabled is False for enabled in stream_calls), (
+            'keep POLICY refresh live until native application joins')
         ack_calls.append('ack')
         return True
     def set_stream_enabled(enabled):
         stream_calls.append(enabled)
-        if not enabled:
-            # The production setter shares the selector lock. A callback that
-            # began before quiesce finishes before this returns; bind its final
-            # POLICY output before the single writer fence.
-            adapter.last_output = in_flight
     adapter = NS(last_output=first,
         set_stream_enabled=set_stream_enabled,
         set_policy_hold=lambda _hold: None,
@@ -7664,9 +7660,15 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
 
     def application_for_receipt(item):
         application_sequences.append(item.final_publish_sequence)
-        if item.final_publish_sequence == 21:
-            assert stream_calls and all(enabled is False for enabled in stream_calls), (
-                'the steady Safety selector must be stopped before the post-application yield')
+        if item.final_publish_sequence == 20:
+            assert not any(enabled is False for enabled in stream_calls), (
+                'selector must remain live while the first receipt awaits application')
+            # A later POLICY output can complete while the selected receipt is
+            # being joined. The drain must fence and validate that exact output.
+            adapter.last_output = in_flight
+        elif item.final_publish_sequence == 21:
+            assert any(enabled is False for enabled in stream_calls), (
+                'selector is quiesced after the first exact application')
         application = {'state':states[item.final_publish_sequence], 'received_ns':item.final_publish_sequence}
         return application
 
@@ -7688,9 +7690,9 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
         maintain_output_until_applied=True))
 
     assert result.final_publish_sequence == 21
-    assert application_sequences == [21]
+    assert application_sequences == [20, 21]
     assert stream_calls and all(enabled is False for enabled in stream_calls)
-    assert ack_calls == ['ack']
+    assert ack_calls == ['ack', 'ack']
 
 
 def test_final_output_drain_uses_prior_real_policy_receipt_when_latest_key_output_is_cutoff_deferred():
@@ -7742,7 +7744,7 @@ def test_final_output_drain_uses_prior_real_policy_receipt_when_latest_key_outpu
             AssertionError('do not retry after a real receipt for this POLICY key exists'))))
 
     assert result is prior
-    assert ack_calls == ['ack']
+    assert ack_calls == ['ack', 'ack']
     selected_event = next(facts for name, facts in events
         if name == 'POLICY_OUTPUT_SELECTED_WITHOUT_FINAL_PUBLICATION')
     assert selected_event['step_index'] == 8
@@ -8016,7 +8018,7 @@ def test_step_close_keeps_zero_stream_when_policy_expires_during_receipt_join():
             value, adapter, deadline_ns=clock.ns + 100_000_000,
             maintain_output_until_applied=True))
 
-    assert history == [('stream', False)]
+    assert history == []
     assert not any(name == 'STEP_PRE_CLOSE_SAFETY_SWITCHED_TO_ZERO'
         for name, _ in events)
 
@@ -8099,7 +8101,7 @@ def test_step_close_checks_cutoff_during_writer_ack_fence():
         asyncio.run(drain_final_publication_before_close(
             value, adapter, deadline_ns=clock.ns + 100_000_000,
             maintain_output_until_applied=True, retry_policy_cutoff=retry))
-    assert calls.count('ack') == 1 and 'retry' in calls
+    assert calls.count('ack') >= 1 and 'retry' in calls
 
 
 def test_step_close_checks_cutoff_during_frozen_writer_ack_fence():
@@ -8256,8 +8258,9 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_
     policy_application_ready_ns = [None]
     def policy_application_for_receipt(receipt):
         if last_source == 'policy':
-            assert not adapter.stream_enabled, (
-                'quiesce repeated POLICY publications while joining their native applications')
+            if receipt.final_publish_sequence == 20:
+                assert adapter.stream_enabled, (
+                    'keep POLICY refresh live until the first exact native application')
             calls.append(('policy_application', receipt.final_publish_sequence, clock.ns))
             if policy_application_ready_ns[0] is None:
                 policy_application_ready_ns[0] = clock.ns + 20_000_000
@@ -8311,10 +8314,9 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_
         assert ('safety_tick', False) not in calls, (
             'step close must drain the already selected POLICY output instead '
             'of creating a new publication inside the scan-cutoff window')
-        assert calls.index(('stream', False)) < next(
-            index for index, call in enumerate(calls)
-            if call[0] == 'policy_application' and call[1] == 20
-        )
+        assert next(index for index, call in enumerate(calls)
+            if call[0] == 'policy_application_ready' and call[1] == 20) < calls.index(
+                ('stream', False))
         assert not retry_stream_states
     else:
         assert ('stream', False) not in calls
@@ -8326,7 +8328,7 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_
         assert events[1][1]['native_input_watermark'] == 10
     else:
         names = [name for name, _ in events]
-        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') == 1
+        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') >= 1
         assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') == names.count(
             'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED')
         assert names.index('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') < names.index('SAFETY_OUTPUT_WRITER_ACKED')
