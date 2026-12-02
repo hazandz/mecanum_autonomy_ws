@@ -8279,6 +8279,7 @@ def test_reset_path_joins_committed_policy_before_reopening_safe_stop(monkeypatc
     async def joined(io, selected_adapter, **kwargs):
         assert selected_adapter is adapter
         assert kwargs['maintain_output_until_applied'] is True
+        assert kwargs['receipt_barrier_for_live_policy'] is True
         assert kwargs['deadline_ns'] <= clock.ns + 90_000_000
         kwargs['retry_policy_cutoff']()
         events.append(('joined', kwargs['event_name']))

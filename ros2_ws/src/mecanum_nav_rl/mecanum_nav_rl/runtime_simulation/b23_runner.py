@@ -3906,7 +3906,8 @@ async def drain_policy_before_safe_stop(io, adapter, *, deadline_ns,
     await drain_final_publication_before_close(
         io, adapter, deadline_ns=min(deadline_ns, io.now()+90_000_000),
         event_name=event_name, maintain_output_until_applied=True,
-        retry_policy_cutoff=retry_policy_cutoff)
+        retry_policy_cutoff=retry_policy_cutoff,
+        receipt_barrier_for_live_policy=True)
     adapter.set_policy_hold(True)
     # ``freeze_zero`` needs a live real Safety tick to select the closing
     # SAFE_STOP. Reopen only after the exact POLICY application was joined.
