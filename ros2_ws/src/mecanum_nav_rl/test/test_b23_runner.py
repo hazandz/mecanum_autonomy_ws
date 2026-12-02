@@ -4802,16 +4802,20 @@ def test_r02g_quiesces_and_drains_last_safety_publication_before_close():
         io,adapter,deadline_ns=150))
 
     assert result is receipt
-    assert calls[0] == ('stream',False)
-    assert calls[1] == ('writer_ack',50)
-    assert calls[2] == ('writer_ack',50)
-    assert calls[3][0] == 'SAFETY_OUTPUT_WRITER_ACKED'
-    assert calls[4] == ('until','latest last Safety-key receipt before close',150)
-    assert calls[5] == ('exact_receipt',3)
-    assert calls[6] == ('until','latest POLICY application before close',150)
-    assert calls[7] == ('application',receipt)
-    assert calls[8] == ('exact_receipt',3)
-    assert calls[-1][0] == 'R02G_PRE_CLOSE_OUTPUT_DRAINED'
+    diagnostic_names = {'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED',
+        'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED'}
+    observed = [call for call in calls if call[0] not in diagnostic_names]
+    assert observed[0] == ('stream',False)
+    assert observed[1] == ('writer_ack',50)
+    assert observed[2] == ('writer_ack',50)
+    assert observed[3][0] == 'SAFETY_OUTPUT_WRITER_ACKED'
+    assert observed[4] == ('until','latest last Safety-key receipt before close',150)
+    assert observed[5] == ('exact_receipt',3)
+    assert observed[6] == ('until','latest POLICY application before close',150)
+    assert observed[7] == ('application',receipt)
+    assert observed[8] == ('exact_receipt',3)
+    assert observed[-1][0] == 'R02G_PRE_CLOSE_OUTPUT_DRAINED'
+    assert sum(call[0] == 'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED' for call in calls) == 2
 
 
 def test_r02g_preclose_receipt_join_budget_stays_inside_native_watchdog():
@@ -7631,8 +7635,9 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
             applied_final_publisher_instance_id=55, applied_final_publish_sequence=21),
     }
     switched = [False]
+    stream_calls = []
     adapter = NS(last_output=first,
-        set_stream_enabled=lambda _enabled: None,
+        set_stream_enabled=lambda enabled: stream_calls.append(enabled),
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
 
     def application_for_receipt(item):
@@ -7688,7 +7693,7 @@ def test_step_output_drain_retains_exact_application_snapshot_across_later_physi
         applied_final_publisher_instance_id=55, applied_final_publish_sequence=1148)
     stream_calls = []
     adapter = NS(last_output=first,
-        set_stream_enabled=lambda enabled: stream_calls.append(enabled),
+        set_stream_enabled=lambda _enabled: None,
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
     app_calls = []
     def exact_application(_receipt):
@@ -7753,8 +7758,11 @@ def test_step_close_keeps_zero_stream_when_policy_expires_during_receipt_join():
 
     assert result is None  # Chưa có proof native; freeze_step_streams sẽ kiểm tiếp.
     assert history == [('hold', True)]
-    assert [name for name, _ in events] == [
-        'SAFETY_OUTPUT_WRITER_ACKED', 'STEP_PRE_CLOSE_SAFETY_SWITCHED_TO_ZERO']
+    names = [name for name, _ in events]
+    assert names[:2] == ['SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED',
+        'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED']
+    assert names[-2:] == ['SAFETY_OUTPUT_WRITER_ACKED',
+        'STEP_PRE_CLOSE_SAFETY_SWITCHED_TO_ZERO']
 
 
 def test_step_close_checks_cutoff_while_waiting_for_latest_policy_receipt():
