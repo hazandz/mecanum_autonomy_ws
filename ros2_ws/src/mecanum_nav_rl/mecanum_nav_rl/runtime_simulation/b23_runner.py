@@ -3050,8 +3050,19 @@ async def drain_final_publication_before_close(
             remaining_ns = deadline_ns - io.now()
             if remaining_ns <= 0:
                 raise TimeoutError('last Safety output acknowledgement deadline expired')
+            ack_wait_started_ns = io.now()
+            io.emit('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED', {
+                'source_sequence': getattr(getattr(adapter, 'last_output', None), 'sequence', None),
+                'remaining_ns': remaining_ns,
+                'quiesce_policy_stream': quiesce_policy_stream,
+                'steady_ns': ack_wait_started_ns})
             acknowledged = await asyncio.to_thread(
                 wait_for_all_acked, Duration(nanoseconds=remaining_ns))
+            io.emit('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED', {
+                'acknowledged': acknowledged,
+                'elapsed_ns': io.now() - ack_wait_started_ns,
+                'quiesce_policy_stream': quiesce_policy_stream,
+                'steady_ns': io.now()})
             if acknowledged is not True:
                 raise TimeoutError('last Safety output was not acknowledged before close')
             if keep_closing_zero_stream() is zero_stream:
@@ -3063,8 +3074,19 @@ async def drain_final_publication_before_close(
             remaining_ns = deadline_ns - io.now()
             if remaining_ns <= 0:
                 raise TimeoutError('last Safety output acknowledgement deadline expired')
+            ack_wait_started_ns = io.now()
+            io.emit('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED', {
+                'source_sequence': getattr(getattr(adapter, 'last_output', None), 'sequence', None),
+                'remaining_ns': remaining_ns,
+                'quiesce_policy_stream': quiesce_policy_stream,
+                'steady_ns': ack_wait_started_ns})
             acknowledged = await asyncio.to_thread(
                 wait_for_all_acked, Duration(nanoseconds=remaining_ns))
+            io.emit('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED', {
+                'acknowledged': acknowledged,
+                'elapsed_ns': io.now() - ack_wait_started_ns,
+                'quiesce_policy_stream': quiesce_policy_stream,
+                'steady_ns': io.now()})
             if acknowledged is not True:
                 raise TimeoutError('last Safety output was not acknowledged before close')
             output = copy.deepcopy(adapter.last_output)
@@ -3100,6 +3122,12 @@ async def drain_final_publication_before_close(
                     deadline_ns=deadline_ns, phase='latest POLICY application before close')
                 if application is zero_stream:
                     return None
+                io.emit('EXACT_POLICY_APPLICATION_JOINED_FOR_CLOSE', {
+                    'source_sequence': receipt.sequence,
+                    'final_publish_sequence': receipt.final_publish_sequence,
+                    'application_received_ns': application.get('received_ns'),
+                    'quiesce_policy_stream': quiesce_policy_stream,
+                    'steady_ns': io.now()})
                 if maintain_output_until_applied:
                     # Close the periodic selector at the first exact native
                     # application. Sleeping first leaves a timer window in

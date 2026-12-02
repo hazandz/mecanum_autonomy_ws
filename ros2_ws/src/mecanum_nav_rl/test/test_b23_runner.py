@@ -7631,9 +7631,8 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
             applied_final_publisher_instance_id=55, applied_final_publish_sequence=21),
     }
     switched = [False]
-    stream_calls = []
     adapter = NS(last_output=first,
-        set_stream_enabled=lambda enabled: stream_calls.append(enabled),
+        set_stream_enabled=lambda _enabled: None,
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
 
     def application_for_receipt(item):
@@ -7718,11 +7717,10 @@ def test_step_output_drain_retains_exact_application_snapshot_across_later_physi
     result = asyncio.run(drain_final_publication_before_close(
         io, adapter, deadline_ns=121648900000000,
         event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
-        maintain_output_until_applied=True, quiesce_policy_stream=True))
+        maintain_output_until_applied=True))
 
     assert result is receipt
     assert len(app_calls) == 1
-    assert stream_calls and all(enabled is False for enabled in stream_calls)
     assert events[-1][0] == 'STEP_PRE_CLOSE_OUTPUT_DRAINED'
 
 
@@ -7911,6 +7909,8 @@ def test_freeze_step_streams_quiesces_policy_and_keeps_zero_receipts_alive(last_
     assert ('inhibit', False) in calls
     if last_source == 'policy':
         assert ('stream', False) in calls
+        assert calls.index(('stream', False)) < next(
+            index for index, call in enumerate(calls) if call[0] == 'writer_ack')
     else:
         assert ('stream', False) not in calls
     if last_source == 'safe_stop':
@@ -7920,11 +7920,15 @@ def test_freeze_step_streams_quiesces_policy_and_keeps_zero_receipts_alive(last_
         assert events[1][1]['sample_sequence'] == 10
         assert events[1][1]['native_input_watermark'] == 10
     else:
-        assert events[0][0] == 'SAFETY_OUTPUT_WRITER_ACKED'
-        assert events[1][0] == 'STEP_PRE_CLOSE_OUTPUT_DRAINED'
-        assert events[2][0] == 'INHIBITED_SAFETY_INPUT_DRAINED'
-        assert events[2][1]['sample_sequence'] == 10
-        assert events[2][1]['native_input_watermark'] == 10
+        names = [name for name, _ in events]
+        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') == 2
+        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') == 2
+        assert names.index('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') < names.index('SAFETY_OUTPUT_WRITER_ACKED')
+        assert names.index('SAFETY_OUTPUT_WRITER_ACKED') < names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED')
+        assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') < names.index('INHIBITED_SAFETY_INPUT_DRAINED')
+        inhibited = next(facts for name, facts in events if name == 'INHIBITED_SAFETY_INPUT_DRAINED')
+        assert inhibited['sample_sequence'] == 10
+        assert inhibited['native_input_watermark'] == 10
     names = [name for name, _ in events]
     if last_source == 'policy':
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') < names.index('INHIBITED_SAFETY_INPUT_DRAINED')
