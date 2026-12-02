@@ -4768,15 +4768,15 @@ class TrainingWorkerIO:
                 self.safety_executor, 'wait_for_ready_callbacks', None)
             if original_ready_callbacks is not None:
                 def record_ready_callback(*args, **kwargs):
-                    for ready in original_ready_callbacks(*args, **kwargs):
-                        _handler, entity, node = ready
-                        callback = {'entity_type':type(entity).__name__,
-                            'node_name':node.get_name() if hasattr(node, 'get_name') else None}
-                        topic = getattr(entity, 'topic_name', None)
-                        if isinstance(topic, str):
-                            callback['topic'] = topic
-                        self._safety_executor_last_ready_callback = callback
-                        yield ready
+                    ready = original_ready_callbacks(*args, **kwargs)
+                    _handler, entity, node = ready
+                    callback = {'entity_type':type(entity).__name__,
+                        'node_name':node.get_name() if hasattr(node, 'get_name') else None}
+                    topic = getattr(entity, 'topic_name', None)
+                    if isinstance(topic, str):
+                        callback['topic'] = topic
+                    self._safety_executor_last_ready_callback = callback
+                    return ready
 
                 # Preserve the executor implementation and its callback groups;
                 # record only the entity returned by rclpy when a cycle exceeds

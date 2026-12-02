@@ -271,10 +271,10 @@ def test_safety_executor_slow_cycle_identifies_ready_entity(monkeypatch):
 
     class ReadyExecutor:
         def wait_for_ready_callbacks(self, *_args, **_kwargs):
-            yield (lambda: None, entity, node)
+            return (lambda: None, entity, node)
 
         def spin_once(self, *, timeout_sec):
-            next(self.wait_for_ready_callbacks(timeout_sec, None, lambda: False))
+            self.wait_for_ready_callbacks(timeout_sec, None, lambda: False)
             worker.stop_requested = True
 
     worker = NS(stop_requested=False, safety_executor_error=None,
