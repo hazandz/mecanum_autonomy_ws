@@ -7185,12 +7185,11 @@ class TrainingWorkerIO:
             adapter.set_policy_hold(not maintain_policy_output)
             if maintain_policy_output:
                 # The prior B1 transaction already proves one exact POLICY
-                # application. Freeze the selector now. If the final
-                # publisher reports that its last output was deferred at a
-                # scan cutoff, the drain below can briefly re-evaluate this
-                # same identity-bound command after that boundary.
-                adapter.set_stream_enabled(False)
-                self.emit('STEP_PRE_CLOSE_POLICY_SELECTOR_FROZEN', {
+                # application. Keep this same identity-bound command live
+                # until the newest final receipt has its own exact native
+                # application. The native watchdog is steady-time based and
+                # can expire while physics/status delivery catches up.
+                self.emit('STEP_PRE_CLOSE_POLICY_SELECTOR_RETAINED', {
                     'source_sequence': last_output.sequence,
                     'steady_ns': self.now()})
         # Keep the already-bound slot's SafetyInput fresh while the reliable
@@ -7227,17 +7226,12 @@ class TrainingWorkerIO:
                         step_index=last_output.sequence, identity=identity,
                         last_boundary_ns=retry_boundary[0])
 
-                def retry_frozen_policy_cutoff():
-                    retry_boundary[0] = self.retry_live_policy_cutoff_if_due(
-                        step_index=last_output.sequence, identity=identity,
-                        last_boundary_ns=retry_boundary[0], allow_frozen_retry=True)
             await drain_final_publication_before_close(
                 self, adapter, deadline_ns=deadline_ns,
                 event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
                 maintain_output_until_applied=maintain_policy_output,
-                retry_policy_cutoff=(retry_frozen_policy_cutoff
-                    if maintain_policy_output else retry_policy_cutoff),
-                output_frozen=maintain_policy_output)
+                retry_policy_cutoff=retry_policy_cutoff,
+                output_frozen=False)
             if maintain_policy_output:
                 adapter.set_policy_hold(True)
         elif already_zero_safe_stop:
@@ -7960,8 +7954,7 @@ class TrainingWorkerIO:
                 return row
         return None
 
-    def retry_live_policy_cutoff_if_due(self, *, step_index, identity, last_boundary_ns,
-                                        allow_frozen_retry=False):
+    def retry_live_policy_cutoff_if_due(self, *, step_index, identity, last_boundary_ns):
         """Re-evaluate the real Safety selector after a later publisher cutoff."""
         from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
@@ -8003,8 +7996,7 @@ class TrainingWorkerIO:
         with adapter.lock:
             life = self.ingress.lifecycle
             command = adapter.command
-            if ((not adapter.stream_enabled and not allow_frozen_retry)
-                    or (adapter.policy_hold and not allow_frozen_retry) or life is None
+            if (not adapter.stream_enabled or adapter.policy_hold or life is None
                     or (life.episode_generation, life.reset_epoch, life.runtime_generation) != tuple(identity)
                     or command is None or command.source != FinalIssuedCommandReceipt.SOURCE_POLICY
                     or command.sequence != step_index or command.source_instance_id != self.policy_source_id
@@ -8031,16 +8023,7 @@ class TrainingWorkerIO:
                     and (receipt.episode_generation, receipt.reset_epoch, receipt.runtime_generation) == tuple(identity)
                     and stamp_ns(receipt.header.stamp) > boundary):
                 return boundary
-            rearm_stream = not adapter.stream_enabled
-            if rearm_stream:
-                adapter.set_stream_enabled(True)
-                adapter.set_policy_hold(False)
-            try:
-                adapter.tick()
-            finally:
-                if rearm_stream:
-                    adapter.set_policy_hold(True)
-                    adapter.set_stream_enabled(False)
+            adapter.tick()
             self.emit('LIVE_POLICY_SAFETY_TICK_AFTER_CUTOFF', {
                 'step_index': step_index, 'boundary_ns': boundary,
                 'steady_ns': self.now(), 'ros_ns': self.ros_now()})

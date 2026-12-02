@@ -7928,8 +7928,8 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
     policy_application_ready_ns = [None]
     def policy_application_for_receipt(receipt):
         if last_source == 'policy':
-            assert not adapter.stream_enabled, (
-                'freeze the Safety selector before joining the exact POLICY application')
+            assert adapter.stream_enabled, (
+                'retain the same Safety command until its exact native application')
             calls.append(('policy_application', receipt.final_publish_sequence, clock.ns))
             if policy_application_ready_ns[0] is None:
                 policy_application_ready_ns[0] = clock.ns + 20_000_000
@@ -7980,9 +7980,10 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
     assert ('inhibit', False) in calls
     if last_source == 'policy':
         assert ('stream', False) in calls
-        assert calls.index(('stream', False)) < next(
+        assert next(
             index for index, call in enumerate(calls)
-            if call[0] == 'policy_application_ready' and call[1] == 20)
+            if call[0] == 'policy_application_ready' and call[1] == 20
+        ) < calls.index(('stream', False))
         assert not retry_stream_states
     else:
         assert ('stream', False) not in calls
@@ -7994,7 +7995,7 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
         assert events[1][1]['native_input_watermark'] == 10
     else:
         names = [name for name, _ in events]
-        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') == 1
+        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') == 2
         assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') == names.count(
             'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED')
         assert names.index('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') < names.index('SAFETY_OUTPUT_WRITER_ACKED')
@@ -12283,46 +12284,6 @@ def test_live_cutoff_retry_handles_safety_defer_without_publisher_event():
     assert ticks == []
 
 
-def test_live_cutoff_retry_temporarily_rearms_frozen_policy_selector():
-    from builtin_interfaces.msg import Time
-    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
-    io = object.__new__(TrainingWorkerIO)
-    stream_states, tick_states = [], []
-    io.events = [('SAFETY_OUTPUT_DEFERRED_AT_SCAN_CUTOFF',
-        {'ros_ns':200, 'steady_ns':1000})]
-    io._final_policy_publication_events = []
-    io._final_policy_deferral_for = lambda **_: None
-    io.ros_now, io.now = lambda:201, lambda:1100
-    io.policy_source_id = 31
-    io.descriptor = {'run_id':'run', 'invocation_id':'inv'}
-    io.ingress = NS(lifecycle=NS(episode_generation=1, reset_epoch=2, runtime_generation=3))
-    io.final = NS(publisher_instance_id=34, publication_for_source_sequence=lambda **_:None)
-    io.emit = lambda *_args:None
-    command = CommandEnvelope()
-    command.source, command.source_instance_id, command.sequence = command.SOURCE_POLICY, 31, 7
-    command.episode_generation, command.reset_epoch, command.runtime_generation = 1, 2, 3
-    command.header.stamp = Time(nanosec=199)
-    adapter = NS(lock=threading.RLock(), stream_enabled=False, policy_hold=True,
-        _last_deferred_scan_cutoff_ns=200, scan_period_ns=100,
-        node=NS(get_clock=lambda:NS(now=lambda:NS(nanoseconds=201))),
-        command=command, last_output=command)
-    def set_stream_enabled(enabled):
-        adapter.stream_enabled = enabled
-        stream_states.append(enabled)
-    def set_policy_hold(hold):
-        adapter.policy_hold = hold
-    def tick(): tick_states.append(adapter.stream_enabled)
-    adapter.set_stream_enabled, adapter.set_policy_hold, adapter.tick = (
-        set_stream_enabled, set_policy_hold, tick)
-    io.safety = NS(local_training=adapter)
-    assert io.retry_live_policy_cutoff_if_due(step_index=7, identity=(1,2,3),
-        last_boundary_ns=100, allow_frozen_retry=True) == 200
-    assert stream_states == [True, False]
-    assert tick_states == [True]
-    assert adapter.stream_enabled is False
-    assert adapter.policy_hold is True
-
-
 def test_live_cutoff_retry_does_not_duplicate_new_safety_output():
     import copy
     from builtin_interfaces.msg import Time
@@ -12485,8 +12446,8 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
     async def drain(io, current, **kwargs):
         assert current.last_output is policy
         assert current.policy_hold is False
-        assert ('stream', False) in calls
-        assert kwargs.get('output_frozen') is True
+        assert ('stream', False) not in calls
+        assert kwargs.get('output_frozen') is False
         assert kwargs.get('quiesce_policy_stream', False) is False
         raise DrainReached
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
@@ -12495,7 +12456,7 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
     assert 'timer-emitted-zero' not in calls
 
 
-def test_freeze_step_rearms_only_for_post_cutoff_policy_retry(monkeypatch):
+def test_freeze_step_keeps_policy_live_until_output_drain(monkeypatch):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
     import mecanum_nav_rl.runtime_simulation.b23_runner as runner
     value, clock = worker()
@@ -12516,24 +12477,19 @@ def test_freeze_step_rearms_only_for_post_cutoff_policy_retry(monkeypatch):
     value.safety = NS(local_training=adapter)
     value.ingress.pending_ack = None
     def retry(**kwargs):
-        assert adapter.stream_enabled is False
-        assert kwargs['allow_frozen_retry'] is True
-        adapter.set_stream_enabled(True)
-        adapter.tick()
-        adapter.set_stream_enabled(False)
+        assert adapter.stream_enabled is True
         calls.append(kwargs)
         return 200
     value.retry_live_policy_cutoff_if_due = retry
     class DrainReached(Exception):
         pass
     async def drain(_io, _adapter, **kwargs):
-        assert kwargs.get('output_frozen') is True
+        assert kwargs.get('output_frozen') is False
         assert callable(kwargs.get('retry_policy_cutoff'))
         kwargs['retry_policy_cutoff']()
-        assert adapter.stream_enabled is False
+        assert adapter.stream_enabled is True
         raise DrainReached
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
     with pytest.raises(DrainReached):
         asyncio.run(value.freeze_step_streams(deadline_ns=clock.ns + 1_000_000_000))
-    assert calls == [('stream', False), ('stream', True), ('tick',), ('stream', False),
-        {'step_index':7, 'identity':(1,2,3), 'last_boundary_ns':0, 'allow_frozen_retry':True}]
+    assert calls == [('tick',), {'step_index':7, 'identity':(1,2,3), 'last_boundary_ns':0}]
