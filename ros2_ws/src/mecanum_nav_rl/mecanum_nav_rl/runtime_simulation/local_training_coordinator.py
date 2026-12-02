@@ -747,10 +747,24 @@ class LocalTrainingB1Adapter:
     def _observe_contact(self, cutoff_ns):
         from mecanum_nav_rl_interfaces.msg import SimulationContactState
         from mecanum_nav_rl.simulation.contact_latch import ContactFact
-        for pair in self.ingress.physics_pairs:
-            if pair.stamp_ns > cutoff_ns or pair.iteration <= self.last_contact_iteration:
-                continue
-            if self.last_contact_iteration and pair.iteration != self.last_contact_iteration + 1:
+        pairs = self.ingress.physics_pairs
+        if not pairs:
+            return
+        # B1's exact scan/backend join identifies the cutoff iteration. Walk
+        # only the contiguous, previously unobserved iterations up to that
+        # point; scanning the full retained physics window on every commit
+        # made contact continuity work grow with soak duration.
+        cutoff_pairs = self.ingress.physics_pairs_at(cutoff_ns)
+        if len(cutoff_pairs) != 1:
+            raise ValueError('contact cutoff has no unique joined physics pair')
+        target_iteration = cutoff_pairs[0].iteration
+        if target_iteration <= self.last_contact_iteration:
+            return
+        first_iteration = (self.last_contact_iteration + 1
+                           if self.last_contact_iteration else pairs[0].iteration)
+        for iteration in range(first_iteration, target_iteration + 1):
+            pair = self.ingress.physics_pair_for_iteration(iteration)
+            if pair is None:
                 raise ValueError('contact coverage history has a physics gap')
             status = deserialize_message(pair.backend_bytes, SimulationContactState)
             healthy = (status.contact_source_healthy and status.coverage_complete
@@ -760,7 +774,7 @@ class LocalTrainingB1Adapter:
                 f'{status.backend_instance_id}:{status.status_sequence}', status.status_sequence,
                 status.contact_active, healthy)
             result = self.contact.observe(fact)
-            self.last_contact_iteration = pair.iteration
+            self.last_contact_iteration = iteration
             if not result.accepted:
                 raise ValueError('contact source continuity invalid: ' + str(result.reason))
 
@@ -942,7 +956,15 @@ class LocalTrainingB1Adapter:
             received = application_received.get(receipt.final_publish_sequence)
             if raw is None or type(received) is not int:
                 continue
-            applied = deserialize_message(raw, SimulationContactState)
+            decoded = getattr(self, '_goal_application_decode_cache', None)
+            sequence = receipt.final_publish_sequence
+            if decoded is None:
+                applied = deserialize_message(raw, SimulationContactState)
+            else:
+                applied = decoded.get(sequence)
+                if applied is None:
+                    applied = deserialize_message(raw, SimulationContactState)
+                    decoded[sequence] = applied
             applied_stamp = stamp_ns(applied.applied_sim_stamp)
             if (not applied.applied_receipt_valid or applied.local_zero_override
                     or applied.paused or applied.fault_flags != 0
@@ -1042,6 +1064,10 @@ class LocalTrainingB1Adapter:
         source = self.ingress
         reset_prior = not health_continuous
         samples = []
+        # Application payloads are immutable per receipt. Reuse their decode
+        # across historical scan cutoffs in this commit, while re-running each
+        # cutoff's freshness and identity validation independently.
+        self._goal_application_decode_cache = {}
         if health_continuous:
             if prior_state is not None and prior_state.last_ros_ns is not None:
                 lower_ns = prior_state.last_ros_ns
@@ -1189,6 +1215,7 @@ class LocalTrainingB1Adapter:
                     continue
                 samples.append(sample)
         samples.append(final_sample)
+        self._goal_application_decode_cache = None
         if any(left.timestamp_ns >= right.timestamp_ns
                for left, right in zip(samples, samples[1:])):
             raise ValueError('goal settle samples are not strictly ordered')

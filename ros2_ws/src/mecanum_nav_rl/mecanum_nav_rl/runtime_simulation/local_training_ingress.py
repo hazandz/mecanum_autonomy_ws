@@ -130,6 +130,11 @@ class LocalTrainingIngress:
         # scanning the 4096-entry history for every cutoff starves the live
         # receive path and can evict the exact noisy sample being joined.
         self._physics_pairs_by_stamp = {}
+        # Contact continuity consumes pairs strictly by physics iteration.
+        # A separate immutable-value index lets each B1 step visit only the
+        # new iterations since its previous cutoff instead of rescanning the
+        # entire accumulated history.
+        self._physics_pairs_by_iteration = {}
         self._sample_sequence = 0
         self.last_published_admission_state = None
         self.last_published_sample_sequence = 0
@@ -627,19 +632,29 @@ class LocalTrainingIngress:
         indexed = getattr(self, '_physics_pairs_by_stamp', None)
         if not isinstance(indexed, dict):
             indexed = self._physics_pairs_by_stamp = {}
+        iteration_index = getattr(self, '_physics_pairs_by_iteration', None)
+        if not isinstance(iteration_index, dict):
+            iteration_index = self._physics_pairs_by_iteration = {}
         if stamp in indexed:
             self._fail('duplicate joined physics pair source stamp')
+        if pair.iteration in iteration_index:
+            self._fail('duplicate joined physics pair iteration')
         capacity = self.physics_pairs.maxlen
         if capacity is not None and len(self.physics_pairs) >= capacity:
             expired = self.physics_pairs.popleft()
             indexed.pop(expired.stamp_ns, None)
+            iteration_index.pop(expired.iteration, None)
         self.physics_pairs.append(pair)
         indexed[stamp] = pair
+        iteration_index[pair.iteration] = pair
 
     def _clear_physics_pair_index(self):
         indexed = getattr(self, '_physics_pairs_by_stamp', None)
         if isinstance(indexed, dict):
             indexed.clear()
+        iteration_index = getattr(self, '_physics_pairs_by_iteration', None)
+        if isinstance(iteration_index, dict):
+            iteration_index.clear()
 
     def physics_pairs_at(self, stamp):
         """Return pairs at one exact stamp without scanning production history."""
@@ -650,6 +665,15 @@ class LocalTrainingIngress:
         # Compatibility for narrow offline fixtures that replace the deque
         # directly; production callbacks keep the index and deque in lockstep.
         return tuple(pair for pair in self.physics_pairs if pair.stamp_ns == stamp)
+
+    def physics_pair_for_iteration(self, iteration):
+        """Return one retained pair by its exact contiguous physics iteration."""
+        indexed = getattr(self, '_physics_pairs_by_iteration', None)
+        if isinstance(indexed, dict) and len(indexed) == len(self.physics_pairs):
+            return indexed.get(iteration)
+        # Compatibility for isolated fixtures that directly replace the deque.
+        return next((pair for pair in self.physics_pairs
+                     if pair.iteration == iteration), None)
 
     def snapshot_for_b1_commit(self):
         """Copy callback-owned containers briefly so B1 can compute without blocking ingress."""

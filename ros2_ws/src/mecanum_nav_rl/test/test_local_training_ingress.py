@@ -847,7 +847,12 @@ def test_b1_contact_continuity_survives_cutoff_after_more_than_old_pair_window(s
 
     assert len(f.ingress.physics_pairs) == 113
     assert f.ingress.physics_pairs[0].iteration == 1
+    looked_up = []
+    lookup = f.ingress.physics_pair_for_iteration
+    f.ingress.physics_pair_for_iteration = lambda iteration: (
+        looked_up.append(iteration) or lookup(iteration))
     chain.b1._observe_contact(f.clock.ros)
+    assert looked_up == list(range(2, 114))
     assert chain.b1.last_contact_iteration == 113
     assert chain.b1.contact.state.source_healthy is True
     assert chain.b1.contact.state.contact_active is False

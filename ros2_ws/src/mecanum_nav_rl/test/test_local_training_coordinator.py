@@ -509,7 +509,7 @@ def test_goal_settle_window_skips_missing_cutoff_when_valid_cadence_is_within_li
     assert any(name == 'GOAL_SETTLE_SAMPLE_GAP' for name, _ in events)
 
 
-def test_goal_settle_selects_only_a_fresh_applied_zero_receipt_under_override():
+def test_goal_settle_selects_only_a_fresh_applied_zero_receipt_under_override(monkeypatch):
     """The production selector uses pinned native application bytes, not a fabricated flag."""
     from rclpy.serialization import serialize_message
     from mecanum_nav_rl_interfaces.msg import SimulationContactState
@@ -550,7 +550,20 @@ def test_goal_settle_selects_only_a_fresh_applied_zero_receipt_under_override():
         identity=SimpleNamespace(session_id='bound-session', config_hash='a'*64,
                                  backend_instance_id=13), final_publisher_id=11)
     adapter.ingress = source
+    import mecanum_nav_rl.runtime_simulation.local_training_coordinator as coordinator
+    original_deserialize = coordinator.deserialize_message
+    decoded_types = []
+    def count_status_decode(raw, message_type):
+        if message_type is SimulationContactState:
+            decoded_types.append(message_type)
+        return original_deserialize(raw, message_type)
+    monkeypatch.setattr(coordinator, 'deserialize_message', count_status_decode)
+    adapter._goal_application_decode_cache = {}
     candidate = adapter._goal_settle_zero_receipt_candidate(1_100_000_000, identity)
+    repeated = adapter._goal_settle_zero_receipt_candidate(1_100_000_000, identity)
+    assert repeated == candidate
+    assert len(decoded_types) == 1
+    adapter._goal_application_decode_cache = None
     assert candidate == (receipt, 1_020_000_000, 2_020_000_000)
     selected = adapter._goal_settle_zero_receipt_at_cutoff({
         'cutoff':1_100_000_000, 'ros_now':1_100_000_000,
