@@ -7859,6 +7859,51 @@ def test_step_close_checks_cutoff_during_frozen_writer_ack_fence():
     assert calls[:3] == [('stream', False), 'ack', 'retry']
 
 
+def test_reset_path_joins_committed_policy_before_reopening_safe_stop(monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    value, clock = worker()
+    events = []
+    policy = NS(source=CommandEnvelope.SOURCE_POLICY, sequence=7,
+        episode_generation=1, reset_epoch=2, runtime_generation=3)
+    adapter = NS(lock=threading.RLock(), last_output=policy, policy_hold=False,
+        stream_enabled=True,
+        set_policy_hold=lambda hold: (events.append(('hold', hold)),
+            setattr(adapter, 'policy_hold', hold)),
+        set_stream_enabled=lambda enabled: (events.append(('stream', enabled)),
+            setattr(adapter, 'stream_enabled', enabled)))
+    value.retry_live_policy_cutoff_if_due = lambda **kwargs: (
+        events.append(('retry', kwargs)) or kwargs['last_boundary_ns'])
+
+    async def joined(io, selected_adapter, **kwargs):
+        assert selected_adapter is adapter
+        assert kwargs['maintain_output_until_applied'] is True
+        assert kwargs['deadline_ns'] <= clock.ns + 90_000_000
+        kwargs['retry_policy_cutoff']()
+        events.append(('joined', kwargs['event_name']))
+
+    monkeypatch.setattr(runner_module, 'drain_final_publication_before_close', joined)
+    assert asyncio.run(runner_module.drain_policy_before_safe_stop(
+        value, adapter, deadline_ns=clock.ns+1_000_000_000)) is True
+    assert [event[0] for event in events] == ['retry', 'joined', 'hold', 'stream']
+    assert events[2:] == [('hold', True), ('stream', True)]
+    assert events[0][1]['step_index'] == 7
+    assert events[0][1]['identity'] == (1, 2, 3)
+    assert events[0][1]['resume_quiesced_selector'] is True
+
+
+def test_reset_path_does_not_drain_when_latest_output_is_already_safe_stop():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    value, clock = worker()
+    events = []
+    adapter = NS(lock=threading.RLock(),
+        last_output=NS(source=CommandEnvelope.SOURCE_SAFE_STOP),
+        set_policy_hold=lambda hold: events.append(('hold', hold)),
+        set_stream_enabled=lambda enabled: events.append(('stream', enabled)))
+    assert asyncio.run(runner_module.drain_policy_before_safe_stop(
+        value, adapter, deadline_ns=clock.ns+1_000_000_000)) is False
+    assert events == []
+
+
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
 def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_source):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput

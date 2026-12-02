@@ -3326,6 +3326,44 @@ async def drain_final_publication_before_close(
     return receipt
 
 
+async def drain_policy_before_safe_stop(io, adapter, *, deadline_ns,
+        event_name='POLICY_OUTPUT_DRAINED_BEFORE_SAFE_STOP'):
+    """Join the latest committed POLICY before a reset/task path selects zero.
+
+    ``freeze_step_streams`` covers the next POLICY slot. A reset can follow a
+    committed step directly, though, and its initial ``freeze_zero`` would
+    otherwise let a SAFE_STOP overtake a final POLICY receipt still in flight.
+    Keep this close inside the unchanged native watchdog budget.
+    """
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+
+    with adapter.lock:
+        output = copy.deepcopy(adapter.last_output)
+    if (output is None or output.source != CommandEnvelope.SOURCE_POLICY):
+        return False
+    identity = (output.episode_generation, output.reset_epoch,
+        output.runtime_generation)
+    retry_boundary = [0]
+
+    def retry_policy_cutoff():
+        retry_boundary[0] = io.retry_live_policy_cutoff_if_due(
+            step_index=output.sequence, identity=identity,
+            last_boundary_ns=retry_boundary[0], resume_quiesced_selector=True)
+
+    await drain_final_publication_before_close(
+        io, adapter, deadline_ns=min(deadline_ns, io.now()+90_000_000),
+        event_name=event_name, maintain_output_until_applied=True,
+        retry_policy_cutoff=retry_policy_cutoff)
+    adapter.set_policy_hold(True)
+    # ``freeze_zero`` needs a live real Safety tick to select the closing
+    # SAFE_STOP. Reopen only after the exact POLICY application was joined.
+    adapter.set_stream_enabled(True)
+    io.emit(event_name, {'source_sequence': output.sequence,
+        'identity': list(identity), 'policy_application_joined': True,
+        'steady_ns': io.now()})
+    return True
+
+
 R02G_PRE_CLOSE_RECEIPT_JOIN_NS = 90_000_000
 
 
@@ -6787,6 +6825,8 @@ class TrainingWorkerIO:
         from mecanum_nav_rl.simulation.local_training_reset import LocalTrainingResetAdapter
         started = self.now()
         deadline = min(self.deadline_ns, started + 15_000_000_000)
+        await drain_policy_before_safe_stop(self, self.safety.local_training,
+            deadline_ns=deadline)
         w0 = await self.freeze_zero(deadline_ns=min(deadline, started + 5_000_000_000))
         self.emit('RESET_W0', {'publish_sequence': w0.final_publish_sequence,
             'safe_stop_sequence': w0.source_sequence, 'steady_ns': self.now(), 'reset_deadline_ns': deadline})
