@@ -4249,7 +4249,8 @@ class TrainingWorkerIO:
                 lock_acquired_ns, lock_cpu_acquired_ns = time.monotonic_ns(), time.thread_time_ns()
                 if name in {'FAULT_HOOK_EXTERNAL_PAUSE_AFTER_W1','RESET_POSE_MUTATION_ARMED',
                             'B1_RESET_STARTED','B1_RESET_COMMITTED','RESET_COMPLETE',
-                            'SAFETY_REJECTED','SAFETY_INPUT_REJECTED','b1_transition_committed',
+                            'SAFETY_REJECTED','SAFETY_INPUT_REJECTED',
+                            'SAFETY_OUTPUT_DEFERRED_AT_SCAN_CUTOFF','b1_transition_committed',
                             'NATIVE_APPLICATION_JOINED',
                             'B23_R04_NOISY_ODOMETRY_DROPPED',
                             'B23_R04_DELIVERY_DELAY_SCHEDULED','B23_R04_DELIVERY_DELAYED_CALLBACK',
@@ -7689,6 +7690,29 @@ class TrainingWorkerIO:
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
         row = self._final_policy_deferral_for(
             step_index=step_index, identity=identity, after_boundary_ns=last_boundary_ns)
+        adapter = self.safety.local_training
+        local_boundary = getattr(adapter, '_last_deferred_scan_cutoff_ns', None)
+        if (type(local_boundary) is int and local_boundary > last_boundary_ns
+                and (row is None or local_boundary > row['facts']['boundary_ns'])):
+            event_lock = getattr(self, '_emit_lock', None)
+            if event_lock is None:
+                event_snapshot = tuple(getattr(self, 'events', ()))
+            else:
+                with event_lock:
+                    event_snapshot = tuple(self.events)
+            for name, facts in reversed(event_snapshot):
+                ros_ns = facts.get('ros_ns')
+                period_ns = getattr(adapter, 'scan_period_ns', 0)
+                event_boundary = facts.get('crossed_boundary_ns')
+                if (event_boundary is None and type(ros_ns) is int
+                        and type(period_ns) is int and period_ns > 0):
+                    event_boundary = (ros_ns // period_ns) * period_ns
+                if (name == 'SAFETY_OUTPUT_DEFERRED_AT_SCAN_CUTOFF'
+                        and event_boundary == local_boundary
+                        and type(facts.get('steady_ns')) is int):
+                    row = {'facts':{'boundary_ns':local_boundary},
+                        'collected_ns':facts['steady_ns']}
+                    break
         if row is None:
             return last_boundary_ns
         boundary = row['facts']['boundary_ns']
@@ -7696,7 +7720,6 @@ class TrainingWorkerIO:
             return last_boundary_ns
         if self._policy_publication_after_deferral(row, step_index=step_index, identity=identity):
             return boundary
-        adapter = self.safety.local_training
         if (self.ros_now() <= boundary
                 or adapter.node.get_clock().now().nanoseconds <= boundary):
             return last_boundary_ns
