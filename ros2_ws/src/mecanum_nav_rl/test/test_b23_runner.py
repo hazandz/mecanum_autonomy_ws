@@ -7971,7 +7971,7 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
         assert events[1][1]['native_input_watermark'] == 10
     else:
         names = [name for name, _ in events]
-        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') == 2
+        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') == 1
         assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') == names.count(
             'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED')
         assert names.index('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') < names.index('SAFETY_OUTPUT_WRITER_ACKED')
@@ -12463,7 +12463,7 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
         assert current.last_output is policy
         assert current.policy_hold is False
         assert ('stream', False) in calls
-        assert kwargs.get('output_frozen') is False
+        assert kwargs.get('output_frozen') is True
         assert kwargs.get('quiesce_policy_stream', False) is False
         raise DrainReached
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
@@ -12504,7 +12504,7 @@ def test_freeze_step_rearms_only_for_post_cutoff_policy_retry(monkeypatch):
     class DrainReached(Exception):
         pass
     async def drain(_io, _adapter, **kwargs):
-        assert kwargs.get('output_frozen') is False
+        assert kwargs.get('output_frozen') is True
         assert callable(kwargs.get('retry_policy_cutoff'))
         kwargs['retry_policy_cutoff']()
         assert adapter.stream_enabled is False

@@ -7238,7 +7238,7 @@ class TrainingWorkerIO:
                 maintain_output_until_applied=maintain_policy_output,
                 retry_policy_cutoff=(retry_frozen_policy_cutoff
                     if maintain_policy_output else retry_policy_cutoff),
-                output_frozen=False)
+                output_frozen=maintain_policy_output)
             if maintain_policy_output:
                 adapter.set_policy_hold(True)
         elif already_zero_safe_stop:
