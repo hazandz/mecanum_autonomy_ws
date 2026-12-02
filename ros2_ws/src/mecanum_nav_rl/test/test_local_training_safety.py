@@ -165,6 +165,15 @@ def local_adapter():
 def test_local_safety_preserves_issuance_and_both_ttl_clocks(local_adapter):
     f = local_adapter; a = f.adapter
     assert a.tick().source == f.candidate.SOURCE_SAFE_STOP
+    phase_timing = a.last_tick_phase_timing
+    assert set(phase_timing) == {
+        'accepted_publish_wall_ns', 'safety_state_publish_wall_ns',
+        'safety_event_emit_wall_ns', 'tick_total_wall_ns'}
+    assert all(type(value) is int and value >= 0 for value in phase_timing.values())
+    assert phase_timing['tick_total_wall_ns'] >= sum(
+        phase_timing[key] for key in (
+            'accepted_publish_wall_ns', 'safety_state_publish_wall_ns',
+            'safety_event_emit_wall_ns'))
     for _ in range(4):
         f.advance(); command = a.tick()
         assert command.source == command.SOURCE_POLICY, f.state[-1].intervention_reasons
@@ -837,7 +846,7 @@ slow = [(event, fields) for event, fields in events if event == 'SAFETY_TIMER_CA
 assert len(slow) == 1 and slow[0][1] == {
     'clock':'steady', 'started_ns':200_000_000, 'completed_ns':225_000_000,
     'callback_wall_ns':25_000_000, 'callback_thread_cpu_ns':1000,
-    'period_ns':20_000_000}
+    'period_ns':20_000_000, 'tick_phase_timing':None}
 
 # Exercise the real main() branch with fake ROS/executor boundaries. LOCAL_TRAINING
 # gets a dedicated worker for its mutually-exclusive steady timer group; NAV2 keeps

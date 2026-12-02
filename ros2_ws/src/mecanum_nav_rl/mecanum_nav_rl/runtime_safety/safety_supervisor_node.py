@@ -64,6 +64,7 @@ class SafetySupervisorNode(Node):
             self._local_training_last_timer_ns = None
             self._local_training_last_callback_wall_ns = None
             self._local_training_last_callback_cpu_ns = None
+            self._local_training_last_tick_phase_timing = None
             self._local_training_callback_stats_lock = threading.Lock()
             self._local_training_callback_stats = {}
             # Admission và candidate phải tới Safety trong cửa sổ watchdog
@@ -251,6 +252,8 @@ class SafetySupervisorNode(Node):
                 'callback_wall_ns': callback_wall_ns,
                 'callback_thread_cpu_ns': callback_cpu_ns,
                 'period_ns': self.local_training.safety_period_ns,
+                'tick_phase_timing': getattr(
+                    self.local_training, 'last_tick_phase_timing', None),
             })
 
     def _start_local_training_periodic_timer(self) -> None:
@@ -457,6 +460,7 @@ class LocalTrainingSafetyAdapter:
         self._last_deferred_scan_cutoff_ns = None
         self.publish_state = None
         self.last_output = None
+        self.last_tick_phase_timing = None
         self.expected_extrinsic = (tuple(self.context['sensor']['extrinsic_xyz_m']),
                                    tuple(self.context['sensor']['extrinsic_rpy_rad']))
         if self.expected_extrinsic[1] != (0., 0., 0.):
@@ -847,7 +851,9 @@ class LocalTrainingSafetyAdapter:
 
     def tick(self):
         import copy
+        import time
         from mecanum_nav_rl.safety.command_safety_core import VelocityCommand, limit_motion_command
+        tick_started_ns = time.monotonic_ns()
         with self.lock:
             ros_ns = self.node.get_clock().now().nanoseconds
             now = self.now()
@@ -1004,7 +1010,9 @@ class LocalTrainingSafetyAdapter:
                 if self.life is not None:
                     (envelope.episode_generation, envelope.reset_epoch,
                      envelope.runtime_generation) = self.identity(self.life)
+            accepted_publish_started_ns = time.monotonic_ns()
             self.node._accepted_pub.publish(envelope)
+            accepted_publish_completed_ns = time.monotonic_ns()
             self.last_output = copy.deepcopy(envelope)
             state = SafetyState()
             state.header.stamp = self.node.get_clock().now().to_msg()
@@ -1020,6 +1028,7 @@ class LocalTrainingSafetyAdapter:
                 self.node._state_pub.publish(state)
             else:
                 self.publish_state(state)
+            state_publish_completed_ns = time.monotonic_ns()
             candidate = self.command
             self.emit('SAFETY_ACCEPTED' if accepted else 'SAFETY_REJECTED', {
                 'steady_ns': now, 'ros_ns': ros_ns, 'sequence': envelope.sequence,
@@ -1028,4 +1037,14 @@ class LocalTrainingSafetyAdapter:
                 'candidate_source': candidate.source if candidate is not None else None,
                 'candidate_source_instance_id': (
                     candidate.source_instance_id if candidate is not None else None)})
+            event_completed_ns = time.monotonic_ns()
+            self.last_tick_phase_timing = {
+                'accepted_publish_wall_ns': (
+                    accepted_publish_completed_ns - accepted_publish_started_ns),
+                'safety_state_publish_wall_ns': (
+                    state_publish_completed_ns - accepted_publish_completed_ns),
+                'safety_event_emit_wall_ns': (
+                    event_completed_ns - state_publish_completed_ns),
+                'tick_total_wall_ns': event_completed_ns - tick_started_ns,
+            }
             return envelope
