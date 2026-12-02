@@ -7599,6 +7599,70 @@ def test_final_output_drain_resnapshots_same_sequence_after_writer_ack():
     assert selected == [260_000_000, 260_000_000, 260_000_000]
 
 
+def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_output():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+
+    def output(sequence, stamp_ns):
+        return NS(source=CommandEnvelope.SOURCE_POLICY, source_instance_id=44,
+            sequence=sequence, episode_generation=1, reset_epoch=2, runtime_generation=3,
+            header=NS(frame_id='base_link', stamp=NS(sec=1, nanosec=stamp_ns)),
+            twist=NS(linear=NS(x=.1, y=0., z=0.),
+                angular=NS(x=0., y=0., z=0.)))
+
+    def receipt(sequence, publish_sequence, stamp_ns):
+        value = FinalIssuedCommandReceipt()
+        value.header.frame_id = 'base_link'
+        value.header.stamp.sec = 1
+        value.header.stamp.nanosec = stamp_ns
+        value.source = CommandEnvelope.SOURCE_POLICY
+        value.source_instance_id = 44
+        value.sequence = sequence
+        value.final_publisher_instance_id = 55
+        value.final_publish_sequence = publish_sequence
+        value.final_command.linear.x = .1
+        return value
+
+    first, inflight = output(7, 260_000_000), output(8, 270_000_000)
+    receipts = {7:receipt(7, 20, 260_000_000), 8:receipt(8, 21, 270_000_000)}
+    states = {
+        20:NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
+            applied_final_publisher_instance_id=55, applied_final_publish_sequence=20),
+        21:NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
+            applied_final_publisher_instance_id=55, applied_final_publish_sequence=21),
+    }
+    switched = [False]
+    stream_calls = []
+    adapter = NS(last_output=first,
+        set_stream_enabled=lambda enabled: stream_calls.append(enabled),
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
+
+    def application_for_receipt(item):
+        application = {'state':states[item.final_publish_sequence], 'received_ns':item.final_publish_sequence}
+        if item.final_publish_sequence == 20 and not switched[0]:
+            # A timer callback that had already entered publish completes
+            # after the stream is disabled and leaves one newer output to join.
+            adapter.last_output = inflight
+            switched[0] = True
+        return application
+
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        value = predicate()
+        if value is None:
+            raise AssertionError(f'unexpected wait in {phase}')
+        return value
+
+    io = NS(now=lambda:100, final=NS(publisher_instance_id=55,
+        latest_publication_for_output=lambda item:receipts[item.sequence]),
+        ingress=NS(policy_application_for_receipt=application_for_receipt),
+        emit=lambda *_args:None, until=until, pause=asyncio.sleep)
+    result = asyncio.run(drain_final_publication_before_close(
+        io, adapter, deadline_ns=1_000_000_000,
+        maintain_output_until_applied=True))
+
+    assert result.final_publish_sequence == 21
+    assert stream_calls == [False, False]
+
+
 def test_step_close_keeps_zero_stream_when_policy_expires_during_receipt_join():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
 

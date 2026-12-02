@@ -3089,12 +3089,15 @@ async def drain_final_publication_before_close(
             receipt = newest
         if maintain_output_until_applied:
             # Stop only after the latest selected output has an exact native
-            # application. If a timer tick won the handoff, re-open the stream
-            # and join that newer output before allowing SAFE_STOP to follow.
+            # application. A timer callback already in flight can win this
+            # handoff and publish one newer output after the acknowledgement.
+            # Keep the stream closed while joining that output; reopening it
+            # here can generate an unbounded series of same-step POLICY
+            # publications, delaying the closing SAFE_STOP until the native
+            # 100 ms watchdog expires.
             adapter.set_stream_enabled(False)
             frozen_output = copy.deepcopy(adapter.last_output)
             if output_identity(frozen_output) != output_identity(output):
-                adapter.set_stream_enabled(True)
                 continue
         break
     if not isinstance(application, dict) or application.get('state') is None:
