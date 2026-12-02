@@ -8888,13 +8888,6 @@ class TrainingWorkerIO:
                     'completed_ns': self.now(), 'deadline_ns': deadline, 'cutoff_ns': cutoff})
                 if self.now() >= deadline:
                     raise TimeoutError('completion evidence published after step deadline')
-                # Close the committed POLICY slot here, while its original
-                # step deadline is still active. The close path joins the
-                # latest real POLICY application, inhibits admission, and
-                # obtains an applied SAFE_STOP before returning to callers.
-                # This prevents periodic re-publication of a committed action
-                # from aging into an unsafe watchdog gap between task steps.
-                await self.freeze_step_streams(deadline_ns=deadline)
                 return transition
             await self.pause(min(0.002, max(0., (deadline - self.now()) / 1e9)))
         raise TimeoutError('POLICY step missing facts before deadline: ' + str(last_pending))

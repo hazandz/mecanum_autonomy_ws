@@ -8469,16 +8469,6 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     from mecanum_nav_rl.runtime_simulation.local_training_coordinator import BackendControlAck, B1SnapshotPending
     from rclpy.serialization import serialize_message
     value, clock = worker()
-    actual_freeze_step_streams = value.freeze_step_streams
-    freeze_step_calls = [0]
-    async def freeze_step_streams(*, deadline_ns):
-        freeze_step_calls[0] += 1
-        if freeze_step_calls[0] == 1:
-            return await actual_freeze_step_streams(deadline_ns=deadline_ns)
-        history.append(('stream', False))
-        history.append(('STEP_PRE_CLOSE_OUTPUT_DRAINED', {
-            'event_name':'STEP_PRE_CLOSE_OUTPUT_DRAINED', 'deadline_ns':deadline_ns}))
-    value.freeze_step_streams = freeze_step_streams
     def no_live_deferral(**kwargs):
         assert kwargs['identity'] == (1, 2, 3)
         return None
@@ -8637,11 +8627,6 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     value.read_native_input_watermark = read_watermark
     def emit(event, facts):
         history.append((event, facts))
-        if event == 'POLICY_STEP_COMPLETE':
-            adapter.last_output = NS(source=CommandEnvelope.SOURCE_POLICY,
-                source_instance_id=33, sequence=1,
-                episode_generation=1, reset_epoch=2, runtime_generation=3,
-                header=NS(stamp=NS(sec=1, nanosec=100_000_000)))
         if event == 'POLICY_STEP_COMPLETE' and timing == 'late_publish':
             clock.ns = b1_begin_times[0] + 2_000_000_001
     value.emit = emit
@@ -8718,7 +8703,6 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         if (receipt.final_publish_sequence == 3
             and value.ingress.backend_state.applied_final_publish_sequence == 3
             and value.ingress.backend_state.applied_receipt_valid) else None)
-    value.ingress.policy_application_for_receipt = value.ingress.application_for_receipt
     from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
     value.ingress.receipt_for_publication_sequence = lambda sequence: NS(
         source=ReceiptSource.SAFE_STOP, final_publish_sequence=sequence,
@@ -8897,7 +8881,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         assert refresh is not None
         if fresh_aligned is not None:
             assert fresh_aligned < refresh
-        stream_off = max(i for i in stream_off_indices if i < bind)
+        stream_off = max(stream_off_indices)
         zero_ready = refresh
         assert zero_ready < stream_off < bind < issued < hold_off_after_issue < stream_on_after_issue
     admission_published = next(i for i, row in enumerate(history)
@@ -8975,15 +8959,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
             f'normal completion unexpectedly reached the campaign deadline: {history!r}')
     assert all(row[0] != 'align_policy_boundary' for row in history)
     assert ('stream', False) in history  # pending-step freeze before bind
-    if timing not in ('late_commit', 'late_publish'):
-        complete_index = tags.index('POLICY_STEP_COMPLETE')
-        assert any(i > complete_index and row[0] == 'STEP_PRE_CLOSE_OUTPUT_DRAINED'
-            for i, row in enumerate(history))
-        assert any(i > issued and row == ('stream', False)
-            for i, row in enumerate(history))
-    else:
-        assert not any(i > issued and row == ('stream', False)
-            for i, row in enumerate(history))
+    assert not any(i > issued and row == ('stream', False) for i, row in enumerate(history))
 
 
 def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
