@@ -3047,6 +3047,39 @@ async def drain_final_publication_before_close(
             policy_application_cache[receipt_cdr] = copy.deepcopy(application)
         return application
 
+    def prior_policy_receipt_for_output(value):
+        """Find the last actual publication for a POLICY key before a cutoff output."""
+        from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+        from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
+        by_key = getattr(io.final, 'publication_for_source_sequence', None)
+        if (value is None or value.source != CommandEnvelope.SOURCE_POLICY
+                or not callable(by_key)):
+            return None
+        if any(not hasattr(value, name) for name in (
+                'source_instance_id', 'sequence', 'episode_generation',
+                'reset_epoch', 'runtime_generation', 'header')):
+            return None
+        candidate = by_key(source=CommandEnvelope.SOURCE_POLICY, sequence=value.sequence)
+        if candidate is None:
+            return None
+        if any(not hasattr(candidate, name) for name in (
+                'source_instance_id', 'final_publisher_instance_id',
+                'episode_generation', 'reset_epoch', 'runtime_generation', 'header')):
+            return None
+        same_identity = (
+            candidate.source == CommandEnvelope.SOURCE_POLICY
+            and candidate.source_instance_id == value.source_instance_id
+            and candidate.final_publisher_instance_id == io.final.publisher_instance_id
+            and (candidate.episode_generation, candidate.reset_epoch,
+                candidate.runtime_generation)
+                == (value.episode_generation, value.reset_epoch,
+                    value.runtime_generation))
+        if not same_identity:
+            raise RuntimeError('prior POLICY receipt identity differs from selected output')
+        if stamp_ns(candidate.header.stamp) >= stamp_ns(value.header.stamp):
+            raise RuntimeError('selected POLICY output lacks its same-time final receipt')
+        return candidate
+
     def keep_closing_zero_stream():
         # TTL hoặc Safety có thể đã chuyển sang SAFE_STOP trong lúc join.
         # Step close sẽ kiểm receipt zero thật, native application và trạng
@@ -3055,7 +3088,8 @@ async def drain_final_publication_before_close(
         if (maintain_output_until_applied and retry_policy_cutoff is not None
                 and current is not None
                 and current.source == CommandEnvelope.SOURCE_POLICY
-                and latest_receipt(current) is None):
+                and latest_receipt(current) is None
+                and prior_policy_receipt_for_output(current) is None):
             retry_policy_cutoff()
             current = adapter.last_output
         if (maintain_output_until_applied and not quiesced_policy_output
@@ -3135,8 +3169,15 @@ async def drain_final_publication_before_close(
             'steady_ns': io.now()})
         def latest_policy_receipt():
             receipt = latest_receipt(output)
+            if receipt is None:
+                # Safety can select a newer output for the same POLICY key at a
+                # scan cutoff while the publisher correctly withholds it. Keep
+                # the last real receipt/application for this key as the close
+                # anchor; the later selected output is separately recognized
+                # below as unpublished and is closed by the normal SAFE_STOP path.
+                receipt = prior_policy_receipt_for_output(output)
             # A cutoff retry is for a selected POLICY with no final receipt.
-            # If a receipt already exists, join that exact publication first;
+            # If a real receipt already exists for this key, join it first;
             # re-ticking a stale stored command can correctly select SAFE_STOP
             # and put it ahead of the still-pending POLICY application.
             if receipt is None and retry_policy_cutoff is not None:
@@ -3208,6 +3249,11 @@ async def drain_final_publication_before_close(
             if not (output_frozen or quiesced_policy_output):
                 await asyncio.sleep(min(0.01, remaining_ns / 1_000_000_000))
             newest = latest_receipt(output)
+            if newest is None and receipt.source == CommandEnvelope.SOURCE_POLICY:
+                by_key = getattr(io.final, 'publication_for_source_sequence', None)
+                if callable(by_key):
+                    newest = by_key(source=CommandEnvelope.SOURCE_POLICY,
+                        sequence=output.sequence)
             if newest is None:
                 raise RuntimeError('latest Safety-key receipt disappeared before close')
             if newest.final_publish_sequence < receipt.final_publish_sequence:

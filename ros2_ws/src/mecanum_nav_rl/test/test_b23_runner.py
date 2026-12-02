@@ -7693,6 +7693,62 @@ def test_final_output_drain_keeps_stream_closed_while_joining_inflight_policy_ou
     assert ack_calls == ['ack']
 
 
+def test_final_output_drain_uses_prior_real_policy_receipt_when_latest_key_output_is_cutoff_deferred():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+
+    selected = NS(source=CommandEnvelope.SOURCE_POLICY, source_instance_id=44,
+        sequence=8, episode_generation=1, reset_epoch=2, runtime_generation=3,
+        header=NS(frame_id='base_link', stamp=NS(sec=1, nanosec=270_000_000)),
+        twist=NS(linear=NS(x=.2, y=0., z=0.),
+            angular=NS(x=0., y=0., z=0.)))
+    prior = FinalIssuedCommandReceipt()
+    prior.header.frame_id = 'base_link'
+    prior.header.stamp.sec, prior.header.stamp.nanosec = 1, 260_000_000
+    prior.source = CommandEnvelope.SOURCE_POLICY
+    prior.source_instance_id, prior.sequence = 44, 8
+    prior.episode_generation, prior.reset_epoch, prior.runtime_generation = 1, 2, 3
+    prior.final_publisher_instance_id, prior.final_publish_sequence = 55, 20
+    prior.final_command.linear.x = .1
+    state = NS(applied_receipt_valid=True, local_zero_override=False,
+        fault_flags=0, applied_final_publisher_instance_id=55,
+        applied_final_publish_sequence=20)
+    ack_calls = []
+    events = []
+    adapter = NS(last_output=selected,
+        set_stream_enabled=lambda _enabled: None,
+        set_policy_hold=lambda _hold: None,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: ack_calls.append('ack') or True)))
+
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        value = predicate()
+        if value is None:
+            raise AssertionError(f'unexpected wait in {phase}')
+        return value
+
+    io = NS(now=lambda:100,
+        final=NS(publisher_instance_id=55,
+            latest_publication_for_output=lambda _output: None,
+            publication_for_source_sequence=lambda *, source, sequence:
+                prior if (source, sequence) == (CommandEnvelope.SOURCE_POLICY, 8) else None),
+        ingress=NS(policy_application_for_receipt=lambda item:
+            {'state':state, 'received_ns':123} if item is prior else None),
+        emit=lambda name, facts: events.append((name, facts)), until=until,
+        pause=asyncio.sleep)
+
+    result = asyncio.run(drain_final_publication_before_close(
+        io, adapter, deadline_ns=1_000_000_000,
+        maintain_output_until_applied=True,
+        retry_policy_cutoff=lambda: (_ for _ in ()).throw(
+            AssertionError('do not retry after a real receipt for this POLICY key exists'))))
+
+    assert result is prior
+    assert ack_calls == ['ack']
+    selected_event = next(facts for name, facts in events
+        if name == 'POLICY_OUTPUT_SELECTED_WITHOUT_FINAL_PUBLICATION')
+    assert selected_event['step_index'] == 8
+    assert selected_event['last_applied_final_publish_sequence'] == 20
+
+
 def test_step_output_drain_retains_exact_application_snapshot_across_later_physics_tick():
     """A later current-status sample must not erase an already joined app proof."""
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
