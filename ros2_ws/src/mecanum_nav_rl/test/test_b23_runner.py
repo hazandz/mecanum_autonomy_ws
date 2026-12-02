@@ -7749,8 +7749,10 @@ def test_final_output_drain_uses_prior_real_policy_receipt_when_latest_key_outpu
     assert selected_event['last_applied_final_publish_sequence'] == 20
 
 
-def test_final_output_drain_joins_applied_safe_stop_when_policy_application_is_not_observable():
+def test_final_output_drain_joins_retained_safe_stop_when_selector_snapshot_is_stale():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+    from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
 
     policy = NS(source=CommandEnvelope.SOURCE_POLICY, source_instance_id=44,
         sequence=8, episode_generation=1, reset_epoch=2, runtime_generation=3,
@@ -7779,6 +7781,11 @@ def test_final_output_drain_joins_applied_safe_stop_when_policy_application_is_n
         source_id=44, sequence=8, publish_sequence=20, stamp_ns=1_260_000_000)
     safe_receipt = receipt(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
         source_id=55, sequence=109, publish_sequence=21, stamp_ns=1_280_000_000)
+    safe_view = NS(source=ReceiptSource.SAFE_STOP, source_instance_id=55,
+        sequence=109, source_sequence=109, step_index=0, transition_id='',
+        final_publisher_instance_id=55, final_publish_sequence=21,
+        publish_stamp_ns=1_280_000_000,
+        lifecycle=EpisodeLifecycleIdentity(1, 2, 3), final_command=(0., 0., 0.))
     state = NS(applied_receipt_valid=True, local_zero_override=False,
         fault_flags=0, applied_final_publisher_instance_id=55,
         applied_final_publish_sequence=21)
@@ -7788,16 +7795,13 @@ def test_final_output_drain_joins_applied_safe_stop_when_policy_application_is_n
     events = []
 
     async def until(predicate, *, deadline_ns, phase, **_kwargs):
-        if phase == 'latest POLICY application before close':
-            # The real timer can select a zero SAFE_STOP while the previous
-            # POLICY receipt is still waiting for its exact status join.
-            adapter.last_output = safe_stop
         value = predicate()
         if value is None:
             raise AssertionError(f'unexpected wait in {phase}')
         return value
 
-    ingress = NS(policy_application_for_receipt=lambda _receipt: None,
+    ingress = NS(receipts=[safe_view], safe_stop_source_id=55,
+        policy_application_for_receipt=lambda _receipt: None,
         application_for_receipt=lambda value: (
             {'state': state, 'received_ns': 123} if value is safe_receipt else None))
     final = NS(publisher_instance_id=55,
@@ -7805,7 +7809,10 @@ def test_final_output_drain_joins_applied_safe_stop_when_policy_application_is_n
             policy_receipt if value.source == CommandEnvelope.SOURCE_POLICY
                 and value.sequence == 8 else
             safe_receipt if value.source == CommandEnvelope.SOURCE_SAFE_STOP
-                and value.sequence == 109 else None))
+                and value.sequence == 109 else None),
+        publication_for_source_sequence=lambda *, source, sequence: (
+            safe_receipt if source == FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+                and sequence == 109 else None))
     io = NS(now=lambda: 200, final=final, ingress=ingress,
         emit=lambda name, facts: events.append((name, facts)), until=until,
         pause=asyncio.sleep)

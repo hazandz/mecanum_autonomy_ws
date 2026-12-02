@@ -3122,25 +3122,85 @@ async def drain_final_publication_before_close(
     def applied_zero_after_policy(policy_receipt):
         """Return an actually applied later SAFE_STOP that closes a POLICY wait."""
         from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+        from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+        from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
         current_output = copy.deepcopy(adapter.last_output)
-        if (current_output is None
-                or current_output.source != CommandEnvelope.SOURCE_SAFE_STOP
-                or not is_zero_safe_stop_output(current_output)):
-            return None
-        candidate = latest_receipt(current_output)
-        if candidate is None:
-            return None
-        if (candidate.source != CommandEnvelope.SOURCE_SAFE_STOP
-                or candidate.final_publisher_instance_id != policy_receipt.final_publisher_instance_id
-                or candidate.final_publish_sequence <= policy_receipt.final_publish_sequence):
-            return None
         validate = getattr(io.ingress, 'application_for_receipt', None)
         if not callable(validate):
             return None
-        application = validate(candidate)
-        if not isinstance(application, dict) or application.get('state') is None:
-            return None
-        return candidate, application
+
+        candidates = []
+        # Prefer the selector's current output when it is visible here.
+        if (current_output is not None
+                and current_output.source == CommandEnvelope.SOURCE_SAFE_STOP
+                and is_zero_safe_stop_output(current_output)):
+            candidate = latest_receipt(current_output)
+            if candidate is not None:
+                candidates.append(candidate)
+
+        # The native receipt callback can observe and apply a real SAFE_STOP
+        # while this process still holds the preceding POLICY selector
+        # snapshot. Join that immutable ingress record to the final publisher
+        # ledger by source sequence; never infer publication or application
+        # from a watermark or mutable latest-output field.
+        publication_by_source = getattr(io.final, 'publication_for_source_sequence', None)
+        policy_identity = (getattr(policy_receipt, 'episode_generation', None),
+            getattr(policy_receipt, 'reset_epoch', None),
+            getattr(policy_receipt, 'runtime_generation', None))
+        if callable(publication_by_source) and hasattr(io.ingress, 'receipts'):
+            retained_receipts = ingress_receipt_snapshot(io.ingress)
+            for retained in reversed(retained_receipts):
+                if (retained.source is not ReceiptSource.SAFE_STOP
+                        or any(value is None for value in policy_identity)
+                        or retained.final_publisher_instance_id
+                            != policy_receipt.final_publisher_instance_id
+                        or retained.final_publish_sequence
+                            <= policy_receipt.final_publish_sequence
+                        or (retained.lifecycle.episode_generation,
+                            retained.lifecycle.reset_epoch,
+                            retained.lifecycle.runtime_generation) != policy_identity
+                        or retained.source_instance_id
+                            != getattr(io.ingress, 'safe_stop_source_id', retained.source_instance_id)
+                        or any(retained.final_command)):
+                    continue
+                if any(view.source is ReceiptSource.POLICY
+                       and view.final_publish_sequence > retained.final_publish_sequence
+                       and view.lifecycle == retained.lifecycle
+                       and view.final_publisher_instance_id == retained.final_publisher_instance_id
+                       for view in retained_receipts):
+                    continue
+                published = publication_by_source(
+                    source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
+                    sequence=retained.source_sequence)
+                if (published is None
+                        or published.final_publish_sequence != retained.final_publish_sequence
+                        or published.final_publisher_instance_id
+                            != retained.final_publisher_instance_id
+                        or published.source_instance_id != retained.source_instance_id
+                        or published.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+                        or published.sequence != retained.source_sequence
+                        or (published.episode_generation, published.reset_epoch,
+                            published.runtime_generation)
+                            != (retained.lifecycle.episode_generation,
+                                retained.lifecycle.reset_epoch,
+                                retained.lifecycle.runtime_generation)
+                        or any((published.final_command.linear.x,
+                            published.final_command.linear.y,
+                            published.final_command.angular.z))):
+                    continue
+                candidates.append(published)
+
+        for candidate in candidates:
+            if (candidate.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+                    or candidate.final_publisher_instance_id
+                        != policy_receipt.final_publisher_instance_id
+                    or candidate.final_publish_sequence
+                        <= policy_receipt.final_publish_sequence):
+                continue
+            application = validate(candidate)
+            if isinstance(application, dict) and application.get('state') is not None:
+                return candidate, application
+        return None
 
     def prior_policy_receipt_for_output(value):
         """Find the last actual publication for a POLICY key before a cutoff output."""
