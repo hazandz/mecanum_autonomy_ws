@@ -1200,6 +1200,7 @@ class LocalTrainingB1Adapter:
         return tuple(samples), reset_prior
 
     def commit_step(self, cutoff_ns):
+        import time
         import numpy as np
         from mecanum_nav_rl.core.episode_lifecycle import CommandReceiptSnapshot, StepCommitCandidate, EpisodeLifecycleState
         from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
@@ -1210,20 +1211,29 @@ class LocalTrainingB1Adapter:
         )
         from mecanum_nav_rl.termination.manager import EpisodeTaskSample, TerminationInput, TerminationManager, TerminationReason
         from mecanum_nav_rl.rewards.manager import RewardManager, TransitionRewardInput
+        phase_started_ns = time.perf_counter_ns()
+        phase_timings = {}
         with self.ingress.lock:
             snapshot = self.lifecycle.snapshot
             token = snapshot.active_transition_identity
             if token is None or self.issuance is None or self.action_barrier_ns is None:
                 raise ValueError('step has no actual issuance or pending B1 identity')
+            phase_started_ns = time.perf_counter_ns()
             facts = self._joined(cutoff_ns)
+            phase_timings['joined_snapshot_ns'] = time.perf_counter_ns() - phase_started_ns
+            phase_started_ns = time.perf_counter_ns()
             selection = self._selection(facts, reset=False)
             self._prove_application(selection.receipt, cutoff_ns)
             applied_policy = self._applied_policy_receipt_at_cutoff(
                 token, cutoff_ns)
             if applied_policy is None:
                 raise B1SnapshotPending('issued POLICY has no native application before cutoff')
+            phase_timings['receipt_and_application_ns'] = time.perf_counter_ns() - phase_started_ns
+            phase_started_ns = time.perf_counter_ns()
             self._observe_contact(cutoff_ns)
             provenance, fact = self._goal_fact(facts, token)
+            phase_timings['task_and_contact_ns'] = time.perf_counter_ns() - phase_started_ns
+            phase_started_ns = time.perf_counter_ns()
             inputs, observation, reference, odometry, twist, clearance = self._observation(facts, selection)
             goal_sample = self._goal_sample(facts, selection, reference, odometry, twist)
             old = snapshot.goal_settle_state
@@ -1243,6 +1253,8 @@ class LocalTrainingB1Adapter:
                 expected_goal_xy_m=(goal.x_m, goal.y_m))
             if not goal_result.healthy:
                 raise ValueError('goal settle source health rejected: ' + str(goal_result.reason))
+            phase_timings['observation_and_goal_window_ns'] = time.perf_counter_ns() - phase_started_ns
+            phase_started_ns = time.perf_counter_ns()
             history = tuple(EpisodeTaskSample(sample.ros_time_ns, sample.x_m, sample.y_m,
                 sample.true_goal_distance_m, sample.required_health_valid) for sample in snapshot.task_history
                 if (continuous and sample.lifecycle == token.identity and sample.task_id == self.task_id
@@ -1285,6 +1297,22 @@ class LocalTrainingB1Adapter:
             result = self.committer.commit(context)
             if not result.committed:
                 raise ValueError('B1 transition commit rejected: ' + str(result.reason))
+            phase_timings['lifecycle_commit_ns'] = time.perf_counter_ns() - phase_started_ns
+            total_phase_ns = sum(phase_timings.values())
+            if total_phase_ns >= 10_000_000:
+                self.ingress.emit('B1_COMMIT_PHASE_TIMING', {
+                    'step_index': token.step_index,
+                    'transition_id': token.transition_id,
+                    'cutoff_ns': cutoff_ns,
+                    'total_phase_ns': total_phase_ns,
+                    'phase_ns': phase_timings,
+                    'scan_buffer_count': len(self.ingress.scans),
+                    'noisy_buffer_count': len(self.ingress.noisy_samples),
+                    'physics_pair_buffer_count': len(self.ingress.physics_pairs),
+                    'receipt_buffer_count': len(self.ingress.receipts),
+                    'safety_state_buffer_count': len(self.ingress.safety_states),
+                    'steady_ns': self.ingress.now(),
+                })
             self.emit('b1_transition_committed', {'step_index': token.step_index,
                 'transition_id': token.transition_id, 'receipt_key': selection.receipt.receipt_key,
                 'cutoff_ns': cutoff_ns, 'reward': result.transition.reward.total,
