@@ -3034,8 +3034,7 @@ async def drain_final_publication_before_close(
         # TTL hoặc Safety có thể đã chuyển sang SAFE_STOP trong lúc join.
         # Step close sẽ kiểm receipt zero thật, native application và trạng
         # thái đã đóng. Không chờ một POLICY mà Safety không còn được phát.
-        if (maintain_output_until_applied and not output_frozen
-                and retry_policy_cutoff is not None):
+        if maintain_output_until_applied and retry_policy_cutoff is not None:
             retry_policy_cutoff()
         current = adapter.last_output
         if maintain_output_until_applied and is_zero_safe_stop_output(current):

@@ -7821,6 +7821,29 @@ def test_step_close_checks_cutoff_during_writer_ack_fence():
     assert calls == ['ack', 'retry']
 
 
+def test_step_close_checks_cutoff_during_frozen_writer_ack_fence():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    value, clock = worker()
+    policy, stop = CommandEnvelope(), CommandEnvelope()
+    policy.source, policy.sequence = policy.SOURCE_POLICY, 7
+    stop.source, stop.sequence = stop.SOURCE_SAFE_STOP, 12
+    calls = []
+    adapter = NS(last_output=policy,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _: calls.append('ack') or True)),
+        set_policy_hold=lambda hold: calls.append(('hold', hold)),
+        set_stream_enabled=lambda enabled: calls.append(('stream', enabled)))
+    value.final = NS(publication_for_output=lambda _: None)
+    def retry():
+        calls.append('retry')
+        adapter.last_output = stop
+    result = asyncio.run(drain_final_publication_before_close(
+        value, adapter, deadline_ns=clock.ns + 100_000_000,
+        maintain_output_until_applied=True, retry_policy_cutoff=retry,
+        output_frozen=True))
+    assert result is None
+    assert calls == ['ack', 'retry', ('hold', True)]
+
+
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
 def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_source):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
