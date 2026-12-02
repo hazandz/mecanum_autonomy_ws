@@ -1538,6 +1538,8 @@ def test_policy_step_waits_for_applied_zero_after_cutoff_when_bind_window_is_too
     assert facts['native_receive_ns']==200
     assert facts['remaining_to_cutoff_ns']==50_000_000
     assert facts['prior_applied_zero_sequence']==1
+    assert facts['prior_candidate_rejections']['not_current_scan_window'] >= 1
+    assert facts['candidate_checks'] >= 2
     assert facts['remaining_to_next_cutoff_ns']==50_000_000
     assert facts['receipt_scan_window']==36
     assert facts['current_scan_window']==36

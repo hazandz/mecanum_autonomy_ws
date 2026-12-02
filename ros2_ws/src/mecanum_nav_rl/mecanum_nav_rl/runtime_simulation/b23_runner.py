@@ -8110,27 +8110,58 @@ class TrainingWorkerIO:
         if life is None:
             raise RuntimeError('cannot align POLICY bind without a current lifecycle identity')
         expected_lifecycle = lifecycle_identity(life)
+        alignment_probe = {'checks': 0, 'rejected': {}, 'last': None}
+
+        def reject_alignment_candidate(reason, receipt=None, **facts):
+            alignment_probe['rejected'][reason] = alignment_probe['rejected'].get(reason, 0) + 1
+            alignment_probe['last'] = {
+                'reason': reason,
+                'publish_sequence': (getattr(receipt, 'final_publish_sequence', None)
+                    if receipt is not None else None),
+                'source_sequence': (getattr(receipt, 'source_sequence', None)
+                    if receipt is not None else None),
+                'publish_stamp_ns': (getattr(receipt, 'publish_stamp_ns', None)
+                    if receipt is not None else None),
+                **facts,
+            }
 
         def fresh_received_zero_after_cutoff_with_window():
+            alignment_probe['checks'] += 1
             state = self.ingress.backend_state
             if state is None or state.fault_flags != 0 or state.paused:
+                reject_alignment_candidate('backend_state_unhealthy',
+                    fault_flags=getattr(state, 'fault_flags', None),
+                    paused=getattr(state, 'paused', None))
                 return None
             for receipt in reversed(ingress_receipt_snapshot(self.ingress)):
-                if (receipt.final_publish_sequence <= baseline
-                        or receipt.source is not ReceiptSource.SAFE_STOP
-                        or receipt.final_publisher_instance_id != self.final.publisher_instance_id
-                        or receipt.lifecycle != expected_lifecycle
-                        or receipt.session_id != self.descriptor['session_id']
-                        or receipt.ingress_config_hash != self.descriptor['config_hash']
-                        or receipt.frame_id != 'base_link'
-                        or not receipt.admission_valid
-                        or receipt.publish_stamp_ns <= target_cutoff_ns
-                        or any(receipt.final_command)):
+                if receipt.final_publish_sequence <= baseline:
                     continue
+                alignment_probe['checks'] += 1
+                if receipt.source is not ReceiptSource.SAFE_STOP:
+                    reject_alignment_candidate('not_safe_stop', receipt); continue
+                if receipt.final_publisher_instance_id != self.final.publisher_instance_id:
+                    reject_alignment_candidate('publisher_mismatch', receipt); continue
+                if receipt.lifecycle != expected_lifecycle:
+                    reject_alignment_candidate('lifecycle_mismatch', receipt); continue
+                if receipt.session_id != self.descriptor['session_id']:
+                    reject_alignment_candidate('session_mismatch', receipt); continue
+                if receipt.ingress_config_hash != self.descriptor['config_hash']:
+                    reject_alignment_candidate('config_mismatch', receipt); continue
+                if receipt.frame_id != 'base_link':
+                    reject_alignment_candidate('frame_mismatch', receipt); continue
+                if not receipt.admission_valid:
+                    reject_alignment_candidate('admission_invalid', receipt); continue
+                if receipt.publish_stamp_ns <= target_cutoff_ns:
+                    reject_alignment_candidate('not_post_cutoff', receipt,
+                        target_cutoff_ns=target_cutoff_ns); continue
+                if any(receipt.final_command):
+                    reject_alignment_candidate('nonzero_command', receipt); continue
                 phase = receipt.publish_stamp_ns % period_ns
                 remaining_to_cutoff = period_ns - phase if phase else 0
                 if not policy_bind_launch_window_ready(
                         remaining_to_cutoff, window_ns=receipt_window_ns):
+                    reject_alignment_candidate('receipt_outside_window', receipt,
+                        remaining_to_cutoff_ns=remaining_to_cutoff)
                     continue
                 current_ros_ns = self.ros_now()
                 # A matching phase modulo ``period_ns`` is not enough: a
@@ -8141,11 +8172,17 @@ class TrainingWorkerIO:
                 receipt_window = receipt.publish_stamp_ns // period_ns
                 current_window = current_ros_ns // period_ns
                 if receipt_window != current_window:
+                    reject_alignment_candidate('not_current_scan_window', receipt,
+                        receipt_window=receipt_window, current_window=current_window,
+                        current_ros_ns=current_ros_ns)
                     continue
                 current_remaining_ns = policy_bind_launch_window_remaining_ns(
                     current_ros_ns, period_ns)
                 if not policy_bind_launch_window_ready(
                         current_remaining_ns, window_ns=receipt_window_ns):
+                    reject_alignment_candidate('current_time_outside_window', receipt,
+                        current_remaining_ns=current_remaining_ns,
+                        current_ros_ns=current_ros_ns)
                     continue
                 publication = self.final.publication_for_source_sequence(
                     source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
@@ -8156,6 +8193,8 @@ class TrainingWorkerIO:
                         or publication.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
                         or any((publication.final_command.linear.x,
                             publication.final_command.linear.y, publication.final_command.angular.z))):
+                    reject_alignment_candidate('publication_mismatch', receipt,
+                        publication_found=publication is not None)
                     continue
 
                 # Python receipt subscription proves the publication bytes;
@@ -8167,23 +8206,43 @@ class TrainingWorkerIO:
                     str(receipt.publish_stamp_ns))
                 native_ingress = getattr(self, '_native_safe_stop_ingress', {}).get(native_key)
                 if native_ingress is None:
+                    reject_alignment_candidate('native_ingress_missing', receipt,
+                        native_key=list(native_key))
                     continue
                 try:
                     native_receive_ns = int(native_ingress['fields']['receive_ns'])
                 except (KeyError, TypeError, ValueError):
+                    reject_alignment_candidate('native_ingress_invalid', receipt)
                     continue
                 if (native_receive_ns <= 0
                         or not native_zero_ingress_is_fresh(
                             self.now(), native_receive_ns, max_age_ns=max_native_age_ns)):
+                    reject_alignment_candidate('native_ingress_stale', receipt,
+                        native_receive_ns=native_receive_ns, observed_ns=self.now(),
+                        max_native_age_ns=max_native_age_ns)
                     continue
                 return {'receipt':receipt, 'publication':publication,
                     'native_ingress':native_ingress, 'native_receive_ns':native_receive_ns,
                     'remaining_to_cutoff_ns':current_remaining_ns}
             return None
 
-        aligned = await self.until(fresh_received_zero_after_cutoff_with_window,
-            deadline_ns=deadline_ns,
-            phase='post-cutoff native SAFE_STOP ingress with POLICY bind window')
+        try:
+            aligned = await self.until(fresh_received_zero_after_cutoff_with_window,
+                deadline_ns=deadline_ns,
+                phase='post-cutoff native SAFE_STOP ingress with POLICY bind window')
+        except TimeoutError:
+            self.emit('POLICY_STEP_BIND_WINDOW_ALIGNMENT_TIMED_OUT', {
+                'target_cutoff_ns':target_cutoff_ns,
+                'baseline_publish_sequence':baseline,
+                'period_ns':period_ns,
+                'receipt_selection_window_ns':list(receipt_window_ns),
+                'application_bind_window_ns':list(launch_window_ns),
+                'checks':alignment_probe['checks'],
+                'rejected':dict(alignment_probe['rejected']),
+                'last_candidate':alignment_probe['last'],
+                'ros_ns':self.ros_now(),
+                'steady_ns':self.now()})
+            raise
         self.emit('POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF', {
             'target_cutoff_ns':target_cutoff_ns,
             'zero_publish_sequence':aligned['receipt'].final_publish_sequence,
@@ -8199,6 +8258,8 @@ class TrainingWorkerIO:
             'application_bind_window_ns':list(launch_window_ns),
             'receipt_scan_window':aligned['receipt'].publish_stamp_ns // period_ns,
             'current_scan_window':self.ros_now() // period_ns,
+            'candidate_checks':alignment_probe['checks'],
+            'prior_candidate_rejections':dict(alignment_probe['rejected']),
             'steady_ns':self.now()})
         # Join the selected post-cutoff SAFE_STOP to its exact native
         # application while the measured launch window is still open. Waiting
