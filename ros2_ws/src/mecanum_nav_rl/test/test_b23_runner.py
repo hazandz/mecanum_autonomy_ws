@@ -7755,7 +7755,7 @@ def test_final_output_drain_uses_prior_real_policy_receipt_when_latest_key_outpu
             AssertionError('do not retry after a real receipt for this POLICY key exists'))))
 
     assert result is prior
-    assert ack_calls == ['ack', 'ack']
+    assert ack_calls == ['ack', 'ack', 'ack']
     selected_event = next(facts for name, facts in events
         if name == 'POLICY_OUTPUT_SELECTED_WITHOUT_FINAL_PUBLICATION')
     assert selected_event['step_index'] == 8
@@ -7841,7 +7841,7 @@ def test_final_output_drain_joins_retained_safe_stop_when_selector_snapshot_is_s
     assert joined['final_publish_sequence'] == 21
 
 
-def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingress(tmp_path):
+def test_final_output_drain_joins_latest_same_key_publication_after_cutoff_snapshot(tmp_path):
     import json
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
     from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
@@ -7871,8 +7871,9 @@ def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingr
         value.final_command.linear.x = .1
         return value
 
-    first, selected = output(1_260_000_000), output(1_280_000_000)
+    first, selected = output(1_260_000_000), output(1_300_000_000)
     first_receipt, selected_receipt = receipt(20, 1_260_000_000), receipt(21, 1_280_000_000)
+    latest_receipt = receipt(22, 1_290_000_000)
     older_receipt = receipt(19, 1_270_000_000)
     older_row = {'event':'policy_final_published','run_id':'run','facts':{
         'identity':[1,2,3], 'publish_sequence':19, 'publisher_instance_id':55,
@@ -7889,12 +7890,20 @@ def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingr
         'receipt_cdr_hex':bytes(serialize_message(selected_receipt)).hex(),
         'source_instance_id':44, 'source_sequence':8, 'step_index':8,
         'transition_id':'transition-8'}}
+    latest_row = {'event':'policy_final_published','run_id':'run', 'facts':{
+        'identity':[1,2,3], 'publish_sequence':22, 'publisher_instance_id':55,
+        'receipt_cdr_hex':bytes(serialize_message(latest_receipt)).hex(),
+        'source_instance_id':44, 'source_sequence':8, 'step_index':8,
+        'transition_id':'transition-8'}}
     (tmp_path/'policy_final_published.jsonl').write_text(
-        json.dumps(older_row)+'\n'+json.dumps(first_row)+'\n'+json.dumps(published_row)+'\n')
+        json.dumps(older_row)+'\n'+json.dumps(first_row)+'\n'+json.dumps(published_row)
+        +'\n'+json.dumps(latest_row)+'\n')
     states = {20:NS(applied_receipt_valid=True,local_zero_override=False,fault_flags=0,
             applied_final_publisher_instance_id=55,applied_final_publish_sequence=20),
         21:NS(applied_receipt_valid=True,local_zero_override=False,fault_flags=0,
             applied_final_publisher_instance_id=55,applied_final_publish_sequence=21)}
+    states[22] = NS(applied_receipt_valid=True,local_zero_override=False,fault_flags=0,
+        applied_final_publisher_instance_id=55,applied_final_publish_sequence=22)
     ingress_ready = set()
     adapter = NS(last_output=first, set_stream_enabled=lambda _enabled: None,
         set_policy_hold=lambda _hold: None,
@@ -7906,8 +7915,10 @@ def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingr
             adapter.last_output = selected
         if phase == 'published POLICY receipt native ingress before close':
             ingress_ready.add(20)
-        if phase == 'published current POLICY receipt native ingress':
-            ingress_ready.add(21)
+        if phase == 'published same-key POLICY receipt native ingress':
+            ingress_ready.add(22)
+        if phase == 'published same-key POLICY exact native application':
+            ingress_ready.add(22)
         value = predicate()
         if value is None:
             raise AssertionError(f'unexpected wait in {phase}')
@@ -7916,15 +7927,31 @@ def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingr
     def latest_for_output(value):
         if stamp_ns(value.header.stamp) == stamp_ns(first.header.stamp):
             return first_receipt if 20 in ingress_ready else None
+        return None
+
+    def by_source_sequence(**_kwargs):
+        if 22 in ingress_ready:
+            return latest_receipt
         return selected_receipt if 21 in ingress_ready else None
 
     ingress = NS(policy_application_for_receipt=lambda value:
         {'state':states[value.final_publish_sequence], 'received_ns':value.final_publish_sequence}
-        if value.final_publish_sequence in states else None,
+        if value.final_publish_sequence in (20, 21, 22) and
+            (value.final_publish_sequence != 22 or 22 in ingress_ready) else None,
+        receipt_for_publication_sequence=lambda sequence: (
+            NS(source=__import__('mecanum_nav_rl.core.issued_command_cutoff',
+                fromlist=['ReceiptSource']).ReceiptSource.POLICY,
+                source_sequence=8,source_instance_id=44,final_publisher_instance_id=55,
+                final_publish_sequence=sequence,
+                lifecycle=__import__('mecanum_nav_rl.core.lifecycle_types',
+                    fromlist=['EpisodeLifecycleIdentity']).EpisodeLifecycleIdentity(1,2,3))
+            if sequence == 22 and 22 in ingress_ready else None),
         application_for_receipt=lambda _value: None)
     final = NS(publisher_instance_id=55, latest_publication_for_output=latest_for_output,
         publication_for_output=latest_for_output,
-        publication_for_source_sequence=lambda **_kwargs:selected_receipt)
+        publication_for_source_sequence=by_source_sequence,
+        receipt_for_publication_sequence=lambda sequence:
+            latest_receipt if sequence == 22 and 22 in ingress_ready else None)
     io = NS(now=lambda:300, final=final, ingress=ingress,
         descriptor={'run_root':str(tmp_path),'run_id':'run'},
         emit=lambda name, facts: events.append((name,facts)), until=until,pause=asyncio.sleep)
@@ -7932,10 +7959,10 @@ def test_final_output_drain_waits_for_published_policy_receipt_missing_from_ingr
     result = asyncio.run(drain_final_publication_before_close(
         io, adapter, deadline_ns=1_000_000_000, maintain_output_until_applied=True))
 
-    assert result is selected_receipt
+    assert result is latest_receipt
     joined = next(facts for name,facts in events
         if name == 'POLICY_PUBLICATION_INGRESS_APPLICATION_JOINED_BEFORE_CLOSE')
-    assert joined['producer_publication_sequence'] == 21
+    assert joined['producer_publication_sequence'] == 22
 
 
 def test_step_output_drain_retains_exact_application_snapshot_across_later_physics_tick():
@@ -7954,6 +7981,8 @@ def test_step_output_drain_retains_exact_application_snapshot_across_later_physi
     receipt.header.stamp.sec, receipt.header.stamp.nanosec = 27, 80_000_000
     receipt.source = CommandEnvelope.SOURCE_POLICY
     receipt.source_instance_id, receipt.sequence = 44, 8
+    receipt.episode_generation, receipt.reset_epoch, receipt.runtime_generation = 2, 2, 3
+    receipt.step_index, receipt.transition_id = 8, 'transition-8'
     receipt.final_publisher_instance_id, receipt.final_publish_sequence = 55, 1148
     receipt.final_command.linear.x = .1
     first, inflight = output(70_000_000), output(75_000_000)

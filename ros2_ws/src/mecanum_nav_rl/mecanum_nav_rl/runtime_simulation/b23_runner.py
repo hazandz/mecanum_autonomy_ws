@@ -3067,6 +3067,103 @@ async def drain_final_publication_before_close(
             matches.append(sequence)
         return max(matches) if matches else None
 
+    def latest_published_policy_receipt_for_key(value):
+        """Return the latest producer receipt for this lifecycle-bound step."""
+        from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+        if (value is None or value.source != CommandEnvelope.SOURCE_POLICY
+                or not isinstance(getattr(io, 'descriptor', None), dict)):
+            return None
+        root = io.descriptor.get('run_root')
+        if not root:
+            return None
+        identity = (value.episode_generation, value.reset_epoch, value.runtime_generation)
+        matches = []
+        from rclpy.serialization import deserialize_message
+        for row in _ledger_rows(root, 'policy_final_published.jsonl'):
+            facts = row.get('facts', {})
+            if (row.get('event') != 'policy_final_published'
+                    or row.get('run_id') != io.descriptor.get('run_id')
+                    or facts.get('publisher_instance_id') != io.final.publisher_instance_id
+                    or facts.get('source_instance_id') != value.source_instance_id
+                    or facts.get('source_sequence') != value.sequence
+                    or facts.get('step_index') != value.sequence
+                    or facts.get('identity') != list(identity)
+                    or not isinstance(facts.get('receipt_cdr_hex'), str)):
+                continue
+            try:
+                published = deserialize_message(bytes.fromhex(facts['receipt_cdr_hex']),
+                    FinalIssuedCommandReceipt)
+            except (TypeError, ValueError) as error:
+                raise RuntimeError('final POLICY publication ledger has invalid receipt bytes') from error
+            sequence = facts.get('publish_sequence')
+            if (type(sequence) is not int or sequence <= 0
+                    or sequence != published.final_publish_sequence
+                    or published.source != value.source
+                    or published.source_instance_id != value.source_instance_id
+                    or published.sequence != value.sequence
+                    or published.step_index != value.sequence
+                    or published.final_publisher_instance_id != io.final.publisher_instance_id
+                    or (published.episode_generation, published.reset_epoch,
+                        published.runtime_generation) != identity
+                    or not published.transition_id
+                    or published.transition_id != facts.get('transition_id')):
+                raise RuntimeError('final POLICY publication ledger identity differs from selected step')
+            matches.append((sequence, published))
+        return max(matches, key=lambda item: item[0]) if matches else None
+
+    async def join_latest_published_policy_key(value, *, after_sequence):
+        """Join a producer publication for this step even if cutoff changed its stamp."""
+        from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+        latest = latest_published_policy_receipt_for_key(value)
+        if latest is None or latest[0] <= after_sequence:
+            return None
+        target_sequence, published_receipt = latest
+
+        def exact_ingress_view():
+            lookup = getattr(io.ingress, 'receipt_for_publication_sequence', None)
+            view = lookup(target_sequence) if callable(lookup) else None
+            if (view is None or getattr(view.source, 'name', None) != 'POLICY'
+                    or view.source_sequence != value.sequence
+                    or view.source_instance_id != value.source_instance_id
+                    or view.final_publisher_instance_id != io.final.publisher_instance_id
+                    or view.final_publish_sequence != target_sequence
+                    or (view.lifecycle.episode_generation, view.lifecycle.reset_epoch,
+                        view.lifecycle.runtime_generation)
+                        != (value.episode_generation, value.reset_epoch,
+                            value.runtime_generation)):
+                return None
+            return view
+
+        view = await io.until(exact_ingress_view, deadline_ns=deadline_ns,
+            phase='published same-key POLICY receipt native ingress')
+        exact_final_lookup = getattr(io.final, 'receipt_for_publication_sequence', None)
+        ingress_receipt = (exact_final_lookup(target_sequence)
+            if callable(exact_final_lookup) else io.final.publication_for_source_sequence(
+                source=FinalIssuedCommandReceipt.SOURCE_POLICY, sequence=value.sequence))
+        if (ingress_receipt is None
+                or ingress_receipt.final_publish_sequence != target_sequence
+                or ingress_receipt.final_publisher_instance_id != view.final_publisher_instance_id
+                or ingress_receipt.source_instance_id != view.source_instance_id
+                or ingress_receipt.sequence != view.source_sequence
+                or (ingress_receipt.episode_generation, ingress_receipt.reset_epoch,
+                    ingress_receipt.runtime_generation)
+                    != (view.lifecycle.episode_generation, view.lifecycle.reset_epoch,
+                        view.lifecycle.runtime_generation)
+                or ingress_receipt.transition_id != published_receipt.transition_id):
+            raise RuntimeError('producer POLICY receipt and immutable native ingress disagree')
+        application = await io.until(lambda: exact_policy_application(ingress_receipt),
+            deadline_ns=deadline_ns,
+            phase='published same-key POLICY exact native application')
+        state = application['state']
+        if (not state.applied_receipt_valid or state.local_zero_override
+                or state.fault_flags != 0
+                or state.applied_final_publisher_instance_id
+                    != ingress_receipt.final_publisher_instance_id
+                or state.applied_final_publish_sequence
+                    != ingress_receipt.final_publish_sequence):
+            raise RuntimeError('published same-key POLICY lacks exact clean native application')
+        return ingress_receipt, application, target_sequence
+
     initial_output = copy.deepcopy(adapter.last_output)
     quiesced_policy_output = ((quiesce_policy_stream or output_frozen)
         and maintain_output_until_applied
@@ -3450,11 +3547,14 @@ async def drain_final_publication_before_close(
             if not (output_frozen or quiesced_policy_output):
                 await asyncio.sleep(min(0.01, remaining_ns / 1_000_000_000))
             newest = latest_receipt(output)
-            if newest is None and receipt.source == CommandEnvelope.SOURCE_POLICY:
+            if receipt.source == CommandEnvelope.SOURCE_POLICY:
                 by_key = getattr(io.final, 'publication_for_source_sequence', None)
                 if callable(by_key):
-                    newest = by_key(source=CommandEnvelope.SOURCE_POLICY,
+                    keyed = by_key(source=CommandEnvelope.SOURCE_POLICY,
                         sequence=output.sequence)
+                    if (keyed is not None and (newest is None
+                            or keyed.final_publish_sequence > newest.final_publish_sequence)):
+                        newest = keyed
             if newest is None:
                 raise RuntimeError('latest Safety-key receipt disappeared before close')
             if newest.final_publish_sequence < receipt.final_publish_sequence:
@@ -3492,80 +3592,52 @@ async def drain_final_publication_before_close(
             current_application = (exact_output_application(current_receipt)
                 if current_receipt is not None else None)
             if current_receipt is None:
-                published_sequence = latest_published_policy_sequence(current_output)
-                if published_sequence is not None:
-                    # Final publisher has written this exact output, while
-                    # worker ingress has not caught up yet. Never reinterpret
-                    # it as unpublished and let SAFE_STOP overtake it. Join
-                    # only a real ingress receipt at or beyond the producer
-                    # sequence, then require its exact native application.
-                    current_receipt = await io.until(
-                        lambda: (candidate if (candidate := latest_receipt(current_output))
-                            is not None and candidate.final_publish_sequence >= published_sequence
-                            else None),
-                        deadline_ns=deadline_ns,
-                        phase='published current POLICY receipt native ingress')
-                    current_application = await io.until(
-                        lambda: exact_policy_application(current_receipt),
-                        deadline_ns=deadline_ns,
-                        phase='published current POLICY exact native application')
-                    state = current_application['state']
-                    if (not state.applied_receipt_valid or state.local_zero_override
-                            or state.fault_flags != 0
-                            or state.applied_final_publisher_instance_id
-                                != current_receipt.final_publisher_instance_id
-                            or state.applied_final_publish_sequence
-                                != current_receipt.final_publish_sequence):
-                        raise RuntimeError('published current POLICY lacks exact clean native application')
+                keyed_join = await join_latest_published_policy_key(
+                    current_output, after_sequence=receipt.final_publish_sequence)
+                if keyed_join is not None:
+                    current_receipt, current_application, published_sequence = keyed_join
                     io.emit('POLICY_PUBLICATION_INGRESS_APPLICATION_JOINED_BEFORE_CLOSE', {
                         'source_sequence':current_receipt.sequence,
                         'final_publish_sequence':current_receipt.final_publish_sequence,
                         'producer_publication_sequence':published_sequence,
                         'application_received_ns':current_application.get('received_ns'),
                         'steady_ns':io.now()})
-                    io.emit(event_name, {
-                        'source':current_receipt.source,
-                        'source_sequence':current_receipt.sequence,
-                        'final_publish_sequence':current_receipt.final_publish_sequence,
-                        'output_stream_maintained_until_application':True,
-                        'frozen_output_identity_matched_application':True,
-                        'receipt_publish_stamp_ns':stamp_ns(current_receipt.header.stamp),
-                        'application_received_ns':current_application.get('received_ns'),
-                        'steady_ns':io.now()})
-                    return current_receipt
-                # Safety may have selected a newer POLICY output which the
-                # final publisher explicitly deferred at scan cutoff. A
-                # selected command without a final publication has no native
-                # receipt to join. The prior output's exact application is
-                # already proven above; return it so the caller can inhibit
-                # admission and publish the ordinary SAFE_STOP. Waiting for
-                # this unpublished output would let the fixed native watchdog
-                # expire while the final publisher correctly withholds it.
-                io.emit('POLICY_OUTPUT_SELECTED_WITHOUT_FINAL_PUBLICATION', {
-                    'step_index':getattr(current_output, 'sequence', None),
-                    'source_instance_id':getattr(current_output, 'source_instance_id', None),
-                    'output_stamp_ns':(stamp_ns(current_output.header.stamp)
-                        if getattr(current_output, 'header', None) is not None else None),
-                    'last_applied_final_publish_sequence':receipt.final_publish_sequence,
-                    'steady_ns':io.now()})
-                state = application['state']
+                else:
+                    published_sequence = latest_published_policy_sequence(current_output)
+                    if published_sequence is not None:
+                        # Exact current output exists at the producer but its
+                        # callback has not reached native ingress yet.
+                        current_receipt = await io.until(
+                            lambda: (candidate if (candidate := latest_receipt(current_output))
+                                is not None and candidate.final_publish_sequence >= published_sequence
+                                else None), deadline_ns=deadline_ns,
+                            phase='published current POLICY receipt native ingress')
+                        current_application = await io.until(
+                            lambda: exact_policy_application(current_receipt),
+                            deadline_ns=deadline_ns,
+                            phase='published current POLICY exact native application')
+                    else:
+                        # This newer snapshot was cutoff-deferred and no later
+                        # same-key producer receipt exists. Keep the preceding
+                        # exact application as anchor, then quiesce and fence
+                        # below before allowing SAFE_STOP to follow.
+                        io.emit('POLICY_OUTPUT_SELECTED_WITHOUT_FINAL_PUBLICATION', {
+                            'step_index':getattr(current_output, 'sequence', None),
+                            'source_instance_id':getattr(current_output, 'source_instance_id', None),
+                            'output_stamp_ns':(stamp_ns(current_output.header.stamp)
+                                if getattr(current_output, 'header', None) is not None else None),
+                            'last_applied_final_publish_sequence':receipt.final_publish_sequence,
+                            'steady_ns':io.now()})
+                        current_receipt, current_application = receipt, application
+            if current_application is not None:
+                state = current_application['state']
                 if (not state.applied_receipt_valid or state.local_zero_override
                         or state.fault_flags != 0
                         or state.applied_final_publisher_instance_id
-                            != receipt.final_publisher_instance_id
+                            != current_receipt.final_publisher_instance_id
                         or state.applied_final_publish_sequence
-                            != receipt.final_publish_sequence):
-                    raise RuntimeError('last Safety output was not applied cleanly before close')
-                io.emit(event_name, {
-                    'source': receipt.source, 'source_sequence': receipt.sequence,
-                    'final_publish_sequence': receipt.final_publish_sequence,
-                    'output_stream_maintained_until_application': True,
-                    'frozen_output_identity_matched_application': True,
-                    'receipt_publish_stamp_ns': (stamp_ns(receipt.header.stamp)
-                        if getattr(receipt, 'header', None) is not None else None),
-                    'application_received_ns': application.get('received_ns'),
-                    'steady_ns': io.now()})
-                return receipt
+                            != current_receipt.final_publish_sequence):
+                    raise RuntimeError('latest Safety output lacks exact clean native application')
             if current_application is None:
                 if quiesced_policy_output:
                     # The output was already published before the selector
@@ -3603,9 +3675,27 @@ async def drain_final_publication_before_close(
             if acknowledged is not True:
                 raise TimeoutError('latest Safety output was not acknowledged before close')
             frozen_output = copy.deepcopy(adapter.last_output)
-            frozen_receipt = latest_receipt(frozen_output)
-            frozen_application = (exact_output_application(frozen_receipt)
-                if frozen_receipt is not None else None)
+            frozen_key_join = (await join_latest_published_policy_key(
+                frozen_output, after_sequence=current_receipt.final_publish_sequence)
+                if frozen_output.source == CommandEnvelope.SOURCE_POLICY else None)
+            if frozen_key_join is not None:
+                frozen_receipt, frozen_application, _producer_sequence = frozen_key_join
+            else:
+                frozen_receipt = latest_receipt(frozen_output)
+                frozen_application = (exact_output_application(frozen_receipt)
+                    if frozen_receipt is not None else None)
+                if (frozen_receipt is None
+                        and frozen_output.source == CommandEnvelope.SOURCE_POLICY
+                        and (frozen_output.source_instance_id, frozen_output.sequence,
+                            frozen_output.episode_generation, frozen_output.reset_epoch,
+                            frozen_output.runtime_generation)
+                            == (current_receipt.source_instance_id, current_receipt.sequence,
+                                current_receipt.episode_generation, current_receipt.reset_epoch,
+                                current_receipt.runtime_generation)):
+                    # The frozen selector may be a newer scan-cutoff output
+                    # with no publication. The latest same-key producer row
+                    # was checked above; retain only its exact applied receipt.
+                    frozen_receipt, frozen_application = current_receipt, current_application
             if (frozen_receipt is None or frozen_application is None
                     or frozen_receipt.final_publish_sequence
                         < current_receipt.final_publish_sequence):
@@ -4216,6 +4306,22 @@ class FinalPublicationView:
                     raise RuntimeError('retained receipt bytes do not match the pinned view')
                 return receipt
         return None
+
+    def receipt_for_publication_sequence(self, sequence):
+        """Return one exact generated receipt retained by native ingress."""
+        from rclpy.serialization import deserialize_message
+        from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+        if self.ingress is None or type(sequence) is not int or sequence <= 0:
+            return None
+        with self.ingress.lock:
+            raw = self.ingress._receipt_bytes.get(sequence)
+        if raw is None:
+            return None
+        receipt = deserialize_message(raw, FinalIssuedCommandReceipt)
+        if (receipt.final_publish_sequence != sequence
+                or receipt.final_publisher_instance_id != self.publisher_instance_id):
+            raise RuntimeError('native ingress bytes do not match exact final publication key')
+        return receipt
 
     def publication_for_output(self, output):
         """Join one exact Safety envelope to its retained publisher receipt."""
