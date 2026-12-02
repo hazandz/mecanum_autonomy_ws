@@ -7867,9 +7867,21 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
         source_instance_id=44, sequence=8, final_publish_sequence=21,
         final_publisher_instance_id=55, final_command=NS(linear=NS(x=0., y=0.),
             angular=NS(z=0.)))
+    cutoff_policy_receipt = NS(source=CommandEnvelope.SOURCE_POLICY,
+        source_instance_id=44, sequence=7, step_index=7, transition_id='t7',
+        final_publish_sequence=22, final_publisher_instance_id=55,
+        final_command=NS(linear=NS(x=0., y=0.), angular=NS(z=0.)),
+        header=NS(stamp=NS(sec=3, nanosec=50_000_000)))
+    cutoff_receipt_queries = [0]
+    def latest_publication_for_output(output):
+        if output.header.stamp.nanosec == 50_000_000:
+            cutoff_receipt_queries[0] += 1
+            return None if cutoff_receipt_queries[0] == 1 else cutoff_policy_receipt
+        return pre_receipt
     value.final = NS(publisher_instance_id=55,
         last_publication=NS(source=source, source_instance_id=44,
             sequence=7, final_publish_sequence=20),
+        latest_publication_for_output=latest_publication_for_output,
         publication_for_output=lambda output: pre_receipt,
         publication_for_source_sequence=lambda *, source, sequence: (
             pre_receipt if sequence == 7 else closing_receipt
@@ -7881,12 +7893,22 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
     policy_application_ready_ns = [None]
     def policy_application_for_receipt(receipt):
         if last_source == 'policy':
-            assert adapter.stream_enabled, 'keep POLICY live while joining its exact native application'
+            assert (adapter.stream_enabled or receipt.final_publish_sequence == 22), (
+                'keep POLICY live while joining the exact application for the cutoff retry')
             calls.append(('policy_application', receipt.final_publish_sequence, clock.ns))
             if policy_application_ready_ns[0] is None:
                 policy_application_ready_ns[0] = clock.ns + 20_000_000
             if clock.ns < policy_application_ready_ns[0]:
                 return None
+            if receipt.final_publish_sequence == 20:
+                adapter.last_output.header.stamp = NS(sec=3, nanosec=50_000_000)
+                calls.append(('policy_application_ready', 20, clock.ns))
+                return {'state':state, 'received_ns':clock.ns}
+            if receipt.final_publish_sequence == 22:
+                state.applied_final_publish_sequence = 22
+                state.applied_sim_stamp = NS(sec=3, nanosec=50_000_000)
+                calls.append(('policy_application_ready', 22, clock.ns))
+                return {'state':state, 'received_ns':clock.ns}
         return ({'state':state, 'received_ns':clock.ns}
             if receipt.final_publish_sequence == 20 else None)
     value.ingress.policy_application_for_receipt = policy_application_for_receipt
@@ -7923,9 +7945,12 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
     assert ('inhibit', False) in calls
     if last_source == 'policy':
         assert ('stream', False) in calls
-        assert calls.index(('stream', False)) > max(
-            index for index, call in enumerate(calls) if call[0] == 'policy_application')
+        assert calls.index(('stream', False)) > next(
+            index for index, call in enumerate(calls)
+            if call[0] == 'policy_application_ready' and call[1] == 20)
         assert retry_stream_states and any(retry_stream_states)
+        assert any(name == 'POLICY_STREAM_RETAINED_FOR_LATEST_RECEIPT'
+            for name, _ in events)
     else:
         assert ('stream', False) not in calls
     if last_source == 'safe_stop':
@@ -7936,8 +7961,9 @@ def test_freeze_step_streams_keeps_policy_live_through_exact_application(last_so
         assert events[1][1]['native_input_watermark'] == 10
     else:
         names = [name for name, _ in events]
-        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') == 2
-        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') == 2
+        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED') >= 2
+        assert names.count('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') == names.count(
+            'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED')
         assert names.index('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED') < names.index('SAFETY_OUTPUT_WRITER_ACKED')
         assert names.index('SAFETY_OUTPUT_WRITER_ACKED') < names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED')
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') < names.index('INHIBITED_SAFETY_INPUT_DRAINED')
