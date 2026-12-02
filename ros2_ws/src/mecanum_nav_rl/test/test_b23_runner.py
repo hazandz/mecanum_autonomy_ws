@@ -7804,7 +7804,7 @@ def test_step_close_checks_cutoff_during_writer_ack_fence():
 
 
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
-def test_freeze_step_streams_keeps_zero_receipts_alive_under_native_watchdog(last_source):
+def test_freeze_step_streams_quiesces_policy_and_keeps_zero_receipts_alive(last_source):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
     value, clock = worker()
     calls, events = [], []
@@ -7870,9 +7870,9 @@ def test_freeze_step_streams_keeps_zero_receipts_alive_under_native_watchdog(las
     policy_application_ready_ns = [None]
     def policy_application_for_receipt(receipt):
         if last_source == 'policy':
-            assert adapter.stream_enabled, 'keep the current command output alive until exact native application'
+            assert not adapter.stream_enabled, 'quiesce POLICY before joining its final native application'
             if policy_application_ready_ns[0] is None:
-                policy_application_ready_ns[0] = clock.ns + 120_000_000
+                policy_application_ready_ns[0] = clock.ns + 20_000_000
             if clock.ns < policy_application_ready_ns[0]:
                 return None
         return ({'state':state, 'received_ns':clock.ns}
