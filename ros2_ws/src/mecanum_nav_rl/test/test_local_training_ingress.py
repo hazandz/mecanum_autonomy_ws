@@ -320,6 +320,25 @@ def test_receipt_clock_deferral_preserves_original_receive_timestamp(source):
     assert [name for name, _ in f.events if name == 'RECEIPT_RECEIVED'] == ['RECEIPT_RECEIVED']
 
 
+def test_safe_stop_receipt_revokes_locally_published_pending_policy_admission(source):
+    f = source
+    ingress = f.ingress
+    ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
+    ingress.arm_pending(f.ack(Control.Request.OP_BIND_PENDING_STEP))
+
+    ingress.on_receipt(f.receipt())
+
+    assert ingress.pending_ack is not None  # Keep the in-flight B1 transaction identity.
+    assert ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
+    assert ingress.admission_publication_enabled is True
+    assert [name for name, _ in f.events if name == 'POLICY_ADMISSION_REVOKED_BY_SAFE_STOP'] == [
+        'POLICY_ADMISSION_REVOKED_BY_SAFE_STOP']
+
+    f.advance()
+    ingress.on_ground_truth(f.gt())
+    assert f.sent[-1].admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
+
+
 def test_ingress_still_rejects_future_receipt_without_worker_clock_catchup(source):
     f = source
     future = f.receipt()

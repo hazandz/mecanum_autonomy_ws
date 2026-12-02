@@ -684,6 +684,18 @@ class LocalTrainingIngress:
                 msg.final_publish_sequence, ReceiptSource.POLICY if is_policy else ReceiptSource.SAFE_STOP,
                 source, msg.sequence, msg.step_index, msg.transition_id, lifecycle_identity(self.lifecycle),
                 self.identity.session_id, self.identity.config_hash, values, received_ns, 'base_link', True)
+            revoked_pending_admission = (not is_policy and self.pending_ack is not None
+                and self.admission_state == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN)
+            if revoked_pending_admission:
+                # Native SAFE_STOP receipt acceptance revokes the currently
+                # bound POLICY admission token. Mirror that one-way transition
+                # locally before publishing another Safety input; otherwise a
+                # later fresh noisy sample can make Safety reselect the same
+                # candidate with a token that native has already revoked.
+                # Keep pending_ack for the in-flight B1 transaction identity;
+                # the next inhibited input carries no POLICY permission.
+                self.admission_state = LocalTrainingSafetyInput.ADMISSION_INHIBITED
+                self.admission_publication_enabled = True
             self._last_receipt_sequence = msg.final_publish_sequence
             self._last_receipt_stamp_ns = published_ns
             self._receipt_bytes[msg.final_publish_sequence] = raw
@@ -699,6 +711,12 @@ class LocalTrainingIngress:
             self.emit('RECEIPT_RECEIVED', {'receipt_key': receipt.receipt_key,
                 'received_ns': receipt.received_steady_ns, 'accepted_ns': self.now(),
                 'message_cdr_hex': raw.hex()})
+            if revoked_pending_admission:
+                self.emit('POLICY_ADMISSION_REVOKED_BY_SAFE_STOP', {
+                    'receipt_key': receipt.receipt_key,
+                    'pending_step_index': self.pending_ack.request.pending_step_index,
+                    'pending_transition_id': self.pending_ack.request.pending_transition_id,
+                    'steady_ns': self.now()})
             return receipt
 
     def _retire_unjoinable_applications(self, *, accepted_receipt_sequence, publisher_instance_id):
