@@ -236,17 +236,20 @@ class SafetySupervisorNode(Node):
             steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
             self._local_training_period_ns = period_ns
             self._local_training_steady_clock = steady_clock
-            # Keep the steady Safety timer schedulable independently from the
-            # high-rate subscription group. The adapter lock still serializes
-            # state changes and selection; this group only prevents a ready
-            # subscription queue from starving the watchdog-feeding timer.
-            self._local_training_timer_group = MutuallyExclusiveCallbackGroup()
-            self._local_training_timer = None
+            # Run the steady Safety cadence on its own thread. A steady ROS
+            # timer still depends on executor worker availability; runtime
+            # evidence showed a 45 ms executor callback gap that let the
+            # native 100 ms receipt watchdog expire after a scan-cutoff
+            # deferral. The adapter lock serializes this thread with input
+            # callbacks, and tick retains every existing freshness and cutoff
+            # check.
+            self._local_training_timer_stop = threading.Event()
+            self._local_training_timer_thread = None
             self._local_training_phase_started_ns = self._local_training_steady_now_ns()
             self._local_training_phase_timer = self.create_timer(
                 period_ns / 1_000_000_000,
                 self._start_local_training_periodic_timer,
-                clock=steady_clock, callback_group=self._local_training_timer_group)
+                clock=steady_clock)
             return
         for name in self._POLICY_NAMES:
             self.declare_parameter(name)
@@ -391,26 +394,50 @@ class SafetySupervisorNode(Node):
             })
 
     def _start_local_training_periodic_timer(self) -> None:
-        """Start steady Safety ticks after one full-period phase offset."""
+        """Start the independent steady Safety driver after one phase period."""
         phase_timer = self._local_training_phase_timer
-        if phase_timer is None or self._local_training_timer is not None:
+        if phase_timer is None or self._local_training_timer_thread is not None:
             return
         self.destroy_timer(phase_timer)
         self._local_training_phase_timer = None
-        self._local_training_timer = self.create_timer(
-            self._local_training_period_ns / 1_000_000_000,
-            self._tick_local_training_steady,
-            clock=self._local_training_steady_clock,
-            callback_group=self._local_training_timer_group)
         now_steady_ns = self._local_training_steady_now_ns()
+        self._local_training_timer_thread = threading.Thread(
+            target=self._run_local_training_steady_timer,
+            name='local-training-safety-periodic-tick', daemon=True)
+        self._local_training_timer_thread.start()
         self.local_training.emit('SAFETY_TIMER_PHASE_STARTED', {
             'initial_offset_ns': self._local_training_period_ns,
             'actual_initial_delay_ns': now_steady_ns - self._local_training_phase_started_ns,
             'period_ns': self._local_training_period_ns,
             'started_ros_ns': self.get_clock().now().nanoseconds,
             'started_steady_ns': now_steady_ns,
-            'clock': 'steady',
+            'clock': 'steady', 'driver': 'dedicated_thread',
         })
+
+    def _run_local_training_steady_timer(self) -> None:
+        """Run production Safety ticks independently of executor scheduling."""
+        stop = self._local_training_timer_stop
+        period_ns = self._local_training_period_ns
+        deadline_ns = self._local_training_steady_now_ns() + period_ns
+        while not stop.is_set():
+            remaining_ns = deadline_ns - self._local_training_steady_now_ns()
+            if stop.wait(max(0, remaining_ns) / 1_000_000_000):
+                return
+            self._tick_local_training_steady()
+            now_ns = self._local_training_steady_now_ns()
+            deadline_ns += period_ns
+            # Do not burst missed callbacks. Record the actual gap in the
+            # existing watchdog telemetry and resume one period from now.
+            if deadline_ns <= now_ns:
+                deadline_ns = now_ns + period_ns
+
+    def _stop_local_training_periodic_timer(self) -> None:
+        stop = getattr(self, '_local_training_timer_stop', None)
+        if stop is not None:
+            stop.set()
+        thread = getattr(self, '_local_training_timer_thread', None)
+        if thread is not None:
+            thread.join(0.1)
 
     def _start_local_training_liveness_monitor(self):
         """Capture executor stacks once if the steady timer stops progressing."""
@@ -559,6 +586,9 @@ def main(args: list[str] | None = None) -> None:
         stop_monitor = getattr(node, '_stop_local_training_liveness_monitor', None)
         if stop_monitor is not None:
             stop_monitor()
+        stop_safety_timer = getattr(node, '_stop_local_training_periodic_timer', None)
+        if stop_safety_timer is not None:
+            stop_safety_timer()
         state_writer = getattr(node, '_local_training_state_writer', None)
         if state_writer is not None:
             state_writer.close()

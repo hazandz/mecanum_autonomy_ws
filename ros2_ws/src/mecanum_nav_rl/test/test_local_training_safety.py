@@ -95,6 +95,36 @@ def test_safety_subscription_profiler_aggregates_bounded_callback_work(monkeypat
     assert node._take_local_training_callback_stats() == {}
 
 
+def test_local_training_steady_driver_recovers_after_executor_sized_gap():
+    """A late tick resumes cadence without a catch-up burst."""
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
+
+    now = [0]
+    ticks = []
+
+    class StopAfter:
+        def __init__(self): self.waits = 0
+        def is_set(self): return False
+        def wait(self, timeout):
+            self.waits += 1
+            now[0] += round(timeout * 1_000_000_000)
+            return self.waits == 4
+
+    node = object.__new__(SafetySupervisorNode)
+    node._local_training_timer_stop = StopAfter()
+    node._local_training_period_ns = 20_000_000
+    node._local_training_steady_now_ns = lambda: now[0]
+
+    def tick():
+        ticks.append(now[0])
+        if len(ticks) == 2:
+            now[0] += 45_000_000
+
+    node._tick_local_training_steady = tick
+    node._run_local_training_steady_timer()
+    assert ticks == [20_000_000, 40_000_000, 105_000_000]
+
+
 @pytest.fixture
 def local_adapter():
     """Message ROS generated qua biên I/O giả, không tạo ROS context."""
@@ -953,6 +983,14 @@ class Node:
     def destroy_timer(self, timer): self.timers.remove(timer)
 rclpy.node.Node = Node
 from mecanum_nav_rl.runtime_safety import safety_supervisor_node as module
+thread_calls = []
+class FakeThread:
+    def __init__(self, *, target, name, daemon):
+        self.target, self.name, self.daemon = target, name, daemon
+        thread_calls.append(('init', name, daemon, target))
+    def start(self): thread_calls.append(('start', self.name))
+    def join(self, timeout=None): thread_calls.append(('join', self.name, timeout))
+module.threading.Thread = FakeThread
 module.Buffer = lambda: NS()
 module.TransformListener = lambda *args: None
 root = Path.cwd()
@@ -972,25 +1010,26 @@ policy_group = groups['/mecanum/cmd_policy']
 assert isinstance(policy_group, CallbackGroup)
 assert groups['/mecanum/local_training/safety_input'] is policy_group
 assert groups['/mecanum/local_training/backend_state'] is None
-assert policy_group is not node._local_training_timer_group
 assert len(node.timers) == 1 and node.timers[0].period == 0.02
 assert node.timers[0].clock.clock_type == rclpy.clock.ClockType.STEADY_TIME
-assert isinstance(node._local_training_timer_group, CallbackGroup)
-assert node.timers[0].callback_group is node._local_training_timer_group
 assert node.timers[0].callback == node._start_local_training_periodic_timer
-assert node._local_training_phase_timer is node.timers[0] and node._local_training_timer is None
+assert node._local_training_phase_timer is node.timers[0]
+assert node._local_training_timer_thread is None
+assert node._local_training_timer_stop.is_set() is False
 tick_now[0] = 20_000_000
 node.timers[0].callback()
-assert len(node.timers) == 1 and node.timers[0].period == 0.02
-assert node.timers[0].clock.clock_type == rclpy.clock.ClockType.STEADY_TIME
-assert node.timers[0].callback_group is node._local_training_timer_group
-assert node.timers[0].callback == node._tick_local_training_steady
-assert node._local_training_phase_timer is None and node._local_training_timer is node.timers[0]
+assert len(node.timers) == 0
+assert node._local_training_phase_timer is None
+assert node._local_training_timer_thread.name == 'local-training-safety-periodic-tick'
+assert node._local_training_timer_thread.daemon is True
+assert node._local_training_timer_thread.target == node._run_local_training_steady_timer
+assert ('start', 'local-training-safety-periodic-tick') in thread_calls
 phase = next(fields for event, fields in events if event == 'SAFETY_TIMER_PHASE_STARTED')
 assert phase['initial_offset_ns'] == 20_000_000
 assert phase['actual_initial_delay_ns'] == 20_000_000
 assert phase['period_ns'] == 20_000_000
 assert phase['clock'] == 'steady'
+assert phase['driver'] == 'dedicated_thread'
 assert node.local_training.policy_hold is True
 assert not hasattr(node, '_core')
 ticks = []
@@ -1020,10 +1059,13 @@ assert len(slow) == 1 and slow[0][1] == {
     'clock':'steady', 'started_ns':200_000_000, 'completed_ns':225_000_000,
     'callback_wall_ns':25_000_000, 'callback_thread_cpu_ns':1000,
     'period_ns':20_000_000, 'tick_phase_timing':None}
+node._stop_local_training_periodic_timer()
+assert node._local_training_timer_stop.is_set() is True
+assert ('join', 'local-training-safety-periodic-tick', 0.1) in thread_calls
 
 # Exercise the real main() branch with fake ROS/executor boundaries. LOCAL_TRAINING
-# gets a dedicated worker for its mutually-exclusive steady timer group; NAV2 keeps
-# the existing rclpy.spin path.
+# stops its dedicated steady Safety thread before executor and node teardown; NAV2
+# keeps the existing rclpy.spin path.
 executor_calls = []
 class FakeExecutor:
     def __init__(self, *, num_threads): executor_calls.append(('init', num_threads))
@@ -1041,6 +1083,8 @@ class MainNode:
         executor_calls.append(('liveness_start', self.mode))
     def _stop_local_training_liveness_monitor(self):
         executor_calls.append(('liveness_stop', self.mode))
+    def _stop_local_training_periodic_timer(self):
+        executor_calls.append(('safety_timer_stop', self.mode))
     def destroy_node(self): executor_calls.append(('destroy', self.mode))
 for mode in ('LOCAL_TRAINING', 'NAV2_BASELINE'):
     module.SafetySupervisorNode = lambda mode=mode: MainNode(mode)
@@ -1048,6 +1092,8 @@ for mode in ('LOCAL_TRAINING', 'NAV2_BASELINE'):
 assert ('init', 4) in executor_calls and ('add', 'LOCAL_TRAINING') in executor_calls
 assert ('liveness_start', 'LOCAL_TRAINING') in executor_calls
 assert ('liveness_stop', 'LOCAL_TRAINING') in executor_calls
+assert ('safety_timer_stop', 'LOCAL_TRAINING') in executor_calls
+assert executor_calls.index(('safety_timer_stop', 'LOCAL_TRAINING')) < executor_calls.index(('shutdown',))
 assert ('liveness_start', 'NAV2_BASELINE') not in executor_calls
 assert ('single_spin', 'NAV2_BASELINE') in executor_calls
 assert executor_calls.count(('shutdown',)) == 1
