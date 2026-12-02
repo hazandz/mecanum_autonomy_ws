@@ -8152,11 +8152,13 @@ def test_step_close_joins_exact_safe_stop_application_while_stream_stays_live():
     stop_receipt = receipt(FinalIssuedCommandReceipt.SOURCE_SAFE_STOP, 12, 21)
     state = NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
         applied_final_publisher_instance_id=55, applied_final_publish_sequence=21)
-    application = {'state': state, 'received_ns': clock.ns + 1}
+    clock.ns_at_application = clock.ns + 10_000_000
     stream_enabled = [True]
     safe_stop_application_stream_states = []
+    writer_acks = []
     adapter = NS(last_output=policy,
-        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True)))
+        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout:
+            writer_acks.append(True) or True)))
 
     def set_stream_enabled(enabled):
         stream_enabled[0] = enabled
@@ -8181,7 +8183,9 @@ def test_step_close_joins_exact_safe_stop_application_while_stream_stays_live():
 
     def safe_stop_application_for_receipt(_receipt):
         safe_stop_application_stream_states.append(stream_enabled[0])
-        return application if stream_enabled[0] else None
+        if stream_enabled[0] and clock.ns >= clock.ns_at_application:
+            return {'state':state, 'received_ns':clock.ns}
+        return None
 
     value.now = clock.now
     value.final = NS(publisher_instance_id=55,
@@ -8207,7 +8211,8 @@ def test_step_close_joins_exact_safe_stop_application_while_stream_stays_live():
 
     assert result is stop_receipt
     assert stream_enabled == [True]
-    assert safe_stop_application_stream_states == [True]
+    assert safe_stop_application_stream_states and all(safe_stop_application_stream_states)
+    assert writer_acks == [True]
     joined = next(facts for name, facts in events
         if name == 'SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE')
     assert joined['final_publish_sequence'] == 21

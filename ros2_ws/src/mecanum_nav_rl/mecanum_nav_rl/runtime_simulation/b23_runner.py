@@ -3389,11 +3389,12 @@ async def drain_final_publication_before_close(
             if first_snapshot is None or first_snapshot.source not in (
                     CommandEnvelope.SOURCE_POLICY, CommandEnvelope.SOURCE_SAFE_STOP):
                 raise RuntimeError('cannot bind the last Safety output before close')
-            if output_frozen or quiesced_policy_output:
-                # The caller disabled the selector under its timer lock, so
-                # no callback can change last_output after this single writer
-                # fence. A second fence would consume the watchdog budget
-                # without strengthening the frozen-output proof.
+            if (output_frozen or quiesced_policy_output
+                    or maintain_output_until_applied):
+                # A live selector is joined by exact receipt/application keys
+                # below. One writer fence drains the current backlog; another
+                # fence here only spends the bounded close window while the
+                # periodic Safety stream continues to produce later keys.
                 output = first_snapshot
                 break
             remaining_ns = deadline_ns - io.now()
@@ -3719,6 +3720,41 @@ async def drain_final_publication_before_close(
                     # periodic POLICY stream.
                     initial_output = copy.deepcopy(current_output)
                     continue
+                if (is_zero_safe_stop_output(current_output)
+                        and receipt.source == CommandEnvelope.SOURCE_POLICY):
+                    # Do not restart the two-fence writer loop to chase a zero
+                    # that Safety is already publishing. Keep that heartbeat
+                    # live and wait for any exact, later native zero
+                    # application retained against this POLICY anchor.
+                    joined_zero = await io.until(
+                        lambda: applied_zero_after_policy(receipt),
+                        deadline_ns=deadline_ns,
+                        phase='applied SAFE_STOP after POLICY close')
+                    closing_receipt, closing_application = joined_zero
+                    state = closing_application.get('state')
+                    if (state is None or not state.applied_receipt_valid
+                            or state.local_zero_override or state.fault_flags != 0
+                            or state.applied_final_publisher_instance_id
+                                != closing_receipt.final_publisher_instance_id
+                            or state.applied_final_publish_sequence
+                                != closing_receipt.final_publish_sequence):
+                        raise RuntimeError('closing SAFE_STOP lacks exact clean native application')
+                    io.emit('SAFE_STOP_APPLICATION_JOINED_DURING_POLICY_CLOSE', {
+                        'source_sequence':closing_receipt.sequence,
+                        'final_publish_sequence':closing_receipt.final_publish_sequence,
+                        'policy_final_publish_sequence':receipt.final_publish_sequence,
+                        'application_received_ns':closing_application.get('received_ns'),
+                        'steady_ns':io.now()})
+                    io.emit(event_name, {
+                        'source':closing_receipt.source,
+                        'source_sequence':closing_receipt.sequence,
+                        'final_publish_sequence':closing_receipt.final_publish_sequence,
+                        'output_stream_maintained_until_application':True,
+                        'frozen_output_identity_matched_application':False,
+                        'receipt_publish_stamp_ns':stamp_ns(closing_receipt.header.stamp),
+                        'application_received_ns':closing_application.get('received_ns'),
+                        'steady_ns':io.now()})
+                    return closing_receipt
                 io.emit('POLICY_STREAM_RETAINED_FOR_LATEST_RECEIPT', {
                     'source_sequence':getattr(current_output, 'sequence', None),
                     'output_stamp_ns':(stamp_ns(current_output.header.stamp)
