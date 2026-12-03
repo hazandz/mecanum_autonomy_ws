@@ -155,6 +155,7 @@ class FinalTwistPublisherNode(Node):
                 or source_stamp_ns // scan_period_ns < publish_stamp_ns // scan_period_ns)
 
     def _on_accepted(self, envelope: CommandEnvelope) -> None:
+        callback_entry_ns = time.monotonic_ns()
         identity = self._identity
         is_safe_stop = envelope.source == CommandEnvelope.SOURCE_SAFE_STOP
         local = getattr(self, '_local_training', False)
@@ -306,6 +307,8 @@ class FinalTwistPublisherNode(Node):
             from rclpy.serialization import serialize_message
             self._last_receipt_bytes = serialize_message(receipt)
             record = {'receipt_cdr_hex': self._last_receipt_bytes.hex(),
+                'callback_entry_ns': callback_entry_ns,
+                'publisher_callback_completed_ns': time.monotonic_ns(),
                 'steady_ns': time.monotonic_ns(), 'source_instance_id': receipt.source_instance_id,
                 'source_sequence': receipt.sequence, 'step_index': receipt.step_index,
                 'transition_id': receipt.transition_id, 'publisher_instance_id': self._publisher_instance_id,

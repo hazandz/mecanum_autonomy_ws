@@ -332,6 +332,10 @@ def test_local_final_publisher_defers_policy_with_one_physics_step_before_cutoff
     module.FinalTwistPublisherNode._on_accepted(node, stop)
     assert len(published) == len(receipts) == 1
     assert receipts[0].source == receipts[0].SOURCE_SAFE_STOP
+    assert evidence[-1][0] == 'FINAL_PUBLISHED'
+    callback_facts = evidence[-1][1]
+    assert callback_facts['callback_entry_ns'] <= callback_facts['publisher_callback_completed_ns']
+    assert callback_facts['publisher_callback_completed_ns'] <= callback_facts['steady_ns']
 
     # Callback POLICY cũ đến sau cutoff vẫn bị loại bởi kiểm tra crossing;
     # một command mới sau boundary có thể phát và tạo receipt bình thường.
