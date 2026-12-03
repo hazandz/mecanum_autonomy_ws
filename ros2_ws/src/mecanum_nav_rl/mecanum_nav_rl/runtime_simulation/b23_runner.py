@@ -9814,18 +9814,33 @@ class TrainingWorkerIO:
                             deadline_ns=deadline,
                             phase='R08 closed final SAFE_STOP output native ingress',
                             poll_interval_s=0.0005)
-                        # The originally aligned receipt may have consumed most
-                        # of its 100 ms freshness budget while Safety was frozen
-                        # and the final closed output crossed native ingress.
-                        # Join that closed output's own exact backend application
-                        # before starting OP_BIND; the native ingress alone is
-                        # not an application witness. This keeps the pending
-                        # bind anchored to the freshest zero without extending
-                        # either deadline or weakening identity checks.
-                        zero_witness = await self.await_exact_r08_zero_application(
-                            latest_zero['receipt'], deadline_ns=deadline)
-                        zero_witness = self.reuse_exact_zero_before_pending_bind(
-                            zero_witness=zero_witness)
+                        # Recheck the already joined exact application after the
+                        # final native-ingress fence. It remains a valid witness
+                        # while it is within the unchanged 100 ms contract. If
+                        # that wait consumed its freshness, join the closed
+                        # output's own exact application instead; ingress alone
+                        # never substitutes for application. This avoids waiting
+                        # for a second status when the first proof is still fresh,
+                        # without binding from stale evidence or extending a
+                        # deadline.
+                        witness_freshness = r08_application_freshness(
+                            self.now(), zero_witness.get('native_receive_ns'),
+                            zero_witness.get('received_ns'), max_age_ns=100_000_000)
+                        if witness_freshness['valid']:
+                            self.emit('R08_PENDING_BIND_PRIOR_ZERO_WITNESS_STILL_FRESH', {
+                                'applied_publish_sequence':zero_witness['receipt'].final_publish_sequence,
+                                'closed_output_publish_sequence':latest_zero['receipt'].final_publish_sequence,
+                                'native_receive_ns':zero_witness['native_receive_ns'],
+                                'application_received_ns':zero_witness['received_ns'],
+                                'native_age_ns':witness_freshness['native_age_ns'],
+                                'application_age_ns':witness_freshness['application_age_ns'],
+                                'steady_ns':self.now(),
+                            })
+                        else:
+                            zero_witness = await self.await_exact_r08_zero_application(
+                                latest_zero['receipt'], deadline_ns=deadline)
+                            zero_witness = self.reuse_exact_zero_before_pending_bind(
+                                zero_witness=zero_witness)
                         token = b1.begin_step()
                         barrier = self.ros_now()
                         if barrier <= stamp_ns(self.ingress.lifecycle.barrier_stamp):
