@@ -10212,22 +10212,24 @@ class TrainingWorkerIO:
                                 begin_r08_bind_after_native_zero_ingress)
                         zero_witness = await self.align_policy_step_launch_window(
                             deadline_ns=deadline, zero_witness=zero_witness,
-                            # Runs 479 and 481 showed that binding earlier in
-                            # the scan window leaves the post-ACK admission near
-                            # the next cutoff; the publisher then correctly
-                            # defers POLICY and waits another Safety phase. Bind
-                            # in the final 10-40 ms window so the measured
-                            # ACK/admission path lands just after that cutoff,
-                            # allowing the same production selector to publish
-                            # on its first eligible tick within the unchanged
-                            # watchdog. All freshness and cutoff guards remain.
-                            launch_window_ns=((10_000_000, 40_000_000)
+                            # R08_504 showed the 10-40 ms receipt window can
+                            # place the first POLICY candidate only 10 ms
+                            # before the following scan cutoff. The final
+                            # publisher correctly deferred that candidate and
+                            # the unchanged native watchdog expired before the
+                            # next eligible Safety tick. Select an earlier
+                            # post-cutoff SAFE_STOP and require the bind clock
+                            # in the 70-90 ms remaining window, leaving the
+                            # measured ACK/admission path time to produce POLICY
+                            # before the cutoff. No cutoff, freshness, admission
+                            # or watchdog limit changes.
+                            launch_window_ns=((70_000_000, 90_000_000)
                                 if r08_bind_alignment else (50_000_000, 90_000_000)),
-                            receipt_window_ns=((10_000_000, 40_000_000)
+                            receipt_window_ns=((80_000_000, 99_000_000)
                                 if r08_bind_alignment else (50_000_000, 99_000_000)),
                             force_alignment=True,
                             max_native_age_ns=aligned_zero_max_native_age_ns,
-                            force_safe_stop_tick_window_ns=(10_000_000, 40_000_000)
+                            force_safe_stop_tick_window_ns=(70_000_000, 90_000_000)
                                 if r08_bind_alignment else None,
                             **alignment_kwargs)
                     except BaseException:
