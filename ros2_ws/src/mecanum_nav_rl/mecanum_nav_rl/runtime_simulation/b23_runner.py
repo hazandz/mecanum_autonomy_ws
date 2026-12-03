@@ -79,6 +79,70 @@ R09B_TASK_FIXTURE = {
     'contact_pose': {'x_m': 0.27, 'y_m': 0.0, 'z_m': 0.5, 'yaw_rad': 0.0},
 }
 
+R07B_CONTROL_WORLD_PARAMETERS = {
+    'api_type':'ros_gz_interfaces/srv/ControlWorld',
+    'target':'/world/b2_training_arena/control',
+    'value_sources':{
+        'api':'/opt/ros/jazzy/share/ros_gz_interfaces/srv/ControlWorld.srv',
+        'request_fields':'/opt/ros/jazzy/share/ros_gz_interfaces/msg/WorldReset.msg',
+        'target_and_request':'TrainingWorkerIO.__init__/reset_world_time_only',
+    },
+    'request':{
+        'world_control.pause':False,
+        'world_control.reset.time_only':True,
+        'world_control.reset.all':False,
+        'world_control.reset.model_only':False,
+    },
+    'stop_condition':{
+        'positive_sim_time_before_request':True,
+        'require_clock_delta_ns':'<0',
+        'clock_observation_deadline_ns':1_000_000_000,
+        'require_native_post_rollback_disposition':True,
+        'require_old_contact_proof_invalidated':True,
+        'require_native_inhibit_applied':True,
+    },
+}
+
+R09B_TASK_PARAMETERS = {
+    'api_type':'ros_gz_interfaces/srv/SetEntityPose',
+    'target':'/world/b2_training_arena/set_pose',
+    'world':'b2_training_arena',
+    'value_sources':{
+        'api':'/opt/ros/jazzy/share/ros_gz_interfaces/srv/SetEntityPose.srv',
+        'target_and_zero_condition':'TrainingWorkerIO.__init__/set_r09b_task_fixture_pose',
+        'geometry':'ROBOT_URDF_final_description/worlds/b2_training_arena.sdf',
+        'robot_geometry':'ROBOT_URDF_final_description/models/mecanum_b2/model.sdf',
+    },
+    'fixture':R09B_TASK_FIXTURE,
+    'command_xyz_wz':[0.0,0.0,0.0],
+    'zero_condition':{
+        'required_final_command':[0.0,0.0,0.0],
+        'required_backend_identity_match':True,
+        'required_unpaused_healthy_state':True,
+        'required_complete_healthy_contact_coverage':True,
+        'required_nonzero_collision_mask_match':True,
+        'application_receive_age_max_ns':500_000_000,
+        'mutation_allowed_when':'applied_zero_or_actuator_inhibited_zero',
+    },
+    'contact_proof':{
+        'required_contact_active':True,
+        'required_status_sequence_and_physics_iteration_after_baseline':True,
+        'required_complete_healthy_contact_coverage':True,
+        'required_collision_mask_match':True,
+        'restore_pose':'fixture.initial_pose',
+        'required_contact_inactive_after_restore':True,
+    },
+}
+
+
+def case_runtime_parameters(case):
+    """Return exact Owner-authorized runtime parameters for packet binding."""
+    if case == 'R07b':
+        return copy.deepcopy(R07B_CONTROL_WORLD_PARAMETERS)
+    if case == 'R09b':
+        return copy.deepcopy(R09B_TASK_PARAMETERS)
+    return None
+
 
 def validate_r09b_task_fixture(value):
     """Pin R09b SetEntityPose to the existing world fixture and two poses."""
@@ -5667,7 +5731,8 @@ class TrainingWorkerIO:
                 LocalTrainingBackendControlPort.from_node(self.control_executor_node),
                 identity, emit=emit)
             self.control_world_type, self.pose_type, self.trigger_type = ControlWorld, SetEntityPose, Trigger
-            self.world_client = self.node.create_client(ControlWorld, '/world/b2_training_arena/control')
+            self.world_client = self.node.create_client(
+                ControlWorld, R07B_CONTROL_WORLD_PARAMETERS['target'])
             # Capture the ROS service-client boundary separately from the
             # world-control ACK. This is diagnostic metadata only and does
             # not retry or alter the one-second service deadline.
@@ -5679,7 +5744,8 @@ class TrainingWorkerIO:
                 self.world_client.configure_introspection(self._world_introspection_clock,
                     world_event_qos, ServiceIntrospectionState.METADATA)
                 self.world_service_event_subscription = self.node.create_subscription(
-                    ControlWorld.Event, '/world/b2_training_arena/control/_service_event',
+                    ControlWorld.Event,
+                    R07B_CONTROL_WORLD_PARAMETERS['target'] + '/_service_event',
                     lambda event: self.emit('WORLD_CONTROL_SERVICE_EVENT',
                         ros_service_event_evidence(event, self.now())), world_event_qos)
                 self.subscriptions.append(self.world_service_event_subscription)
@@ -5688,7 +5754,8 @@ class TrainingWorkerIO:
                     'error':repr(error), 'steady_ns':self.now()})
             self.probe_spawn_client = self.node.create_client(
                 SpawnEntity, '/world/b2_training_arena/create')
-            self.pose_client = self.node.create_client(SetEntityPose, '/world/b2_training_arena/set_pose')
+            self.pose_client = self.node.create_client(
+                SetEntityPose, R09B_TASK_PARAMETERS['target'])
             self.probe_remove_client = self.node.create_client(
                 DeleteEntity, '/world/b2_training_arena/remove')
             self.reset_client = self.node.create_client(Trigger, '/mecanum/safety/request_reset')
@@ -7017,10 +7084,11 @@ class TrainingWorkerIO:
         if before <= 0:
             raise RuntimeError('R07b requires positive simulation time before rollback')
         request = self.control_world_type.Request()
-        request.world_control.reset.time_only = True
-        request.world_control.reset.all = False
-        request.world_control.reset.model_only = False
-        request.world_control.pause = False
+        params = R07B_CONTROL_WORLD_PARAMETERS['request']
+        request.world_control.reset.time_only = params['world_control.reset.time_only']
+        request.world_control.reset.all = params['world_control.reset.all']
+        request.world_control.reset.model_only = params['world_control.reset.model_only']
+        request.world_control.pause = params['world_control.pause']
         if 'time_only_rollback_after_contact_proof' not in self.fault_hooks:
             raise RuntimeError('R07b time_only reset is not authorized by this packet hook')
         def arm_rollback_observer(request_started_ns):
@@ -7032,7 +7100,8 @@ class TrainingWorkerIO:
             phase='R07b_world_time_only_rollback', before_submit=arm_rollback_observer)
         after = self.ros_now()
         rollback = await self.until(lambda: self._r07b_rollback_observed,
-            deadline_ns=min(self.deadline_ns, self.now() + 1_000_000_000),
+            deadline_ns=min(self.deadline_ns, self.now()
+                + R07B_CONTROL_WORLD_PARAMETERS['stop_condition']['clock_observation_deadline_ns']),
             phase='R07b ROS clock rollback event',
             expected_native_fault_flags=r07b_post_rollback_fault_flags())
         self.emit('B23_R07B_CLOCK_ROLLBACK_OBSERVED', rollback)
@@ -13992,6 +14061,9 @@ def verify_packet(path, expected_sha256):
         if packet.get('case') in ('R09a','R09b') else [2026102900,2026102901])
     expected_scenario = {'R09a':'B2_GOAL_SETTLE_V1', 'R09b':'B2_CONTACT_V1'}.get(
         packet.get('case'), 'B2_SOAK_V1')
+    expected_runtime_parameters = case_runtime_parameters(packet.get('case'))
+    if packet.get('case_runtime_parameters') != expected_runtime_parameters:
+        raise ValueError('case-specific runtime parameters differ from source-pinned authority')
     if packet.get('case') == 'R09b':
         validate_r09b_task_fixture(packet.get('task_fixture'))
     elif 'task_fixture' in packet:
@@ -15070,6 +15142,9 @@ def prepare_packet(args):
         'source_preflight':[commit_record,branch,dirty]}
     if args.case == 'R09b':
         packet['task_fixture'] = dict(R09B_TASK_FIXTURE)
+    runtime_parameters = case_runtime_parameters(args.case)
+    if runtime_parameters is not None:
+        packet['case_runtime_parameters'] = runtime_parameters
     packet['service_properties'] = list(service_properties_for(active_s))
     packet['launch_argv_template'] = service_launch_command(packet, str(root/'packet.json'), '{PACKET_SHA256}')
     digest = write_record_once(root/'packet.json', packet)

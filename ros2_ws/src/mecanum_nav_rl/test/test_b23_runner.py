@@ -3005,6 +3005,44 @@ def test_r09b_task_fixture_is_exact_and_pinned_to_existing_world_model():
         validate_r09b_task_fixture(changed)
 
 
+def test_r07b_and_r09b_packets_pin_exact_api_pose_zero_and_stop_conditions():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import (
+        R07B_CONTROL_WORLD_PARAMETERS, R09B_TASK_PARAMETERS,
+        case_runtime_parameters,
+    )
+
+    r07b = case_runtime_parameters('R07b')
+    assert r07b == R07B_CONTROL_WORLD_PARAMETERS
+    assert r07b['api_type'] == 'ros_gz_interfaces/srv/ControlWorld'
+    assert r07b['target'] == '/world/b2_training_arena/control'
+    assert r07b['request'] == {
+        'world_control.pause':False,
+        'world_control.reset.time_only':True,
+        'world_control.reset.all':False,
+        'world_control.reset.model_only':False,
+    }
+    assert r07b['stop_condition']['require_clock_delta_ns'] == '<0'
+    assert r07b['stop_condition']['clock_observation_deadline_ns'] == 1_000_000_000
+
+    r09b = case_runtime_parameters('R09b')
+    assert r09b == R09B_TASK_PARAMETERS
+    assert r09b['api_type'] == 'ros_gz_interfaces/srv/SetEntityPose'
+    assert r09b['target'] == '/world/b2_training_arena/set_pose'
+    assert r09b['world'] == 'b2_training_arena'
+    assert r09b['fixture']['entity_name'] == 'obstacle_0'
+    assert r09b['fixture']['frame'] == 'world'
+    assert r09b['fixture']['contact_pose'] == {
+        'x_m':0.27,'y_m':0.0,'z_m':0.5,'yaw_rad':0.0}
+    assert r09b['fixture']['initial_pose'] == {
+        'x_m':2.5,'y_m':0.0,'z_m':0.5,'yaw_rad':0.0}
+    assert r09b['zero_condition']['required_final_command'] == [0.0,0.0,0.0]
+    assert r09b['contact_proof']['required_contact_active'] is True
+    assert r09b['contact_proof']['required_contact_inactive_after_restore'] is True
+    r09b['fixture']['contact_pose']['x_m'] = 99.0
+    assert R09B_TASK_PARAMETERS['fixture']['contact_pose']['x_m'] == 0.27
+    assert case_runtime_parameters('R01a') is None
+
+
 def test_runtime_packet_ament_prefix_places_exact_install_before_underlays(tmp_path):
     import os
     from mecanum_nav_rl.runtime_simulation.b23_runner import bind_install_ament_prefix
