@@ -5080,6 +5080,29 @@ def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER
         yield_fn(0)
 
 
+def spin_backend_status_executor_until_stopped(executor, stop_event, *,
+        wait_timeout_s=WORKER_EXECUTOR_WAIT_S,
+        budget_ns=WORKER_CALLBACK_BATCH_BUDGET_NS,
+        max_callbacks=WORKER_CALLBACK_BATCH_MAX, yield_fn=time.sleep):
+    """Drain the exact 100 Hz application/status stream in bounded batches."""
+    if not callable(getattr(executor, 'wait_for_ready_callbacks', None)):
+        raise TypeError('backend-status executor must provide wait_for_ready_callbacks')
+    if not callable(getattr(stop_event, 'is_set', None)):
+        raise TypeError('backend-status executor stop event is invalid')
+    if (type(wait_timeout_s) not in (int, float) or not math.isfinite(wait_timeout_s)
+            or wait_timeout_s <= 0):
+        raise ValueError('backend-status executor wait timeout must be positive and finite')
+    while not stop_event.is_set():
+        # A spin_once(10 ms) reader fell behind the application/status stream:
+        # receipt freshness was lost while exact rows waited in its queue.
+        # Reuse the bounded production batch pump so queued status callbacks
+        # can drain promptly, while yielding between batches for Safety and
+        # orchestration threads. Validation and receipt-age limits stay fixed.
+        spin_ready_callback_batch(executor, wait_timeout_s=float(wait_timeout_s),
+            budget_ns=budget_ns, max_callbacks=max_callbacks)
+        yield_fn(0)
+
+
 class TrainingWorkerIO:
     """ROS I/O của một worker sở hữu riêng context, nodes, executor và RPC."""
 
@@ -7561,7 +7584,7 @@ class TrainingWorkerIO:
 
     def _spin_backend_status_executor(self):
         try:
-            spin_receipt_executor_until_stopped(
+            spin_backend_status_executor_until_stopped(
                 self.backend_status_executor, self.backend_status_executor_stop)
         except BaseException as error:
             if not self.backend_status_executor_stop.is_set():

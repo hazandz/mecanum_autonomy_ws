@@ -49,6 +49,7 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     parse_worker_scheduler_snapshot, worker_thread_identity_snapshot,
     worker_async_task_snapshot, spin_ready_callback_batch,
     spin_worker_executor_until_stopped, spin_receipt_executor_until_stopped,
+    spin_backend_status_executor_until_stopped,
     ingress_receipt_snapshot, ingress_physics_pair_snapshot,
     instrument_executor_waits,
     r08_final_callback_diagnostic,
@@ -7088,6 +7089,34 @@ def test_worker_executor_spin_runs_until_owned_stop_and_propagates_failure():
     with pytest.raises(RuntimeError, match='worker executor fake failure'):
         spin_worker_executor_until_stopped(FailedExecutor(), threading.Event(),
             yield_fn=lambda _duration: None)
+
+
+def test_backend_status_executor_drains_ready_application_rows_in_bounded_batches():
+    from rclpy.executors import TimeoutException
+    stop = threading.Event()
+    callbacks, waits, yields = [], [], []
+
+    class Handler:
+        def __call__(self):
+            callbacks.append(len(callbacks) + 1)
+            if len(callbacks) == 3:
+                stop.set()
+        def exception(self): return None
+        def result(self): return None
+
+    class FakeExecutor:
+        def __init__(self): self.ready = [Handler() for _ in range(3)]
+        def wait_for_ready_callbacks(self, *, timeout_sec):
+            waits.append(timeout_sec)
+            if self.ready: return self.ready.pop(0), None, None
+            raise TimeoutException()
+
+    spin_backend_status_executor_until_stopped(FakeExecutor(), stop,
+        wait_timeout_s=0.002, budget_ns=2_000_000,
+        max_callbacks=64, yield_fn=lambda duration: yields.append(duration))
+    assert callbacks == [1, 2, 3]
+    assert waits == [0.002, 0.002, 0.002, 0.002]
+    assert yields == [0]
 
 
 def test_ready_callback_batch_drains_until_empty_or_monotonic_budget():
