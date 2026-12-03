@@ -13083,6 +13083,7 @@ def test_policy_step_reanchors_exact_zero_immediately_before_b1_bind(hooks):
 
 def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     from builtin_interfaces.msg import Time
+    from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
     from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as ControlSrv
     from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
@@ -13114,7 +13115,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         final_publish_sequence=30, episode_generation=1, reset_epoch=2,
         runtime_generation=3,
         final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)))
-    receipt = NS(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
+    receipt = NS(source=ReceiptSource.SAFE_STOP,
         final_publisher_instance_id=88, source_sequence=7,
         final_publish_sequence=30, lifecycle=identity, final_command=(0.,0.,0.),
         publish_stamp_ns=1_010_000_000)
@@ -13154,7 +13155,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
             force=force_alignment, max_age=max_native_age_ns,
             forced_tick=force_safe_stop_tick_window_ns,
             early_bind_hook=callable(after_native_ingress))
-        selected=NS(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
+        selected=NS(source=ReceiptSource.SAFE_STOP,
             final_publisher_instance_id=88,
             final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)),
             final_publish_sequence=29)

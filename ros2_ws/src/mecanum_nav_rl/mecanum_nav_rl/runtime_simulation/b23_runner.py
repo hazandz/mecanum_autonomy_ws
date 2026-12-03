@@ -9370,13 +9370,14 @@ class TrainingWorkerIO:
                         the selected receipt's exact backend application before
                         allowing this step to publish POLICY.
                         """
+                        from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
                         from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
                         from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
 
                         nonlocal zero_witness
                         selected = aligned.get('receipt') if isinstance(aligned, dict) else None
                         if (selected is None
-                                or selected.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+                                or selected.source is not ReceiptSource.SAFE_STOP
                                 or selected.final_publisher_instance_id != self.final.publisher_instance_id
                                 or not is_zero_final_receipt_command(selected)):
                             raise RuntimeError('R08 early bind lacks the exact queued SAFE_STOP receipt')
@@ -9411,7 +9412,7 @@ class TrainingWorkerIO:
                             receipt = self.ingress.receipt_for_publication_sequence(
                                 publication.final_publish_sequence)
                             if (receipt is None
-                                    or receipt.source is not FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+                                    or receipt.source is not ReceiptSource.SAFE_STOP
                                     or receipt.final_publisher_instance_id != self.final.publisher_instance_id
                                     or receipt.source_sequence != output.sequence
                                     or receipt.lifecycle != lifecycle_identity(life)
