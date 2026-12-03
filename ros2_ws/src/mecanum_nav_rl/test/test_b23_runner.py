@@ -7457,7 +7457,13 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch)
     lifecycle = NS(episode_generation=0, barrier_stamp=NS(sec=0, nanosec=0))
     value.ingress = NS(lifecycle=lifecycle, _noise_ready=False,
         observation0_ack=None, last_published_sample_sequence=0,
-        pause_admission_publication=lambda: None, physics_pairs=[])
+        pause_admission_publication=lambda: None,
+        # The exact backend application is already retained by receipt key.
+        # Its physics pair may not be joinable yet because the oracle callback
+        # is delayed; W1 must not wait for that unrelated second half.
+        physics_pairs=[NS(backend_received_steady_ns=clock.ns - 120_000_000)],
+        application_for_receipt=lambda selected: ({'state':state,
+            'received_ns':clock.ns - 30_000_000} if selected is receipt else None))
     receipt = NS(
         source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=2,
         final_publisher_instance_id=77, final_publish_sequence=10,
@@ -7472,7 +7478,6 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch)
     state = NS(applied_receipt_valid=True, local_zero_override=False,
         applied_final_publisher_instance_id=77, applied_final_publish_sequence=10,
         applied_physics_iteration=1, applied_sim_stamp=NS(sec=0, nanosec=10_000_000))
-    monkeypatch.setattr('rclpy.serialization.deserialize_message', lambda _raw, _type: state)
     phases = []
     drain_calls = []
     receipt_callbacks = []
@@ -7494,10 +7499,9 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch)
         phases.append(phase)
         if phase == 'SAFE_STOP tick':
             adapter.safe_stop_sequence = 1
-        elif phase == 'native applied SAFE_STOP':
+        elif phase == 'native applied SAFE_STOP receipt key':
             assert stream['enabled'] is False, 'Safety stream reopened before native zero application'
-            value.ingress.physics_pairs[:] = [NS(backend_bytes=b'fake-status',
-                backend_received_steady_ns=clock.ns)]
+            assert value.ingress.application_for_receipt(receipt)['received_ns'] == clock.ns - 30_000_000
         result = predicate()
         assert result is not None, phase
         return result
@@ -7509,7 +7513,7 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch)
         on_receipt_published=lambda current: receipt_callbacks.append(('pause', current))))
 
     assert result.final_publish_sequence == 10
-    assert phases == ['SAFE_STOP tick', 'native applied SAFE_STOP']
+    assert phases == ['SAFE_STOP tick', 'native applied SAFE_STOP receipt key']
     assert drain_calls == [(adapter, 'RESET_SAFE_STOP_OUTPUT_DRAINED', True, True)]
     assert receipt_callbacks == [receipt, ('pause', receipt)]
     assert stream_states == [False]

@@ -7909,17 +7909,25 @@ class TrainingWorkerIO:
                 or receipt.sequence != adapter.safe_stop_sequence
                 or not is_zero_final_receipt_command(receipt)):
             raise RuntimeError('reset W1 did not bind the latest frozen zero SAFE_STOP receipt')
-        def applied():
-            for pair in reversed(ingress_physics_pair_snapshot(self.ingress)):
-                from rclpy.serialization import deserialize_message
-                from mecanum_nav_rl_interfaces.msg import SimulationContactState
-                state = deserialize_message(pair.backend_bytes, SimulationContactState)
-                if (state.applied_receipt_valid and not state.local_zero_override
-                        and state.applied_final_publisher_instance_id == receipt.final_publisher_instance_id
-                        and state.applied_final_publish_sequence == receipt.final_publish_sequence):
-                    return pair, state
-            return None
-        pair, state = await self.until(applied, deadline_ns=deadline_ns, phase='native applied SAFE_STOP')
+        # The close drain above already joined the immutable native application
+        # keyed by this exact SAFE_STOP receipt. Do not join that status to a
+        # later oracle sample merely to recover its receive time: the oracle
+        # callback may be delayed while the native application record is still
+        # fresh, and waiting for the pair can consume the unchanged 100 ms
+        # freshness budget. A stale/future application still fails closed in
+        # LocalTrainingResetAdapter when this fact is consumed.
+        application = await self.until(
+            lambda: self.ingress.application_for_receipt(receipt),
+            deadline_ns=deadline_ns, phase='native applied SAFE_STOP receipt key')
+        if not isinstance(application, dict) or application.get('state') is None:
+            raise RuntimeError('reset W1 lacks immutable native SAFE_STOP application')
+        state = application['state']
+        received_ns = application.get('received_ns')
+        if (type(received_ns) is not int or received_ns < 0
+                or not state.applied_receipt_valid or state.local_zero_override
+                or state.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
+                or state.applied_final_publish_sequence != receipt.final_publish_sequence):
+            raise RuntimeError('reset W1 immutable native application differs from SAFE_STOP receipt')
         identity = self.ingress.lifecycle
         fact = AppliedZeroReceiptFact(self.descriptor['session_id'], self.descriptor['config_hash'],
             self.descriptor['backend_instance_id'], receipt.episode_generation, receipt.reset_epoch,
@@ -7930,10 +7938,11 @@ class TrainingWorkerIO:
             stamp_ns(identity.barrier_stamp), stamp_ns(receipt.header.stamp), state.applied_receipt_valid,
             state.applied_final_publisher_instance_id, state.applied_final_publish_sequence,
             state.applied_physics_iteration, stamp_ns(state.applied_sim_stamp), state.local_zero_override,
-            pair.backend_received_steady_ns)
+            received_ns)
         self.emit('ZERO_STREAM_FROZEN', {'publish_sequence': fact.final_publish_sequence,
             'safe_stop_sequence': fact.source_sequence, 'application_iteration': fact.applied_physics_iteration,
             'application_stamp_ns': fact.applied_sim_stamp_ns, 'application_received_ns': fact.receive_steady_ns,
+            'application_join':'receipt_keyed_immutable_native_status',
             'steady_ns': self.now()})
         return fact
 
