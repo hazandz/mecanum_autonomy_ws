@@ -10423,13 +10423,15 @@ def test_r09b_holds_policy_before_waiting_for_contact_and_restoring_fixture():
         deadline_ns=5000, applied_received_ns=900))
     tags = [row[0] for row in order]
     pose_contact = order.index(('fixture_pose', 'contact_pose'))
-    freeze_stream = order.index(('stream', False))
     held = order.index(('policy_hold', True))
-    resume_stream = order.index(('stream', True))
     contact_wait = order.index(('observation', 'R09b healthy fixture contact pulse'))
     pose_restore = order.index(('fixture_pose', 'initial_pose'))
     empty_wait = order.index(('observation', 'R09b fixture restored covered-empty before B1 cutoff'))
-    assert freeze_stream < pose_contact < held < resume_stream < contact_wait < pose_restore < empty_wait
+    assert held < pose_contact < contact_wait < pose_restore < empty_wait
+    assert ('stream', False) not in order and ('stream', True) not in order, (
+        'SAFE_STOP receipts must keep refreshing the unchanged native watchdog '
+        f'during fixture zero selection/contact: {order!r}')
+    assert any(row[0] == 'R09B_ZERO_STREAM_KEPT_ACTIVE_FOR_CONTACT_FIXTURE' for row in order)
     assert tags.count('policy_hold') == 1
     assert any(row[0] == 'R09B_ZERO_STREAM_HELD_DURING_CONTACT_FIXTURE_TASK' for row in order)
     assert result['contact']['physics_iteration'] == 101

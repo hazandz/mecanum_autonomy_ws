@@ -7109,23 +7109,19 @@ class TrainingWorkerIO:
         """
         self.emit('R09B_FIXTURE_TASK_ENTERED', {'steady_ns':self.now(),
             'deadline_ns':int(deadline_ns)})
-        # Freeze the continuously refreshed SAFE_STOP stream while selecting
-        # its exact currently applied receipt. Chasing a moving latest receipt
-        # can starve this wait for most of the B1 step budget. Native zero
-        # remains applied (and the watchdog fails closed to inhibit) while the
-        # fixture is moved under the exact witness.
-        self.safety.local_training.set_stream_enabled(False)
-        self.emit('R09B_ZERO_STREAM_FROZEN_FOR_CONTACT_FIXTURE', {
+        # Keep fresh SAFE_STOP receipts flowing while selecting the exact
+        # currently applied zero and while observing fixture contact. Freezing
+        # this stream here can let the unchanged 100 ms native watchdog expire
+        # before the contact status arrives. Policy output stays held for the
+        # whole fixture operation.
+        self.safety.local_training.set_policy_hold(True)
+        self.emit('R09B_ZERO_STREAM_KEPT_ACTIVE_FOR_CONTACT_FIXTURE', {
             'witness_publish_sequence':int(zero_receipt.final_publish_sequence),
             'steady_ns':self.now()})
         await self.set_r09b_task_fixture_pose(pose_name='contact_pose',
             deadline_ns=deadline_ns, zero_receipt=None)
-        self.safety.local_training.set_policy_hold(True)
-        # Re-enable real Safety zeros for the restore RPC and post-clear
+        # The stream remains active for the restore RPC and post-clear
         # scan/application join. No POLICY candidate is released here.
-        self.safety.local_training.set_stream_enabled(True)
-        self.emit('R09B_ZERO_STREAM_RESUMED_FOR_FIXTURE_RESTORE', {
-            'steady_ns':self.now()})
         self.emit('R09B_ZERO_STREAM_HELD_DURING_CONTACT_FIXTURE_TASK', {
             'zero_source':int(zero_receipt.source),
             'zero_publish_sequence':int(zero_receipt.final_publish_sequence),
