@@ -938,6 +938,38 @@ def test_local_safety_single_clock_age_is_enforced(local_adapter, clock_name):
     assert 'COMMAND_STALE_OR_FUTURE' in f.state[-1].intervention_reasons
 
 
+def test_safety_input_message_copy_does_not_hold_adapter_lock(local_adapter, monkeypatch):
+    import copy
+    import threading
+    import rclpy.serialization
+
+    adapter = local_adapter.adapter
+    message = copy.deepcopy(local_adapter.noisy)
+    message.sample_sequence += 1
+    original_serialize = rclpy.serialization.serialize_message
+    unlocked_during_serialization = []
+
+    def probed_serialize(value):
+        acquired = threading.Event()
+
+        def probe_lock():
+            if adapter.lock.acquire(blocking=False):
+                acquired.set()
+                adapter.lock.release()
+
+        probe = threading.Thread(target=probe_lock, name='safety-input-lock-probe')
+        probe.start()
+        probe.join(1.0)
+        unlocked_during_serialization.append(acquired.is_set())
+        return original_serialize(value)
+
+    monkeypatch.setattr(rclpy.serialization, 'serialize_message', probed_serialize)
+    adapter.on_safety_input(message)
+
+    assert unlocked_during_serialization == [True]
+    assert adapter.noisy.sample_sequence == message.sample_sequence
+
+
 @pytest.mark.parametrize('field,value,reason', [
     ('admission_token', [0] * 16, 'NOISY_OR_ADMISSION_NOT_VALID'),
     ('admission_state', 0, 'NOISY_OR_ADMISSION_NOT_VALID'),
