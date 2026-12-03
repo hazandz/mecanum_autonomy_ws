@@ -2573,6 +2573,12 @@ private:
                 bool success = false;
                 try { auto response = future.get(); success = response && response->success; }
                 catch (const std::exception &) { success = false; }
+                const auto response_received_ns = clock();
+                EmitStructuredDiagnostic([&]() {
+                  gzmsg << "B23_PAUSE_SERVICE_RESPONSE success=" << (success ? 1 : 0)
+                      << " received_ns=" << response_received_ns << std::endl;
+                  std::fflush(stdout);
+                });
                 const bool inject = !pause_ack_fault.empty() &&
                     !pause_ack_fault_used->exchange(true, std::memory_order_acq_rel);
                 if (inject && pause_ack_fault == "delay_1500ms_once")
@@ -3653,10 +3659,26 @@ private:
     for (const auto &ack : results)
     {
       if (ack.request_sequence != intent.request_sequence) continue;
-      if (intent.dispatched_ns == 0 || ack.received_ns < intent.dispatched_ns ||
-          ack.received_ns > now_ns || ack.received_ns > intent.mutation_deadline_ns ||
-          ack.received_ns > intent.dispatched_ns + 1'000'000'000 || !ack.success)
+      const bool before_dispatch = ack.received_ns < intent.dispatched_ns;
+      const bool future_ack = ack.received_ns > now_ns;
+      const bool after_mutation_deadline = ack.received_ns > intent.mutation_deadline_ns;
+      const bool after_ack_ceiling = ack.received_ns > intent.dispatched_ns + 1'000'000'000;
+      if (intent.dispatched_ns == 0 || before_dispatch || future_ack ||
+          after_mutation_deadline || after_ack_ceiling || !ack.success)
       {
+        EmitStructuredDiagnostic([&]() {
+          gzerr << "B23_PAUSE_ACK_VALIDATION request=" << ack.request_sequence
+              << " success=" << (ack.success ? 1 : 0)
+              << " received_ns=" << ack.received_ns << " now_ns=" << now_ns
+              << " dispatched_ns=" << intent.dispatched_ns
+              << " mutation_deadline_ns=" << intent.mutation_deadline_ns
+              << " before_dispatch=" << (before_dispatch ? 1 : 0)
+              << " future_ack=" << (future_ack ? 1 : 0)
+              << " after_mutation_deadline=" << (after_mutation_deadline ? 1 : 0)
+              << " after_ack_ceiling=" << (after_ack_ceiling ? 1 : 0)
+              << std::endl;
+          std::fflush(stderr);
+        });
         FailPauseLocked(ControlResponse::REASON_CONTROL_EXPIRED, "pause_ack_invalid_or_late");
         return false;
       }

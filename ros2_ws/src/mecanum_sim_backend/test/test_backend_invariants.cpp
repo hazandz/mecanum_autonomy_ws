@@ -3178,9 +3178,10 @@ static void RunNativeResetObservation0Chain(
         BackendSystemTestPeer::SetSteadyClockNow(system, 2'080'000'000);
         BackendSystemTestPeer::RunProductionTick(system, ecm, 28, 550'000'000, true);
       }
-      if (pause_case == 3 || pause_case == 4)
+      if (pause_case == 3 || pause_case == 4 || pause_case == 9)
       {
         if (pause_case == 4) pause_io->completion(true, 3'051'000'000);
+        if (pause_case == 9) pause_io->completion(false, 2'055'000'000);
         BackendSystemTestPeer::SetSteadyClockNow(system, 3'052'000'000);
         BackendSystemTestPeer::RunProductionTick(system, ecm, 28, 550'000'000, true);
         const auto failed = BackendSystemTestPeer::Receive(system, pause);
@@ -5575,6 +5576,11 @@ TEST(NativeResetPause, MissingAckCannotApplyOrRevive)
 TEST(NativeResetPause, LateAckCannotApplyOrRevive)
 {
   RunNativeResetObservation0Chain(false, false, false, false, false, true, 0, 0, 0, 4);
+}
+
+TEST(NativeResetPause, NegativeAckCannotApplyOrRevive)
+{
+  RunNativeResetObservation0Chain(false, false, false, false, false, true, 0, 0, 0, 9);
 }
 
 TEST(NativeResetPause, UnexpectedPauseWhileArmedNeverDispatches)
