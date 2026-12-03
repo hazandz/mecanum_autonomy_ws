@@ -8836,6 +8836,98 @@ class TrainingWorkerIO:
         })
         return refreshed
 
+    async def await_exact_r08_zero_application(self, receipt, *, deadline_ns):
+        """Wait for the selected SAFE_STOP receipt's exact native application.
+
+        A successful native enqueue is not an application fact. In particular,
+        the backend can publish a newer reset-zero override status between the
+        queue acceptance and the selected receipt's application status callback.
+        Keep the stream live while waiting for the selected identity to be
+        applied; the existing caller deadline and 100 ms native freshness bound
+        remain authoritative.
+        """
+        from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
+        from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+        from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
+
+        life = self.ingress.lifecycle
+        if life is None:
+            raise RuntimeError('R08 selected SAFE_STOP application requires lifecycle identity')
+        expected_lifecycle = lifecycle_identity(life)
+        if (receipt is None or receipt.source is not ReceiptSource.SAFE_STOP
+                or receipt.final_publisher_instance_id != self.final.publisher_instance_id
+                or receipt.lifecycle != expected_lifecycle
+                or receipt.session_id != self.descriptor['session_id']
+                or receipt.ingress_config_hash != self.descriptor['config_hash']
+                or receipt.frame_id != 'base_link' or not receipt.admission_valid
+                or receipt.step_index != 0 or receipt.transition_id
+                or any(receipt.final_command)):
+            raise RuntimeError('R08 selected SAFE_STOP receipt identity is invalid')
+
+        def exact_application():
+            publication = self.final.publication_for_source_sequence(
+                source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=receipt.source_sequence)
+            if (publication is None
+                    or publication.source != CommandEnvelope.SOURCE_SAFE_STOP
+                    or publication.source_instance_id != receipt.source_instance_id
+                    or publication.final_publisher_instance_id != receipt.final_publisher_instance_id
+                    or publication.final_publish_sequence != receipt.final_publish_sequence
+                    or publication.sequence != receipt.source_sequence
+                    or lifecycle_identity(publication) != expected_lifecycle
+                    or any((publication.final_command.linear.x,
+                        publication.final_command.linear.y, publication.final_command.angular.z))):
+                return None
+            native = self.native_safe_stop_ingress_for_receipt(receipt)
+            try:
+                native_receive_ns = int(native['fields']['receive_ns'])
+            except (TypeError, KeyError, ValueError):
+                return None
+            now_ns = self.now()
+            native_age_ns = now_ns - native_receive_ns
+            receipt_age_ns = now_ns - receipt.received_steady_ns
+            if (native_age_ns < 0 or native_age_ns > 100_000_000
+                    or receipt_age_ns < 0 or receipt_age_ns > 100_000_000):
+                return None
+            application = self.ingress.application_for_receipt(receipt)
+            state = self.ingress.backend_state
+            applied = None if application is None else application.get('state')
+            if (applied is None or state is None or state.fault_flags != 0 or state.paused
+                    or state.local_zero_override or not state.applied_receipt_valid
+                    or state.session_id != self.descriptor['session_id']
+                    or state.config_hash != self.descriptor['config_hash']
+                    or state.backend_instance_id != self.descriptor['backend_instance_id']
+                    or lifecycle_identity(state) != expected_lifecycle
+                    or state.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
+                    or state.applied_final_publish_sequence != receipt.final_publish_sequence
+                    or applied.fault_flags != 0 or applied.paused or applied.local_zero_override
+                    or applied.session_id != self.descriptor['session_id']
+                    or applied.config_hash != self.descriptor['config_hash']
+                    or applied.backend_instance_id != self.descriptor['backend_instance_id']
+                    or lifecycle_identity(applied) != expected_lifecycle
+                    or applied.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
+                    or applied.applied_final_publish_sequence != receipt.final_publish_sequence):
+                return None
+            return {'receipt':receipt,'publication':publication,'application':application,
+                'state':applied,'received_ns':receipt.received_steady_ns,
+                'age_ns':receipt_age_ns,'native_receive_ns':native_receive_ns,
+                'native_age_ns':native_age_ns}
+
+        witness = await self.until(exact_application, deadline_ns=deadline_ns,
+            phase='R08 selected SAFE_STOP exact native application before pending bind',
+            poll_interval_s=0.0005)
+        self.emit('R08_SELECTED_SAFE_STOP_APPLICATION_OBSERVED', {
+            'source_sequence':receipt.source_sequence,
+            'final_publish_sequence':receipt.final_publish_sequence,
+            'native_iteration':witness['state'].applied_physics_iteration,
+            'native_stamp_ns':(witness['state'].applied_sim_stamp.sec * 1_000_000_000
+                + witness['state'].applied_sim_stamp.nanosec),
+            'native_receive_ns':witness['native_receive_ns'],
+            'native_receipt_age_ns':witness['native_age_ns'],
+            'application_received_ns':witness['application']['received_ns'],
+            'receipt_age_ns':witness['age_ns'],'steady_ns':self.now(),
+        })
+        return witness
+
     def reuse_exact_zero_before_pending_bind(self, *, zero_witness):
         """Close Safety on the already applied R08 zero without waiting a tick.
 
@@ -9433,8 +9525,12 @@ class TrainingWorkerIO:
                                 or not is_zero_final_receipt_command(selected)):
                             raise RuntimeError('R08 early bind lacks the exact queued SAFE_STOP receipt')
 
-                        # This closes the Safety timer under its selector lock
-                        # and requires a fresh, exact, already-applied zero.
+                        # The selected native queue item is not proof of
+                        # application. Keep the producer running until its exact
+                        # backend status joins, then close the Safety timer under
+                        # its selector lock and revalidate the current zero.
+                        zero_witness = await self.await_exact_r08_zero_application(
+                            selected, deadline_ns=deadline)
                         zero_witness = self.reuse_exact_zero_before_pending_bind(
                             zero_witness=zero_witness)
                         adapter = self.safety.local_training

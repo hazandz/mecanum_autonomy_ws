@@ -1615,7 +1615,7 @@ def test_r08_reuses_exact_applied_zero_without_refreshing_watchdog():
     worker=object.__new__(TrainingWorkerIO)
     life=EpisodeLifecycleIdentity(1,2,3)
     receipt=IssuedCommandReceiptView(5_020_000_000,77,2,ReceiptSource.SAFE_STOP,
-        88,2,0,'',life,'session','a'*64,(0.,0.,0.),2,'base_link',True)
+        88,2,0,'',life,'session','a'*64,(0.,0.,0.),95,'base_link',True)
     state=NS(fault_flags=0,paused=False,local_zero_override=False,
         applied_receipt_valid=True,applied_final_publisher_instance_id=77,
         applied_final_publish_sequence=2,backend_instance_id=99,
@@ -1677,6 +1677,62 @@ def test_r08_rejects_local_zero_override_and_records_current_state_snapshot():
         'applied_receipt_valid':False,'applied_publisher_instance_id':0,
         'applied_publish_sequence':0,'status_sequence':17,'physics_iteration':41,
         'backend_received_ns':95,'steady_ns':100})]
+
+
+def test_r08_waits_for_selected_safe_stop_application_after_reset_override_status():
+    from builtin_interfaces.msg import Time
+    from mecanum_nav_rl.core.issued_command_cutoff import (
+        IssuedCommandReceiptView, ReceiptSource,
+    )
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+    worker=object.__new__(TrainingWorkerIO)
+    life=EpisodeLifecycleIdentity(1,2,3)
+    receipt=IssuedCommandReceiptView(5_020_000_000,77,2,ReceiptSource.SAFE_STOP,
+        88,2,0,'',life,'session','a'*64,(0.,0.,0.),95,'base_link',True)
+    override=NS(fault_flags=0,paused=False,local_zero_override=True,
+        applied_receipt_valid=False,applied_final_publisher_instance_id=0,
+        applied_final_publish_sequence=0,applied_physics_iteration=0,
+        applied_sim_stamp=Time(),backend_instance_id=99,session_id='session',
+        config_hash='a'*64,episode_generation=1,reset_epoch=2,runtime_generation=3)
+    applied=NS(fault_flags=0,paused=False,local_zero_override=False,
+        applied_receipt_valid=True,applied_final_publisher_instance_id=77,
+        applied_final_publish_sequence=2,applied_physics_iteration=12,
+        applied_sim_stamp=Time(sec=5,nanosec=20),backend_instance_id=99,
+        session_id='session',config_hash='a'*64,episode_generation=1,
+        reset_epoch=2,runtime_generation=3)
+    publication=NS(source=CommandEnvelope.SOURCE_SAFE_STOP,source_instance_id=88,
+        final_publisher_instance_id=77,final_publish_sequence=2,sequence=2,
+        episode_generation=1,reset_epoch=2,runtime_generation=3,
+        final_command=NS(linear=NS(x=0.,y=0.,z=0.),angular=NS(x=0.,y=0.,z=0.)))
+    worker.final=NS(publisher_instance_id=77,
+        publication_for_source_sequence=lambda **_kwargs:publication)
+    worker.descriptor={'session_id':'session','config_hash':'a'*64,'backend_instance_id':99}
+    worker.ingress=NS(lifecycle=life,backend_state=override,backend_received_ns=95,
+        application=None,
+        application_for_receipt=lambda _receipt:worker.ingress.application)
+    worker.native_safe_stop_ingress_for_receipt=lambda _receipt:{'fields':{'receive_ns':'90'}}
+    worker.now=lambda:100
+    events=[];worker.emit=lambda name,facts:events.append((name,facts))
+
+    async def wait_until(predicate, *, deadline_ns, phase, poll_interval_s):
+        assert deadline_ns==1_000 and 'exact native application' in phase
+        assert poll_interval_s==0.0005
+        assert predicate() is None  # the reset override is not an application fact
+        worker.ingress.backend_state=applied
+        worker.ingress.application={'state':applied,'received_ns':109}
+        worker.now=lambda:110
+        return predicate()
+    worker.until=wait_until
+
+    witness=asyncio.run(worker.await_exact_r08_zero_application(receipt,deadline_ns=1_000))
+    assert witness['receipt'] is receipt
+    assert witness['state'] is applied
+    assert witness['native_age_ns']==20
+    assert witness['age_ns']==15
+    assert events[-1][0]=='R08_SELECTED_SAFE_STOP_APPLICATION_OBSERVED'
 
 
 def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_path):
@@ -13141,6 +13197,11 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     applied_receipt = NS(final_publish_sequence=28)
     value.reuse_exact_zero_before_pending_bind = lambda *,zero_witness: {
         'receipt':applied_receipt}
+    async def await_selected_application(receipt, *, deadline_ns):
+        events.append(('SELECTED_SAFE_STOP_APPLICATION_WAIT', {
+            'source_sequence':receipt.source_sequence,'deadline_ns':deadline_ns}))
+        return {'receipt':receipt,'state':NS(applied_physics_iteration=31)}
+    value.await_exact_r08_zero_application = await_selected_application
     publication = NS(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
         source_instance_id=77, sequence=7, final_publisher_instance_id=88,
         final_publish_sequence=30, episode_generation=1, reset_epoch=2,
@@ -13188,6 +13249,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
             early_bind_hook=callable(after_native_ingress))
         selected=NS(source=ReceiptSource.SAFE_STOP,
             final_publisher_instance_id=88,
+            source_instance_id=77,source_sequence=7,lifecycle=identity,
+            session_id='session',ingress_config_hash='a'*64,frame_id='base_link',
+            admission_valid=True,step_index=0,transition_id='',
             final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)),
             final_publish_sequence=29)
         await after_native_ingress({'receipt':selected,'native_receive_ns':600})
@@ -13209,6 +13273,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         'max_age':100_000_000, 'forced_tick':(90_000_000, 99_000_000),
         'early_bind_hook':True}
     names=[name for name,_ in events]
+    assert names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT') \
+        < names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')
     assert names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS') \
         < names.index('CONTROL_BIND_STARTED')
     assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP
