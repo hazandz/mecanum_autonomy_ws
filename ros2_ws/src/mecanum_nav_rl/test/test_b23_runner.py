@@ -813,7 +813,15 @@ def test_worker_safety_timer_executor_runs_independently_and_joins():
         def shutdown(self):
             observed['context_shutdown'] = True
 
+    class SafetyNode:
+        def _start_local_training_liveness_monitor(self):
+            observed['safety_liveness_started'] = True
+
+        def _stop_local_training_liveness_monitor(self):
+            observed['safety_liveness_stopped'] = True
+
     worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    worker.safety = SafetyNode()
     worker.safety_executor = SafetyExecutor()
     worker.executor = MainExecutor()
     worker.safety_thread = None
@@ -848,6 +856,8 @@ def test_worker_safety_timer_executor_runs_independently_and_joins():
     assert observed['safety_timeout'] == 0.001
     assert observed['safety_shutdown_timeout'] == 1.0
     assert observed['context_shutdown'] is True
+    assert observed['safety_liveness_started'] is True
+    assert observed['safety_liveness_stopped'] is True
     assert worker.safety_thread is not None and not worker.safety_thread.is_alive()
     assert worker.worker_executor_thread is None
 

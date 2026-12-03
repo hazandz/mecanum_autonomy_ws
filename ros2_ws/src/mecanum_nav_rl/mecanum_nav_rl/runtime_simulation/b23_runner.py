@@ -5734,6 +5734,16 @@ class TrainingWorkerIO:
             name='b23-safety-steady-executor',
             daemon=False,
         )
+        # B2.3 constructs SafetySupervisorNode inside the worker rather than
+        # through its standalone main(). Enable its existing one-shot liveness
+        # stack capture here as well, so an unexplained steady-tick gap records
+        # whether the production tick is waiting on the selector lock, blocked
+        # in publish/evidence work, or simply not scheduled. This is diagnostic
+        # only; it does not alter the timer, cutoff, freshness, or watchdog.
+        start_liveness_monitor = getattr(
+            getattr(self, 'safety', None), '_start_local_training_liveness_monitor', None)
+        if start_liveness_monitor is not None:
+            start_liveness_monitor()
         self.safety_thread.start()
         self.worker_executor_stop.clear()
         self.worker_executor_thread = threading.Thread(
@@ -7297,6 +7307,13 @@ class TrainingWorkerIO:
     def close_context(self):
         errors = []
         self.stop_requested = True
+        stop_liveness_monitor = getattr(
+            getattr(self, 'safety', None), '_stop_local_training_liveness_monitor', None)
+        if stop_liveness_monitor is not None:
+            try:
+                stop_liveness_monitor()
+            except BaseException as error:
+                errors.append('safety_liveness_monitor_stop:' + repr(error))
         worker_executor_stop = getattr(self, 'worker_executor_stop', None)
         if worker_executor_stop is not None:
             worker_executor_stop.set()
