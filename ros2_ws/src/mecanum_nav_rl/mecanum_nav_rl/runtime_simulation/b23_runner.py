@@ -8620,6 +8620,7 @@ class TrainingWorkerIO:
                                 'native_ingress':direct['native_ingress'],
                                 'native_receive_ns':direct['native_receive_ns'],
                                 'remaining_to_cutoff_ns':current_remaining_ns,
+                                'aligned_at_steady_ns':self.now(),
                                 'native_direct_output':True,
                                 'native_key':direct['native_key'],
                                 'source_sequence':direct['source_sequence'],
@@ -8715,7 +8716,8 @@ class TrainingWorkerIO:
                     continue
                 return {'receipt':receipt, 'publication':publication,
                     'native_ingress':native_ingress, 'native_receive_ns':native_receive_ns,
-                    'remaining_to_cutoff_ns':current_remaining_ns}
+                    'remaining_to_cutoff_ns':current_remaining_ns,
+                    'aligned_at_steady_ns':self.now()}
             forced_window = (policy_bind_forced_safe_stop_tick_window(
                 current_ros_ns, target_cutoff_ns, period_ns,
                 window_ns=force_safe_stop_tick_window_ns,
@@ -8763,24 +8765,32 @@ class TrainingWorkerIO:
                 'ros_ns':self.ros_now(),
                 'steady_ns':self.now()})
             raise
-        self.emit('POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF', {
-            'target_cutoff_ns':target_cutoff_ns,
-            'zero_publish_sequence':aligned['receipt'].final_publish_sequence,
-            'zero_publish_stamp_ns':aligned['receipt'].publish_stamp_ns,
-            'zero_received_steady_ns':aligned['receipt'].received_steady_ns,
-            'native_receive_ns':aligned['native_receive_ns'],
-            'native_ingress_event':aligned['native_ingress'],
-            'prior_applied_zero_sequence':zero_witness['receipt'].final_publish_sequence,
-            'prior_applied_zero_received_ns':zero_witness['received_ns'],
-            'remaining_to_cutoff_ns':aligned['remaining_to_cutoff_ns'],
-            'remaining_to_next_cutoff_ns':period_ns - (self.ros_now() % period_ns),
-            'receipt_selection_window_ns':list(receipt_window_ns),
-            'application_bind_window_ns':list(launch_window_ns),
-            'receipt_scan_window':aligned['receipt'].publish_stamp_ns // period_ns,
-            'current_scan_window':self.ros_now() // period_ns,
-            'candidate_checks':alignment_probe['checks'],
-            'prior_candidate_rejections':dict(alignment_probe['rejected']),
-            'steady_ns':self.now()})
+        def emit_alignment_event():
+            receipt = aligned.get('receipt')
+            if receipt is None:
+                raise RuntimeError('R08 alignment event requires the exact ROS SAFE_STOP receipt')
+            self.emit('POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF', {
+                'target_cutoff_ns':target_cutoff_ns,
+                'zero_publish_sequence':receipt.final_publish_sequence,
+                'zero_publish_stamp_ns':receipt.publish_stamp_ns,
+                'zero_received_steady_ns':receipt.received_steady_ns,
+                'native_receive_ns':aligned['native_receive_ns'],
+                'native_ingress_event':aligned['native_ingress'],
+                'prior_applied_zero_sequence':zero_witness['receipt'].final_publish_sequence,
+                'prior_applied_zero_received_ns':zero_witness['received_ns'],
+                'remaining_to_cutoff_ns':aligned['remaining_to_cutoff_ns'],
+                'remaining_to_next_cutoff_ns':period_ns - (self.ros_now() % period_ns),
+                'receipt_selection_window_ns':list(receipt_window_ns),
+                'application_bind_window_ns':list(launch_window_ns),
+                'receipt_scan_window':receipt.publish_stamp_ns // period_ns,
+                'current_scan_window':self.ros_now() // period_ns,
+                'candidate_checks':alignment_probe['checks'],
+                'prior_candidate_rejections':dict(alignment_probe['rejected']),
+                'steady_ns':aligned.get('aligned_at_steady_ns', self.now())})
+        alignment_event_emitted = False
+        if aligned.get('receipt') is not None:
+            emit_alignment_event()
+            alignment_event_emitted = True
         prebind_witness = None
         if after_native_ingress is not None:
             if not callable(after_native_ingress):
@@ -8800,6 +8810,21 @@ class TrainingWorkerIO:
                     force_alignment=True,
                     max_native_age_ns=max_native_age_ns,
                     after_native_ingress=after_native_ingress)
+            if aligned.get('receipt') is None:
+                selected_receipt = (prebind_witness.get('selected_receipt')
+                    if isinstance(prebind_witness, dict) else None)
+                if (selected_receipt is None
+                        or selected_receipt.final_publisher_instance_id
+                            != self.final.publisher_instance_id
+                        or selected_receipt.final_publish_sequence
+                            != aligned.get('final_publish_sequence')
+                        or selected_receipt.source_sequence != aligned.get('source_sequence')
+                        or selected_receipt.publish_stamp_ns != aligned.get('publish_stamp_ns')):
+                    raise RuntimeError(
+                        'R08 native-first bind did not return its exact ROS SAFE_STOP receipt')
+                aligned['receipt'] = selected_receipt
+            if not alignment_event_emitted:
+                emit_alignment_event()
         # Join the selected post-cutoff SAFE_STOP to its exact native
         # application while the measured launch window is still open. Waiting
         # for a later periodic SAFE_STOP here can cross the next scan cutoff
