@@ -5097,6 +5097,11 @@ class TrainingWorkerIO:
         self.control_executor_thread = None
         self.control_executor_stop = threading.Event()
         self.control_executor_error = None
+        self.backend_status_executor = None
+        self.backend_status_executor_node = None
+        self.backend_status_executor_thread = None
+        self.backend_status_executor_stop = threading.Event()
+        self.backend_status_executor_error = None
         self.safety_executor = None
         self.safety_thread = None
         self.safety_executor_error = None
@@ -5196,27 +5201,47 @@ class TrainingWorkerIO:
                 (Odometry, '/mecanum/internal/ground_truth/odom', self.ingress.on_ground_truth, backend_qos),
                 (LaserScan, '/scan', self.ingress.on_scan, sensor_qos),
                 (SafetyLifecycleState, '/mecanum/safety_lifecycle_state', self.ingress.bind_lifecycle, reliable),
-                (SimulationContactState, '/mecanum/local_training/backend_state', self.ingress.on_backend, backend_qos),
                 (SafetyState, '/mecanum/safety_state', self.ingress.on_safety_state, reliable),
             ):
                 observed = self.observed_callback(message, topic, callback)
-                if topic == '/mecanum/local_training/backend_state':
-                    def message_lost(info, *, observed_topic=topic):
-                        self.emit('RMW_SUBSCRIPTION_MESSAGE_LOST',
-                            ros_message_lost_evidence(observed_topic, info, self.now()))
-                    callbacks = SubscriptionEventCallbacks(message_lost=message_lost)
-                    try:
-                        subscription = self.node.create_subscription(message, topic,
-                            observed, qos, raw=True, event_callbacks=callbacks)
-                    except UnsupportedEventTypeError as error:
-                        self.emit('RMW_MESSAGE_LOST_EVENT_UNSUPPORTED', {
-                            'topic':topic,'error':repr(error),'steady_ns':self.now()})
-                        subscription = self.node.create_subscription(message, topic,
-                            observed, qos, raw=True)
-                else:
-                    subscription = self.node.create_subscription(message, topic,
-                        observed, qos, raw=True)
+                subscription = self.node.create_subscription(message, topic,
+                    observed, qos, raw=True)
                 self.subscriptions.append(subscription)
+            # Backend application/status is the join that proves a final
+            # receipt reached physics. Keep its raw callback out of the
+            # single-thread clock/scan/lifecycle ingress executor: a queued
+            # sensor callback must not postpone the first exact application
+            # witness until the native SAFE_STOP watchdog budget is nearly
+            # spent. The callback still validates and updates the same ingress
+            # state machine; only executor ownership changes.
+            backend_status_topic = '/mecanum/local_training/backend_state'
+            self.backend_status_executor_node = Node(
+                'b23_backend_status_ingress', context=self.context,
+                parameter_overrides=base_params)
+            self.nodes.append(self.backend_status_executor_node)
+            backend_status_observed = self.observed_callback(
+                SimulationContactState, backend_status_topic, self.ingress.on_backend)
+            def backend_status_message_lost(info):
+                self.emit('RMW_SUBSCRIPTION_MESSAGE_LOST',
+                    ros_message_lost_evidence(backend_status_topic, info, self.now()))
+            backend_status_callbacks = SubscriptionEventCallbacks(
+                message_lost=backend_status_message_lost)
+            try:
+                self.backend_status_subscription = self.backend_status_executor_node.create_subscription(
+                    SimulationContactState, backend_status_topic, backend_status_observed,
+                    backend_qos, raw=True, event_callbacks=backend_status_callbacks)
+            except UnsupportedEventTypeError as error:
+                self.emit('RMW_MESSAGE_LOST_EVENT_UNSUPPORTED', {
+                    'topic':backend_status_topic,'error':repr(error),'steady_ns':self.now()})
+                self.backend_status_subscription = self.backend_status_executor_node.create_subscription(
+                    SimulationContactState, backend_status_topic, backend_status_observed,
+                    backend_qos, raw=True)
+            self.backend_status_executor = SingleThreadedExecutor(context=self.context)
+            self.backend_status_executor.add_node(self.backend_status_executor_node)
+            self.backend_status_executor_thread = threading.Thread(
+                target=self._spin_backend_status_executor,
+                name='b23-backend-status-ingress', daemon=False)
+            self.backend_status_executor_thread.start()
             # Keep receipt ingress on its own executor. The local reader's
             # bounded history above preserves exact identities across callback
             # bursts while the publisher's offered latest-state QoS stays
@@ -5985,6 +6010,8 @@ class TrainingWorkerIO:
                     raise RuntimeError('LOCAL_TRAINING receipt executor failed') from self.receipt_executor_error
                 if getattr(self, 'control_executor_error', None) is not None:
                     raise RuntimeError('LOCAL_TRAINING control executor failed') from self.control_executor_error
+                if getattr(self, 'backend_status_executor_error', None) is not None:
+                    raise RuntimeError('LOCAL_TRAINING backend-status executor failed') from self.backend_status_executor_error
                 self._deliver_future_receipts_after_clock()
                 self._deliver_r04d_ingress_lifecycle_if_due()
                 pause_started_ns = time.monotonic_ns()
@@ -7376,6 +7403,9 @@ class TrainingWorkerIO:
         control_executor_stop = getattr(self, 'control_executor_stop', None)
         if control_executor_stop is not None:
             control_executor_stop.set()
+        backend_status_executor_stop = getattr(self, 'backend_status_executor_stop', None)
+        if backend_status_executor_stop is not None:
+            backend_status_executor_stop.set()
         receipt_executor = getattr(self, 'receipt_executor', None)
         if receipt_executor is not None:
             try:
@@ -7390,6 +7420,13 @@ class TrainingWorkerIO:
                     errors.append('control_executor_shutdown_not_joined')
             except BaseException as error:
                 errors.append('control_executor_shutdown:' + repr(error))
+        backend_status_executor = getattr(self, 'backend_status_executor', None)
+        if backend_status_executor is not None:
+            try:
+                if not backend_status_executor.shutdown(timeout_sec=1.0):
+                    errors.append('backend_status_executor_shutdown_not_joined')
+            except BaseException as error:
+                errors.append('backend_status_executor_shutdown:' + repr(error))
         receipt_executor_thread = getattr(self, 'receipt_executor_thread', None)
         if receipt_executor_thread is not None:
             receipt_executor_thread.join(timeout=1.0)
@@ -7400,6 +7437,11 @@ class TrainingWorkerIO:
             control_executor_thread.join(timeout=1.0)
             if control_executor_thread.is_alive():
                 errors.append('control_executor_thread_not_joined')
+        backend_status_executor_thread = getattr(self, 'backend_status_executor_thread', None)
+        if backend_status_executor_thread is not None:
+            backend_status_executor_thread.join(timeout=1.0)
+            if backend_status_executor_thread.is_alive():
+                errors.append('backend_status_executor_thread_not_joined')
         if self.safety_executor is not None:
             try:
                 if not self.safety_executor.shutdown(timeout_sec=1.0):
@@ -7430,13 +7472,15 @@ class TrainingWorkerIO:
             (self.safety_thread is None or not self.safety_thread.is_alive())
             and (worker_executor_thread is None or not worker_executor_thread.is_alive())
             and (receipt_executor_thread is None or not receipt_executor_thread.is_alive())
-            and (control_executor_thread is None or not control_executor_thread.is_alive()))
+            and (control_executor_thread is None or not control_executor_thread.is_alive())
+            and (backend_status_executor_thread is None or not backend_status_executor_thread.is_alive()))
         if owned_threads_joined:
             for node in reversed(self.nodes):
                 try:
                     owner = (self.safety_executor if node is self.safety else
                         self.receipt_executor if node is getattr(self, 'receipt_executor_node', None) else
                         self.control_executor if node is getattr(self, 'control_executor_node', None)
+                        else self.backend_status_executor if node is getattr(self, 'backend_status_executor_node', None)
                         else self.executor)
                     if owner is not None: owner.remove_node(node)
                     node.destroy_node()
@@ -7464,6 +7508,14 @@ class TrainingWorkerIO:
         except BaseException as error:
             if not self.control_executor_stop.is_set():
                 self.control_executor_error = error
+
+    def _spin_backend_status_executor(self):
+        try:
+            spin_receipt_executor_until_stopped(
+                self.backend_status_executor, self.backend_status_executor_stop)
+        except BaseException as error:
+            if not self.backend_status_executor_stop.is_set():
+                self.backend_status_executor_error = error
 
     async def startup(self):
         from rclpy.lifecycle import TransitionCallbackReturn

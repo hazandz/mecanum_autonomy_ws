@@ -447,6 +447,32 @@ def test_backend_control_client_uses_dedicated_executor_node():
         for node in ast.walk(port_calls[0]))
 
 
+def test_backend_status_subscription_uses_dedicated_executor_node():
+    source = Path(runner_module.__file__).read_text()
+    tree = ast.parse(source)
+    worker = next(node for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == 'TrainingWorkerIO')
+    initializer = next(node for node in worker.body
+        if isinstance(node, ast.FunctionDef) and node.name == '__init__')
+    subscriptions = [node for node in ast.walk(initializer)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == 'create_subscription'
+        and any(isinstance(arg, ast.Name) and arg.id == 'backend_status_topic'
+            for arg in node.args)]
+    assert len(subscriptions) == 2  # message-lost callback support, with fallback
+    for subscription in subscriptions:
+        node_arg = subscription.func.value
+        assert (isinstance(node_arg, ast.Attribute)
+            and isinstance(node_arg.value, ast.Name)
+            and node_arg.value.id == 'self'
+            and node_arg.attr == 'backend_status_executor_node')
+    assert any(isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name) and node.value.id == 'self'
+        and node.attr == 'backend_status_executor_thread'
+        for node in ast.walk(initializer))
+
+
 def test_worker_thread_identity_snapshot_maps_native_ids_to_python_threads(monkeypatch):
     threads = [
         NS(native_id=44133, name='policy_timer', ident=9933, daemon=True),
