@@ -10761,16 +10761,117 @@ class TrainingWorkerIO:
         if before_pending_bind is not None:
             await self.wait_r09b_restored_scan_zero_before_bind(deadline_ns=deadline)
             await self.freeze_admission(deadline_ns=deadline)
-            self.safety.local_training.set_stream_enabled(False)
-            # R09b re-enabled the real SAFE_STOP timer during its fixture
-            # task. A timer callback already in flight can publish after the
-            # stream is disabled; if that receipt reaches native after
-            # OP_BIND_PENDING_STEP it revokes the new admission. Fence the
-            # final-output writer and join its exact latest zero application
-            # before binding, under the original step deadline.
-            await drain_final_publication_before_close(
-                self, self.safety.local_training, deadline_ns=deadline,
-                event_name='R09B_PRE_BIND_SAFE_STOP_OUTPUT_DRAINED')
+            # R09b has just joined a covered-empty scan and an exact applied
+            # zero. Keep SAFE_STOP live while selecting the latest zero that
+            # has reached native, then close the producer at that ingress and
+            # overlap OP_BIND_PENDING_STEP with its exact application join.
+            # Waiting for a writer fence and application before starting BIND
+            # can consume the 100 ms watchdog while the first post-ACK sample
+            # still has to advance beyond the ACK sim stamp.
+            from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
+            from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
+
+            adapter = self.safety.local_training
+            life = self.ingress.lifecycle
+            if life is None:
+                raise RuntimeError('R09b early bind requires a live lifecycle')
+            expected_lifecycle = lifecycle_identity(life)
+            while True:
+                output = adapter.last_output
+                if (output is None or output.source != CommandEnvelope.SOURCE_SAFE_STOP
+                        or any((output.twist.linear.x, output.twist.linear.y,
+                            output.twist.angular.z))
+                        or lifecycle_identity(output) != expected_lifecycle):
+                    raise RuntimeError('R09b early bind requires the live bound SAFE_STOP zero')
+                self.read_native_input_watermark()
+                direct = r08_native_safe_stop_ingress_for_output(
+                    getattr(self, '_native_safe_stop_ingress', {}),
+                    publisher_id=self.final.publisher_instance_id,
+                    source_sequence=output.sequence)
+                if (direct is None or not native_zero_ingress_is_fresh(
+                        self.now(), direct['native_receive_ns'], max_age_ns=100_000_000)):
+                    await asyncio.sleep(0.0005)
+                    continue
+                adapter.set_policy_hold(True)
+                adapter.set_stream_enabled(False)
+                closed = adapter.last_output
+                if (closed is None or closed.sequence != output.sequence
+                        or closed.source_instance_id != output.source_instance_id):
+                    adapter.set_stream_enabled(True)
+                    await asyncio.sleep(0.0005)
+                    continue
+                break
+
+            receipt = await self.until(lambda: self.ingress.receipt_for_publication_sequence(
+                direct['final_publish_sequence']), deadline_ns=deadline,
+                phase='R09b selected native SAFE_STOP ROS receipt')
+            if (receipt.source is not ReceiptSource.SAFE_STOP
+                    or receipt.final_publisher_instance_id != self.final.publisher_instance_id
+                    or receipt.source_sequence != direct['source_sequence']
+                    or receipt.final_publish_sequence != direct['final_publish_sequence']
+                    or str(receipt.publish_stamp_ns)
+                        != direct['native_ingress']['fields'].get('stamp_ns')
+                    or receipt.lifecycle != expected_lifecycle
+                    or any(receipt.final_command)):
+                raise RuntimeError('R09b selected native SAFE_STOP lacks its exact ROS receipt')
+
+            bind_task = asyncio.create_task(self.control.transact(Control.Request.OP_BIND_PENDING_STEP,
+                deadline_ns=deadline, pending_step_index=token.step_index,
+                pending_source_sequence=token.step_index,
+                pending_transition_id=token.transition_id,
+                action_barrier_stamp=self._time_msg(barrier)))
+            self.emit('R09B_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS', {
+                'source_sequence':receipt.source_sequence,
+                'final_publish_sequence':receipt.final_publish_sequence,
+                'native_receive_ns':direct['native_receive_ns'],
+                'watchdog_budget_remaining_ns':100_000_000 - (
+                    self.now() - direct['native_receive_ns']),
+                'step_index':token.step_index,
+                'transition_id':token.transition_id,
+                'steady_ns':self.now()})
+
+            async def prepare_r09b_admission_after_bind():
+                ack = await bind_task
+                post_ack_floor = self.ingress.last_published_sample_sequence
+                arm_pending_policy_admission(ack)
+                target = await self.until(lambda: self.ingress.last_published_sample_sequence
+                    if (self.ingress.last_published_sample_sequence > post_ack_floor
+                        and self.ingress.last_published_admission_state
+                            == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN) else None,
+                    deadline_ns=deadline,
+                    phase='R09b post-bind admission prepared during zero application join')
+                self.ingress.pause_admission_publication()
+                return ack, post_ack_floor, target
+
+            admission_task = asyncio.create_task(prepare_r09b_admission_after_bind())
+            try:
+                candidate, prepared = await asyncio.gather(
+                    self.await_exact_r08_zero_application(receipt,
+                        deadline_ns=deadline, close_stream=False, prebind_in_flight=True),
+                    admission_task)
+            except BaseException:
+                if not bind_task.done():
+                    bind_task.cancel()
+                if not admission_task.done():
+                    admission_task.cancel()
+                await asyncio.gather(bind_task, admission_task, return_exceptions=True)
+                raise
+            zero_witness = self.reuse_exact_zero_before_pending_bind(
+                zero_witness=candidate, stop_stream=False,
+                event_name='R09B_EXACT_ZERO_APPLICATION_JOINED_WITH_PENDING_BIND')
+            ack, post_ack_floor, target_sample_sequence = prepared
+            r08_early_bind.update(token=token, started=started, barrier=barrier, deadline=deadline,
+                task=bind_task, ack=ack, post_ack_floor=post_ack_floor,
+                target_sample_sequence=target_sample_sequence, admission_prepared=True)
+            self.emit('R09B_PENDING_ADMISSION_READY_WITH_EXACT_ZERO_APPLICATION', {
+                'source_sequence':receipt.source_sequence,
+                'final_publish_sequence':receipt.final_publish_sequence,
+                'native_receive_ns':candidate.get('native_receive_ns'),
+                'native_age_ns':candidate.get('native_age_ns'),
+                'sample_sequence':target_sample_sequence,
+                'step_index':token.step_index,
+                'transition_id':token.transition_id,
+                'steady_ns':self.now()})
         if r08_early_bind:
             ack = r08_early_bind.get('ack')
             if ack is None:

@@ -9775,6 +9775,13 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         return {'receipt': 'exact latest SAFE_STOP'}
     if timing == 'r09b_before_bind':
         monkeypatch.setattr(runner_module, 'drain_final_publication_before_close', drain_latest_zero)
+        def direct_zero_ingress(_rows, *, publisher_id, source_sequence):
+            assert publisher_id == 55 and source_sequence == 2
+            return {'native_receive_ns':clock.ns, 'source_sequence':2,
+                'final_publish_sequence':3,
+                'native_ingress':{'fields':{'stamp_ns':'1200000000'}}}
+        monkeypatch.setattr(runner_module, 'r08_native_safe_stop_ingress_for_output',
+            direct_zero_ingress)
     prebind_refresh_times = []
     async def aligned_window(*, deadline_ns, zero_witness, launch_window_ns,
             receipt_window_ns=None, force_alignment=False, max_native_age_ns=100_000_000,
@@ -9842,7 +9849,9 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
                     source=FinalIssuedCommandReceipt.SOURCE_POLICY, sequence=1)
     adapter = NS(safe_stop_sequence=1, policy_hold=True,
         last_output=NS(source=CommandEnvelope.SOURCE_SAFE_STOP, source_instance_id=44, sequence=1,
-            header=NS(stamp=NS(sec=0,nanosec=0))),
+            header=NS(stamp=NS(sec=0,nanosec=0)), twist=NS(linear=NS(x=0.,y=0.,z=0.),
+                angular=NS(x=0.,y=0.,z=0.)), episode_generation=1, reset_epoch=2,
+            runtime_generation=3),
         command=None, noisy=None, set_stream_enabled=set_stream_enabled,
         tick=safety_tick,
         node=NS(_accepted_pub=NS(wait_for_all_acked=lambda _timeout: True),
@@ -9928,6 +9937,9 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     armed = []
     def arm(ack, *, publish_admission=True):
         history.append(('arm', ack.observed_steady_ns, publish_admission)); armed.append(ack)
+        if timing == 'r09b_before_bind':
+            value.ingress.last_published_sample_sequence = 2
+            value.ingress.last_published_admission_state = LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
     value.ingress.arm_pending = arm
     admission_resumed = [False]
     def resume_admission_publication():
@@ -9963,7 +9975,9 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
             native_watermark[0] = 2
             adapter.safe_stop_sequence = 2
             adapter.last_output = NS(source=CommandEnvelope.SOURCE_SAFE_STOP,
-                source_instance_id=44, sequence=2)
+                source_instance_id=44, sequence=2, twist=NS(linear=NS(x=0.,y=0.,z=0.),
+                    angular=NS(x=0.,y=0.,z=0.)), episode_generation=1, reset_epoch=2,
+                runtime_generation=3)
             value.final.last_publication = NS(source=CommandEnvelope.SOURCE_SAFE_STOP,
                 source_instance_id=44, sequence=2, final_publish_sequence=3)
             value.ingress.backend_state.applied_final_publish_sequence = 3
@@ -9987,9 +10001,23 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
             and value.ingress.backend_state.applied_final_publish_sequence == 3
             and value.ingress.backend_state.applied_receipt_valid) else None)
     from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
     value.ingress.receipt_for_publication_sequence = lambda sequence: NS(
         source=ReceiptSource.SAFE_STOP, final_publish_sequence=sequence,
-        final_publisher_instance_id=55, final_command=(0.,0.,0.)) if sequence == 3 else None
+        final_publisher_instance_id=55, source_sequence=2,
+        publish_stamp_ns=1_200_000_000, final_command=(0.,0.,0.),
+        lifecycle=lifecycle_identity(life)) if sequence == 3 else None
+    if timing == 'r09b_before_bind':
+        async def exact_zero_application(receipt, *, deadline_ns,
+                close_stream=True, prebind_in_flight=False):
+            assert receipt.final_publish_sequence == 3
+            assert close_stream is False and prebind_in_flight is True
+            history.append(('r09b_exact_application_join', clock.ns))
+            return {'receipt':receipt, 'state':value.ingress.backend_state,
+                'received_ns':clock.ns, 'native_receive_ns':clock.ns,
+                'native_age_ns':0}
+        value.await_exact_r08_zero_application = exact_zero_application
+        value.reuse_exact_zero_before_pending_bind = lambda **kwargs: kwargs['zero_witness']
     pending = NS(step_index=1, transition_id='actual-b1-token')
     b1_begin_times = []
     commit_calls = []
@@ -10132,7 +10160,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     assert ('stream', True) in history
     stream_off_indices = [i for i, row in enumerate(history) if row == ('stream', False)]
     stream_off_initial = stream_off_indices[0]
-    drain_index = tags.index('STEP_PRE_CLOSE_OUTPUT_DRAINED')
+    drain_index = tags.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') if 'STEP_PRE_CLOSE_OUTPUT_DRAINED' in tags else -1
     bind = next(i for i, row in enumerate(history) if row[0] == 'bind')
     issued = next(i for i, row in enumerate(history) if row[0] == 'issued')
     stream_on_after_issue = next(i for i, row in enumerate(history)
@@ -10146,18 +10174,18 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     if timing == 'r09b_before_bind':
         assert refresh is None
         stream_on_before_bind = next(i for i, row in enumerate(history)
-            if row == ('stream', True))
-        zero_writer_fence = next(i for i, row in enumerate(history)
-            if row[0] == 'final_zero_writer_fence')
+            if i > stream_off_initial and row == ('stream', True))
         callback_index=tags.index('r09b_fixture_before_pending_bind')
         clear_zero_index=tags.index('r09b_clear_scan_zero_applied')
-        assert stream_off_initial < drain_index < stream_on_before_bind
+        assert stream_off_initial < stream_on_before_bind
         assert tags.index('b1_begin_step') < callback_index < clear_zero_index < bind
-        assert clear_zero_index < zero_writer_fence < bind
-        assert history[zero_writer_fence][1] == 'R09B_PRE_BIND_SAFE_STOP_OUTPUT_DRAINED'
+        early_bind_index=tags.index('R09B_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')
+        assert clear_zero_index < early_bind_index < bind
+        assert bind < tags.index('arm') < tags.index('r09b_exact_application_join')
+        assert tags.index('r09b_exact_application_join') < issued
         fixture_drain = next(i for i, tag in enumerate(tags)
             if i > clear_zero_index and tag == 'r09b_inhibited_drain')
-        assert tags.index('r09b_inhibited_refresh') < callback_index < clear_zero_index < fixture_drain < bind
+        assert tags.index('r09b_inhibited_refresh') < callback_index < clear_zero_index < fixture_drain < early_bind_index
         assert bind < issued < hold_off_after_issue < stream_on_after_issue
     else:
         assert not any(row[0] == 'final_zero_writer_fence' for row in history)
