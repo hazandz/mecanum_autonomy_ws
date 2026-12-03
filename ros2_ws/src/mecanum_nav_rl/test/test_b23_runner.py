@@ -9008,7 +9008,7 @@ def test_reset_path_does_not_drain_when_latest_output_is_already_safe_stop():
 
 
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
-def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last_source):
+def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_source):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
     value, clock = worker()
     calls, events = [], []
@@ -9094,8 +9094,8 @@ def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last
     def policy_application_for_receipt(receipt):
         if last_source == 'policy':
             if receipt.final_publish_sequence == 20:
-                assert adapter.stream_enabled, (
-                    'keep POLICY refresh live until the first exact native application')
+                assert adapter.stream_enabled is False, (
+                    'quiesce POLICY before waiting for the exact native application')
             calls.append(('policy_application', receipt.final_publish_sequence, clock.ns))
             if policy_application_ready_ns[0] is None:
                 policy_application_ready_ns[0] = clock.ns + 20_000_000
@@ -9145,10 +9145,10 @@ def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last
     assert ('stream', True) in calls
     assert ('inhibit', False) in calls
     if last_source == 'policy':
-        assert ('stream', False) not in calls
-        assert ('safety_tick', False) not in calls, (
-            'step close must drain the already selected POLICY output instead '
-            'of creating a new publication inside the scan-cutoff window')
+        assert ('stream', False) in calls
+        assert calls.index(('stream', False)) < next(i for i, call in enumerate(calls)
+            if call[:2] == ('policy_application', 20))
+        assert calls.index(('stream', False)) < calls.index(('stream', True))
         assert not retry_stream_states
     else:
         assert ('stream', False) not in calls
@@ -9160,23 +9160,17 @@ def test_freeze_step_streams_keeps_policy_live_until_exact_application_join(last
         assert events[1][1]['native_input_watermark'] == 10
     else:
         names = [name for name, _ in events]
-        assert names.index('LIVE_POLICY_CLOSE_USES_EXACT_RECEIPT_BARRIER') < names.index(
-            'STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_WAIT')
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED_EXACT_APPLICATION_READY') < names.index(
-            'LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER')
+            'STEP_PRE_CLOSE_OUTPUT_DRAINED')
         policy_ready_index = next(index for index, call in enumerate(calls)
             if call[:2] == ('policy_application_ready', 20))
         assert policy_ready_index < calls.index(('inhibit', False))
         joined = next(facts for name, facts in events
-            if name == 'LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER')
-        assert joined['selector_quiesced'] is False
-        assert joined['policy_hold'] is True
-        assert joined['safe_stop_stream_maintained'] is True
-        assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED' not in names
-        assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED' not in names
-        assert not any(call[0] == 'writer_ack' for call in calls)
-        assert names.index('LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER') < names.index(
-            'STEP_PRE_CLOSE_OUTPUT_DRAINED')
+            if name == 'EXACT_POLICY_APPLICATION_JOINED_FOR_CLOSE')
+        assert joined['selector_quiesced_for_policy_join'] is True
+        assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED' in names
+        assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED' in names
+        assert any(call[0] == 'writer_ack' for call in calls)
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') < names.index('INHIBITED_SAFETY_INPUT_DRAINED')
         inhibited = next(facts for name, facts in events if name == 'INHIBITED_SAFETY_INPUT_DRAINED')
         assert inhibited['sample_sequence'] == 10
