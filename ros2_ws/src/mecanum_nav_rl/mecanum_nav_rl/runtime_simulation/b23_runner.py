@@ -10802,33 +10802,42 @@ class TrainingWorkerIO:
                     continue
                 break
 
-            receipt = await self.until(lambda: self.ingress.receipt_for_publication_sequence(
-                direct['final_publish_sequence']), deadline_ns=deadline,
-                phase='R09b selected native SAFE_STOP ROS receipt')
-            if (receipt.source is not ReceiptSource.SAFE_STOP
-                    or receipt.final_publisher_instance_id != self.final.publisher_instance_id
-                    or receipt.source_sequence != direct['source_sequence']
-                    or receipt.final_publish_sequence != direct['final_publish_sequence']
-                    or str(receipt.publish_stamp_ns)
-                        != direct['native_ingress']['fields'].get('stamp_ns')
-                    or receipt.lifecycle != expected_lifecycle
-                    or any(receipt.final_command)):
-                raise RuntimeError('R09b selected native SAFE_STOP lacks its exact ROS receipt')
-
+            # Native ingress is the binding prerequisite. The ROS receipt
+            # callback can trail that already queued event, so start BIND now
+            # and join the matching receipt/application concurrently below.
             bind_task = asyncio.create_task(self.control.transact(Control.Request.OP_BIND_PENDING_STEP,
                 deadline_ns=deadline, pending_step_index=token.step_index,
                 pending_source_sequence=token.step_index,
                 pending_transition_id=token.transition_id,
                 action_barrier_stamp=self._time_msg(barrier)))
             self.emit('R09B_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS', {
-                'source_sequence':receipt.source_sequence,
-                'final_publish_sequence':receipt.final_publish_sequence,
+                'source_sequence':direct['source_sequence'],
+                'final_publish_sequence':direct['final_publish_sequence'],
                 'native_receive_ns':direct['native_receive_ns'],
                 'watchdog_budget_remaining_ns':100_000_000 - (
                     self.now() - direct['native_receive_ns']),
                 'step_index':token.step_index,
                 'transition_id':token.transition_id,
                 'steady_ns':self.now()})
+
+            try:
+                receipt = await self.until(lambda: self.ingress.receipt_for_publication_sequence(
+                    direct['final_publish_sequence']), deadline_ns=deadline,
+                    phase='R09b selected native SAFE_STOP ROS receipt')
+                if (receipt.source is not ReceiptSource.SAFE_STOP
+                        or receipt.final_publisher_instance_id != self.final.publisher_instance_id
+                        or receipt.source_sequence != direct['source_sequence']
+                        or receipt.final_publish_sequence != direct['final_publish_sequence']
+                        or str(receipt.publish_stamp_ns)
+                            != direct['native_ingress']['fields'].get('stamp_ns')
+                        or receipt.lifecycle != expected_lifecycle
+                        or any(receipt.final_command)):
+                    raise RuntimeError('R09b selected native SAFE_STOP lacks its exact ROS receipt')
+            except BaseException:
+                if not bind_task.done():
+                    bind_task.cancel()
+                await asyncio.gather(bind_task, return_exceptions=True)
+                raise
 
             async def prepare_r09b_admission_after_bind():
                 ack = await bind_task
