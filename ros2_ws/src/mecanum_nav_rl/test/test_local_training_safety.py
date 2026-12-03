@@ -137,6 +137,35 @@ def test_safety_scan_cutoff_retry_yields_to_periodic_tick_after_boundary():
         'tick_after_retry_ros_ns':boundary_ns + 10_000_000, 'steady_ns':123})]
 
 
+def test_safety_periodic_driver_schedules_one_shot_for_new_cutoff():
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
+
+    now = [0]
+    scheduled = []
+
+    class StopAfterFirstTick:
+        def __init__(self): self.waits = 0
+        def is_set(self): return False
+        def wait(self, timeout):
+            self.waits += 1
+            now[0] += round(timeout * 1_000_000_000)
+            return self.waits == 2
+
+    node = object.__new__(SafetySupervisorNode)
+    node._local_training_timer_stop = StopAfterFirstTick()
+    node._local_training_period_ns = 20_000_000
+    node._local_training_steady_now_ns = lambda:now[0]
+    node.local_training = NS(_last_deferred_scan_cutoff_ns=None)
+    node._schedule_local_training_cutoff_retry = scheduled.append
+    def deferred_tick():
+        node.local_training._last_deferred_scan_cutoff_ns = 4_300_000_000
+    node._tick_local_training_steady = deferred_tick
+
+    node._run_local_training_steady_timer()
+
+    assert scheduled == [4_300_000_000]
+
+
 def test_safety_critical_callback_records_rmw_queue_timing(monkeypatch):
     import mecanum_nav_rl.runtime_safety.safety_supervisor_node as module
     from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
@@ -207,6 +236,7 @@ def test_local_training_steady_driver_recovers_after_executor_sized_gap():
     node._local_training_timer_stop = StopAfter()
     node._local_training_period_ns = 20_000_000
     node._local_training_steady_now_ns = lambda: now[0]
+    node.local_training = NS(_last_deferred_scan_cutoff_ns=None)
 
     def tick():
         ticks.append(now[0])
