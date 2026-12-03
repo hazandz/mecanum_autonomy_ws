@@ -13370,7 +13370,7 @@ def test_r08_late_scan_bind_window_keeps_post_cutoff_retry_inside_watchdog(
     (24_999_999, False), (25_000_000, True), (30_000_000, True),
     (35_000_000, True), (35_000_001, False),
 ])
-def test_r08_822_bind_phase_places_measured_policy_tick_inside_next_scan_window(
+def test_r08_selected_receipt_phase_preserves_measured_post_bind_margin(
         remaining_ns, ready):
     from mecanum_nav_rl.runtime_simulation.b23_runner import R08_POLICY_BIND_WINDOW_NS
 
@@ -13378,12 +13378,11 @@ def test_r08_822_bind_phase_places_measured_policy_tick_inside_next_scan_window(
     assert policy_bind_launch_window_ready(
         remaining_ns, window_ns=R08_POLICY_BIND_WINDOW_NS) is ready
     if ready:
-        # The exact SAFE_STOP application join adds about 20 ms before bind;
-        # post-bind admission + Safety delivery is 50-55 ms, then publication
-        # uses the next 10 ms physics step. Every endpoint leaves >10 ms before
-        # the following cutoff, including the measured join latency.
-        bind_phase_ns = (100_000_000 - remaining_ns + 20_000_000) % 100_000_000
-        for pipeline_ns in (50_000_000, 55_000_000):
+        # The exact selected receipt is fenced before bind. Admission and
+        # application join proceed in parallel; measured post-bind readiness
+        # is at most 90 ms, followed by one 10 ms physics publication step.
+        bind_phase_ns = 100_000_000 - remaining_ns
+        for pipeline_ns in (80_000_000, 90_000_000):
             policy_phase_ns = (bind_phase_ns + pipeline_ns) % 100_000_000
             publisher_phase_ns = policy_phase_ns + 10_000_000
             assert publisher_phase_ns < 100_000_000
@@ -14062,7 +14061,8 @@ def test_policy_step_reanchors_exact_zero_immediately_before_b1_bind(hooks):
                       'refresh', ('stream', False), 'begin']
 
 
-def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
+@pytest.mark.parametrize('receipt_cached', [True, False])
+def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cached):
     from builtin_interfaces.msg import Time
     from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
@@ -14101,7 +14101,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         events.append(('POLICY_HOLD', {'enabled':enabled}))
     value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
         last_output=output, set_stream_enabled=set_stream_enabled,
-        set_policy_hold=set_policy_hold, stream_enabled=True, policy_hold=False))
+        set_policy_hold=set_policy_hold, stream_enabled=True, policy_hold=False,
+        lock=threading.RLock()))
     selected_application_count = 0
     applied_receipt = NS(final_publish_sequence=28)
     def reuse_latest_zero(*,zero_witness,stop_stream=True,event_name=None):
@@ -14142,9 +14143,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     value._native_safe_stop_ingress = {
         ('88','30','7','1010000000'):{'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','fields':{
             'publisher':'88','key':'30','source_sequence':'7',
-            'stamp_ns':'1010000000','receive_ns':'950'}}}
+                'stamp_ns':'1010000000','receive_ns':'990'}}}
     value.now=lambda:1_000
-    native = {'fields':{'receive_ns':'950'}}
+    native = {'fields':{'receive_ns':'990','stamp_ns':'1010000000'}}
     value.native_safe_stop_ingress_for_receipt = lambda _receipt: native
     ros_values=iter((1_020_000_000,1_030_000_000,1_030_000_000))
     value.ros_now = lambda:next(ros_values,1_030_000_000)
@@ -14211,8 +14212,22 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
             session_id='session',ingress_config_hash='a'*64,frame_id='base_link',
             admission_valid=True,step_index=0,transition_id='',
             final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)),
-            final_publish_sequence=29)
-        await after_native_ingress({'receipt':selected,'native_receive_ns':600})
+            final_publish_sequence=30,publish_stamp_ns=1_010_000_000)
+        # Reproduce the R08_ADEF785 phase failure: a periodic SAFE_STOP advanced
+        # after alignment selected seq 7 but before the worker fenced output.
+        # The selected phase must be rejected and realigned; silently binding
+        # the newer seq 8 spends the watchdog/cutoff margin.
+        output.sequence=8
+        aligned = {'receipt':selected if receipt_cached else None,
+            'native_receive_ns':600,'native_direct_output':not receipt_cached,
+            'source_sequence':7,'final_publish_sequence':30,
+            'publish_stamp_ns':1_010_000_000,
+            'native_ingress':native}
+        first=await after_native_ingress(aligned)
+        observed['stale_alignment_retried']=first.get('retry_alignment') is True
+        assert observed['stale_alignment_retried'] is True
+        output.sequence=7
+        await after_native_ingress(aligned)
         await asyncio.sleep(0)
         raise AlignmentReached
 
@@ -14241,6 +14256,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert selected_application_count == 1
+    assert observed['stale_alignment_retried'] is True
     assert names.index('POLICY_HOLD') < names.index('STREAM_ENABLED') \
         < names.index('CONTROL_BIND_STARTED') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')

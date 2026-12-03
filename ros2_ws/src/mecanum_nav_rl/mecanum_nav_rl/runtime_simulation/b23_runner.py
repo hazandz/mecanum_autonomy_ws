@@ -1982,13 +1982,13 @@ def policy_bind_launch_window_remaining_ns(ros_ns, period_ns):
     return period_ns - phase_ns if phase_ns else 0
 
 
-# Select the live SAFE_STOP receipt 25-35 ms before the scan edge. R08_826
-# measured that the exact backend-application join can lag the receipt by one
-# 10 ms physics iteration plus callback scheduling; starting the bind at the
-# 5-15 ms receipt edge let that join cross the cutoff. Including that measured
-# ~20 ms join and the 50-55 ms post-bind admission path puts POLICY publication
-# mid-interval with room for the publisher's one-step cutoff guard. This only
-# selects phase; the 100 ms watchdog and all validation remain unchanged.
+# Select and fence the exact SAFE_STOP receipt 25-35 ms before the scan edge.
+# The bind, exact-application join, and post-ACK admission proceed in parallel;
+# replacing this aligned receipt with a later periodic SAFE_STOP can consume
+# the phase margin before the pending slot is bound. Keeping the selected
+# receipt and its producer fence atomic preserves the measured cutoff margin.
+# This only selects phase; the 100 ms watchdog and all validation remain
+# unchanged.
 R08_POLICY_BIND_WINDOW_NS = (25_000_000, 35_000_000)
 R08_MIN_BIND_WATCHDOG_HEADROOM_NS = 80_000_000
 
@@ -10680,16 +10680,16 @@ class TrainingWorkerIO:
                         r08_bind_alignment = True
 
                     async def begin_r08_bind_after_native_zero_ingress(aligned):
-                        """Keep exact SAFE_STOP application fresh through its bind.
+                        """Fence the exact SAFE_STOP selected by scan alignment.
 
-                        ReceiptGate revokes a pending admission when a new
-                        SAFE_STOP ingress arrives after OP_BIND. Keep the
-                        producer live while selecting a current receipt and
-                        exact application, then close its output under the
-                        adapter lock immediately before the pending bind.
+                        ReceiptGate revokes pending admission on a later
+                        SAFE_STOP. Replacing the phase-aligned receipt with a
+                        newer periodic output can move BIND across the cutoff
+                        and spend watchdog budget before admission. Fence the
+                        selected output under the Safety lock, then join that
+                        same receipt's ROS and application evidence.
                         """
                         from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
-                        from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
                         from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
 
                         nonlocal zero_witness
@@ -10704,102 +10704,86 @@ class TrainingWorkerIO:
                             raise RuntimeError('R08 early bind lacks direct native SAFE_STOP evidence')
 
                         adapter = self.safety.local_training
-                        # Keep SAFE_STOP output live while the worker joins the
-                        # publisher receipt and native application. The status
-                        # executor can lag a receipt burst; closing the stream
-                        # before that exact join spends the native 100 ms
-                        # watchdog while waiting for evidence that already
-                        # exists at the backend. Close only on a fresh exact
-                        # application, immediately before the pending bind.
-                        output = adapter.last_output
                         life = self.ingress.lifecycle
-                        if (output is None or life is None
-                                or output.source != output.SOURCE_SAFE_STOP
-                                or any((output.twist.linear.x, output.twist.linear.y,
-                                    output.twist.angular.z))
-                                or lifecycle_identity(output) != lifecycle_identity(life)):
-                            raise RuntimeError('R08 closed Safety output is not the bound zero')
-                        def latest_zero_native_ingress():
-                            # FinalPublicationView is fed by a ROS callback
-                            # which can lag native receipt by multiple physics
-                            # ticks. Fence the stable Safety output directly
-                            # against native ingress so that this observer
-                            # cannot consume the 100 ms watchdog budget. The
-                            # actual ROS receipt and backend application remain
-                            # mandatory below before admission is allowed.
-                            self.read_native_input_watermark()
-                            current_output = adapter.last_output
-                            if (current_output is None
-                                    or current_output.source != current_output.SOURCE_SAFE_STOP
-                                    or any((current_output.twist.linear.x,
-                                        current_output.twist.linear.y,
-                                        current_output.twist.angular.z))
-                                    or lifecycle_identity(current_output) != lifecycle_identity(life)):
-                                return None
-                            direct = r08_native_safe_stop_ingress_for_output(
-                                getattr(self, '_native_safe_stop_ingress', {}),
-                                publisher_id=self.final.publisher_instance_id,
-                                source_sequence=current_output.sequence)
-                            if direct is None:
-                                return None
-                            if not native_zero_ingress_is_fresh(
-                                    self.now(), direct['native_receive_ns'],
-                                    max_age_ns=100_000_000):
-                                return None
-                            return direct
-
-                        # Select a receipt that has reached native ingress,
-                        # then fence the producer before waiting for its
-                        # application status. At slow simulation rates the
-                        # status can trail ingress by several Safety periods;
-                        # keeping the producer live makes the selected output
-                        # advance before that status can be joined.
-                        while True:
-                            latest_zero = await self.until(latest_zero_native_ingress,
-                                deadline_ns=deadline,
-                                phase='R08 live SAFE_STOP native ingress',
-                                poll_interval_s=0.0005)
-                            receipt = await self.until(
-                                lambda:self.ingress.receipt_for_publication_sequence(
-                                    latest_zero['final_publish_sequence']),
-                                deadline_ns=deadline,
-                                phase='R08 live SAFE_STOP ROS receipt',
-                                poll_interval_s=0.0005)
-                            if (receipt.source is not ReceiptSource.SAFE_STOP
-                                    or receipt.source_instance_id != output.source_instance_id
-                                    or receipt.final_publisher_instance_id
-                                        != self.final.publisher_instance_id
-                                    or receipt.source_sequence != latest_zero['source_sequence']
-                                    or receipt.final_publish_sequence
-                                        != latest_zero['final_publish_sequence']
-                                    or str(receipt.publish_stamp_ns)
-                                        != latest_zero['native_ingress']['fields'].get('stamp_ns')
-                                    or receipt.lifecycle != lifecycle_identity(life)
-                                    or not is_zero_final_receipt_command(receipt)):
-                                raise RuntimeError('R08 live native zero lacks its exact ROS receipt')
-                            latest_output = adapter.last_output
-                            if (latest_output is None
-                                    or latest_output.sequence != receipt.source_sequence
-                                    or latest_output.source_instance_id != receipt.source_instance_id):
-                                await asyncio.sleep(0.0005)
-                                continue
-                            # Latch the selector hold and close the producer
-                            # before waiting for backend application. The
-                            # native ingress already proves this zero receipt
-                            # was accepted; holding it still is safe while its
-                            # exact physics application is joined.
+                        if life is None:
+                            raise RuntimeError('R08 aligned SAFE_STOP has no lifecycle identity')
+                        expected_sequence = (aligned.get('source_sequence')
+                            if selected is None else selected.source_sequence)
+                        expected_publish_sequence = (aligned.get('final_publish_sequence')
+                            if selected is None else selected.final_publish_sequence)
+                        direct = (self.native_safe_stop_ingress_for_receipt(selected)
+                            if selected is not None else aligned.get('native_ingress'))
+                        try:
+                            native_receive_ns = int(direct['fields']['receive_ns'])
+                            native_stamp_ns = int(direct['fields']['stamp_ns'])
+                        except (KeyError, TypeError, ValueError):
+                            raise RuntimeError('R08 aligned SAFE_STOP lacks exact native ingress') from None
+                        expected_stamp_ns = (aligned.get('publish_stamp_ns')
+                            if selected is None else selected.publish_stamp_ns)
+                        if (native_stamp_ns != expected_stamp_ns
+                                or not native_zero_ingress_is_fresh(self.now(),
+                                    native_receive_ns,
+                                    max_age_ns=100_000_000
+                                        - R08_MIN_BIND_WATCHDOG_HEADROOM_NS)):
+                            return {'retry_alignment':True, 'selected_receipt':selected,
+                                'native_receive_ns':native_receive_ns}
+                        with adapter.lock:
+                            output = adapter.last_output
+                            if (output is None
+                                    or output.source != output.SOURCE_SAFE_STOP
+                                    or output.sequence != expected_sequence
+                                    or (selected is not None
+                                        and output.source_instance_id != selected.source_instance_id)
+                                    or any((output.twist.linear.x, output.twist.linear.y,
+                                        output.twist.angular.z))
+                                    or life is None
+                                    or lifecycle_identity(output) != lifecycle_identity(life)):
+                                return {'retry_alignment':True, 'selected_receipt':selected,
+                                    'native_receive_ns':native_receive_ns}
+                            # Recheck under the same lock used by the Safety
+                            # timer. The aligned zero must still leave the
+                            # measured 80 ms post-bind budget before we fence it.
+                            if not native_zero_ingress_is_fresh(self.now(),
+                                    native_receive_ns,
+                                    max_age_ns=100_000_000
+                                        - R08_MIN_BIND_WATCHDOG_HEADROOM_NS):
+                                return {'retry_alignment':True, 'selected_receipt':selected,
+                                    'native_receive_ns':native_receive_ns}
+                            # Both operations join the real Safety timer lock.
+                            # This closes the exact aligned output before the
+                            # next periodic SAFE_STOP can revoke the pending slot.
                             adapter.set_policy_hold(True)
                             adapter.set_stream_enabled(False)
                             closed_output = adapter.last_output
                             if (closed_output is None
-                                    or closed_output.sequence != receipt.source_sequence
-                                    or closed_output.source_instance_id != receipt.source_instance_id):
+                                    or closed_output.sequence != expected_sequence
+                                    or (selected is not None
+                                        and closed_output.source_instance_id != selected.source_instance_id)):
                                 adapter.set_stream_enabled(True)
-                                await asyncio.sleep(0.0005)
-                                continue
-                            latest_zero['receipt'] = receipt
-                            aligned['receipt'] = receipt
-                            break
+                                return {'retry_alignment':True, 'selected_receipt':selected,
+                                    'native_receive_ns':native_receive_ns}
+                        receipt = selected
+                        if receipt is None:
+                            receipt = await self.until(
+                                lambda:self.ingress.receipt_for_publication_sequence(
+                                    expected_publish_sequence),
+                                deadline_ns=deadline,
+                                phase='R08 aligned SAFE_STOP ROS receipt',
+                                poll_interval_s=0.0005)
+                        if (receipt.source is not ReceiptSource.SAFE_STOP
+                                or receipt.final_publisher_instance_id
+                                    != self.final.publisher_instance_id
+                                or receipt.source_sequence != expected_sequence
+                                or receipt.final_publish_sequence != expected_publish_sequence
+                                or receipt.publish_stamp_ns != expected_stamp_ns
+                                or receipt.lifecycle != lifecycle_identity(life)
+                                or not is_zero_final_receipt_command(receipt)):
+                            raise RuntimeError('R08 aligned native zero lacks its exact ROS receipt')
+                        latest_zero = {'final_publish_sequence':receipt.final_publish_sequence,
+                            'source_sequence':receipt.source_sequence,
+                            'native_receive_ns':native_receive_ns,
+                            'native_ingress':direct, 'receipt':receipt}
+                        aligned['receipt'] = receipt
                         token = b1.begin_step()
                         barrier = self.ros_now()
                         if barrier <= stamp_ns(self.ingress.lifecycle.barrier_stamp):
@@ -10937,10 +10921,10 @@ class TrainingWorkerIO:
                         self.emit('R08_PENDING_ADMISSION_READY_WITH_EXACT_ZERO_APPLICATION', {
                             'source_sequence':receipt.source_sequence,
                             'final_publish_sequence':receipt.final_publish_sequence,
-                            'native_receive_ns':candidate.get('native_receive_ns'),
-                            'native_age_ns':candidate.get('native_age_ns'),
+                            'native_receive_ns':zero_witness.get('native_receive_ns'),
+                            'native_age_ns':zero_witness.get('native_age_ns'),
                             'watchdog_budget_remaining_ns':(
-                                100_000_000 - candidate.get('native_age_ns', 100_000_000)),
+                                100_000_000 - zero_witness.get('native_age_ns', 100_000_000)),
                             'sample_sequence':prepared['target_sample_sequence'],
                             'step_index':token.step_index,
                             'transition_id':token.transition_id,
@@ -10955,16 +10939,14 @@ class TrainingWorkerIO:
                                 begin_r08_bind_after_native_zero_ingress)
                         zero_witness = await self.align_policy_step_launch_window(
                             deadline_ns=deadline, zero_witness=zero_witness,
-                            # R08_822 showed the prior bind phase could put the
+                            # R08_822 showed the earlier path could put the
                             # post-admission Safety tick one step before cutoff.
-                            # R08_826 then measured the selected SAFE_STOP's
-                            # exact application join crossing the cutoff by
-                            # about 20 ms. Select the receipt 25-35 ms before
-                            # the edge so that join completes before cutoff;
-                            # the following measured 50-55 ms admission path
-                            # then lands POLICY mid-interval. SAFE_STOP remains
-                            # live until exact application and bind. No
-                            # deadline or validation is relaxed.
+                            # Select a receipt 25-35 ms before the edge and
+                            # fence that exact output immediately. Bind and
+                            # exact application/admission joins then overlap;
+                            # the next Safety tick remains inside the following
+                            # scan interval. No deadline or validation is
+                            # relaxed.
                             launch_window_ns=(R08_POLICY_BIND_WINDOW_NS
                                 if r08_bind_alignment else (50_000_000, 90_000_000)),
                             receipt_window_ns=(R08_POLICY_BIND_WINDOW_NS
