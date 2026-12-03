@@ -13713,9 +13713,14 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     import inspect
     from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
     source=inspect.getsource(TrainingWorkerIO.policy_step)
-    assert 'and not r08_bind_alignment' in source
     assert source.index('adapter.set_stream_enabled(False)') \
         < source.index('Control.Request.OP_BIND_PENDING_STEP')
+    pipeline_start=source.index('self.emit(\'POST_ACK_ADMISSION_FROZEN\'')
+    pipeline_call=source.index('await publish_policy_candidate(refresh_stamp=True)',pipeline_start)
+    safety_admission_wait=source.index("phase='post-ACK admission delivered to Safety'",pipeline_start)
+    assert pipeline_start < pipeline_call < safety_admission_wait
+    assert 'and not hold_after_adapter_issuance' in source[
+        source.index('if ((not active_hooks',pipeline_start):pipeline_call]
     assert source.index("phase='post-ACK admission delivered to Safety'") \
         < source.index('POLICY_INPUT_DELIVERY_TIMING') \
         < source.index('SAFE_STOP publication is already fenced before OP_BIND')

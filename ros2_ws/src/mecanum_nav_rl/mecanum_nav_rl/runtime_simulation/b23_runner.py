@@ -10557,18 +10557,16 @@ class TrainingWorkerIO:
             self.emit('POST_ACK_ADMISSION_FROZEN', {
                 'sample_sequence': target_sample_sequence,
                 'steady_ns': self.now()})
-            # In an ordinary step the producer has now received the fresh
-            # post-ACK sample, built its token-bound admission, and published
-            # that input. Pipeline the independent POLICY candidate while the
-            # Safety executor consumes the input. The Safety stream and policy
-            # hold remain closed until the exact admission is observed below,
-            # so this cannot authorize or publish motion early.
+            # The producer has now built and published the fresh post-ACK
+            # token-bound admission. Pipeline the independent POLICY candidate
+            # while Safety consumes that input. In R08 the stream was fenced
+            # before BIND and remains disabled here, so early candidate delivery
+            # cannot publish a final command before the exact admission arrives.
             if ((not active_hooks or active_hooks == ('pre_bind_admission_sample',))
                     and held_prebind is None
                     and close_after_held_receipt is None
                     and not require_admission_before_receipt
-                    and not hold_after_adapter_issuance
-                    and not r08_bind_alignment):
+                    and not hold_after_adapter_issuance):
                 await publish_policy_candidate(refresh_stamp=True)
                 policy_candidate_published = True
         try:
