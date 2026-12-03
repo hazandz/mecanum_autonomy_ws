@@ -10562,8 +10562,23 @@ class TrainingWorkerIO:
             previous_pending_ack = self.ingress.pending_ack
         zero_witness = await self.freeze_step_streams(deadline_ns=deadline)
         def arm_pending_policy_admission(ack):
-            self.ingress.arm_pending(ack, publish_admission=(
-                held_prebind is None and not align_admission_after_scan_boundary))
+            publish_admission = held_prebind is None and not align_admission_after_scan_boundary
+            post_ack_floor = self.ingress.last_published_sample_sequence
+            self.ingress.arm_pending(ack, publish_admission=publish_admission,
+                freeze_after_first=publish_admission)
+            return post_ack_floor
+
+        def first_post_ack_admission_sequence(post_ack_floor):
+            frozen = getattr(self.ingress, 'frozen_policy_admission_sequence', None)
+            if type(frozen) is int and frozen > post_ack_floor:
+                return frozen
+            # Compatibility for deterministic worker fakes that model the
+            # publication watermark but do not instantiate LocalTrainingIngress.
+            sequence = self.ingress.last_published_sample_sequence
+            if (sequence > post_ack_floor and self.ingress.last_published_admission_state
+                    == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN):
+                return sequence
+            return None
 
         r02b_cutoff_evidence = None
         if align_admission_after_scan_boundary:
@@ -10785,24 +10800,20 @@ class TrainingWorkerIO:
 
                         async def bind_and_arm_pending_admission():
                             ack = await bind_task
-                            arm_pending_policy_admission(ack)
-                            return ack
+                            post_ack_floor = arm_pending_policy_admission(ack)
+                            return ack, post_ack_floor
 
                         bind_ack_armed_task = asyncio.create_task(
                             bind_and_arm_pending_admission())
 
                         async def prepare_admission_while_zero_application_joins():
-                            ack = await bind_ack_armed_task
-                            post_ack_floor = self.ingress.last_published_sample_sequence
-                            await self.until(lambda: self.ingress.last_published_sample_sequence
-                                if (self.ingress.last_published_sample_sequence > post_ack_floor
-                                    and self.ingress.last_published_admission_state
-                                        == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN)
-                                else None, deadline_ns=step_deadline,
+                            ack, post_ack_floor = await bind_ack_armed_task
+                            target_sample_sequence = await self.until(
+                                lambda: first_post_ack_admission_sequence(post_ack_floor),
+                                deadline_ns=step_deadline,
                                 phase='R08 post-bind admission prepared during exact zero application')
-                            self.ingress.pause_admission_publication()
-                            return {'ack':ack,'post_ack_floor':post_ack_floor,
-                                'target_sample_sequence':self.ingress.last_published_sample_sequence}
+                            return {'ack':ack,'post_ack_floor':target_sample_sequence - 1,
+                                'target_sample_sequence':target_sample_sequence}
 
                         await asyncio.sleep(0)
                         admission_task = asyncio.create_task(
@@ -11173,15 +11184,11 @@ class TrainingWorkerIO:
 
             async def prepare_r09b_admission_after_bind():
                 ack = await bind_task
-                post_ack_floor = self.ingress.last_published_sample_sequence
-                arm_pending_policy_admission(ack)
-                target = await self.until(lambda: self.ingress.last_published_sample_sequence
-                    if (self.ingress.last_published_sample_sequence > post_ack_floor
-                        and self.ingress.last_published_admission_state
-                            == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN) else None,
+                post_ack_floor = arm_pending_policy_admission(ack)
+                target = await self.until(
+                    lambda: first_post_ack_admission_sequence(post_ack_floor),
                     deadline_ns=deadline,
                     phase='R09b post-bind admission prepared during zero application join')
-                self.ingress.pause_admission_publication()
                 return ack, post_ack_floor, target
 
             admission_task = asyncio.create_task(prepare_r09b_admission_after_bind())
@@ -11230,8 +11237,7 @@ class TrainingWorkerIO:
             post_ack_floor = r08_early_bind['post_ack_floor']
             target_sample_sequence = r08_early_bind['target_sample_sequence']
         else:
-            post_ack_floor = self.ingress.last_published_sample_sequence
-            arm_pending_policy_admission(ack)
+            post_ack_floor = arm_pending_policy_admission(ack)
         # Prepare the one POLICY candidate, but do not publish it until the
         # exact post-ACK admission reaches Safety and a scan-safe issue window
         # is available. Publishing earlier can stamp the command just before a
@@ -11316,16 +11322,9 @@ class TrainingWorkerIO:
                 held_sample=held_prebind, ack=ack, deadline_ns=deadline)
         if not align_admission_after_scan_boundary:
             if not r08_early_bind.get('admission_prepared', False):
-                await self.until(lambda: self.ingress.last_published_sample_sequence
-                    if (self.ingress.last_published_sample_sequence > post_ack_floor
-                        and self.ingress.last_published_admission_state
-                            == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN) else None,
+                target_sample_sequence = await self.until(
+                    lambda: first_post_ack_admission_sequence(post_ack_floor),
                     deadline_ns=deadline, phase='first post-ACK admission publication')
-                # Freeze on one exact producer sequence; otherwise faster sensor
-                # callbacks can keep advancing the ingress target while the Safety
-                # callback is receiving the previous valid message.
-                self.ingress.pause_admission_publication()
-                target_sample_sequence = self.ingress.last_published_sample_sequence
                 self.emit('POST_ACK_ADMISSION_FROZEN', {
                     'sample_sequence': target_sample_sequence,
                     'steady_ns': self.now()})

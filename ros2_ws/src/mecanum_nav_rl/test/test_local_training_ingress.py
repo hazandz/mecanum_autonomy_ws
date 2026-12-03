@@ -212,6 +212,30 @@ def test_pending_ack_requires_new_sample_before_build_and_publish(source):
     assert not hasattr(value, 'pose')
 
 
+def test_pending_admission_can_freeze_atomically_on_first_post_ack_sample(source):
+    f = source; ingress = f.ingress
+    ingress.on_ground_truth(f.gt())
+    ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
+    pending = f.ack(Control.Request.OP_BIND_PENDING_STEP, 2)
+    ingress.arm_pending(pending, freeze_after_first=True)
+
+    f.advance(); first = ingress.on_ground_truth(f.gt())
+    assert first is not None
+    assert len(f.sent) == 1
+    assert ingress.frozen_policy_admission_sequence == f.sent[0].sample_sequence
+    assert ingress.last_published_sample_sequence == f.sent[0].sample_sequence
+    assert ingress.admission_publication_enabled is False
+
+    f.advance(); second = ingress.on_ground_truth(f.gt())
+    assert second is not None
+    assert len(f.sent) == 1
+    frozen = next(fields for event, fields in f.events
+        if event == 'ADMISSION_PUBLICATION_FROZEN')
+    assert frozen['sample_sequence'] == f.sent[0].sample_sequence
+    assert frozen['ack_observed_ns'] == pending.observed_steady_ns
+    assert frozen['lifecycle'] == EpisodeLifecycleIdentity(1, 2, 3)
+
+
 def test_pending_admission_can_remain_closed_until_runner_orders_prebind_input(source):
     f = source; ingress = f.ingress
     ingress.on_ground_truth(f.gt())

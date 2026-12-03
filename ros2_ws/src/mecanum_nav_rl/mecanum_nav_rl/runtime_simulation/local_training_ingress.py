@@ -136,6 +136,8 @@ class LocalTrainingIngress:
         # entire accumulated history.
         self._physics_pairs_by_iteration = {}
         self._sample_sequence = 0
+        self._freeze_after_first_policy_admission = False
+        self.frozen_policy_admission_sequence = None
         self.last_published_admission_state = None
         self.last_published_sample_sequence = 0
         self._last_receipt_sequence = 0
@@ -185,6 +187,7 @@ class LocalTrainingIngress:
         self._pose_mutation = None
         self._pause_transition = None
         self.pending_ack = None
+        self._freeze_after_first_policy_admission = False
         self.admission_state = LocalTrainingSafetyInput.ADMISSION_INHIBITED
         self.emit('INGRESS_FAULT', {'reason': reason, 'steady_ns': self.now()})
         raise ValueError(reason)
@@ -356,9 +359,11 @@ class LocalTrainingIngress:
                 self._fail('observation0 publication proof identity missing')
             self.observation0_ack = ack
 
-    def arm_pending(self, ack, *, publish_admission=True):
+    def arm_pending(self, ack, *, publish_admission=True, freeze_after_first=False):
         if type(publish_admission) is not bool:
             raise TypeError('publish_admission must be bool')
+        if type(freeze_after_first) is not bool:
+            raise TypeError('freeze_after_first must be bool')
         with self.lock:
             req, res = self._check_ack(ack, Control.Request.OP_BIND_PENDING_STEP)
             if self.observation0_ack is None or not any(res.pending_admission_token):
@@ -373,10 +378,13 @@ class LocalTrainingIngress:
             self.pending_ack = ack
             self.admission_state = LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
             self.admission_publication_enabled = publish_admission
+            self._freeze_after_first_policy_admission = publish_admission and freeze_after_first
+            self.frozen_policy_admission_sequence = None
 
     def inhibit(self, *, zero_only=False):
         with self.lock:
             self.pending_ack = None
+            self._freeze_after_first_policy_admission = False
             self.admission_state = (LocalTrainingSafetyInput.ADMISSION_ZERO_ONLY if zero_only
                                     else LocalTrainingSafetyInput.ADMISSION_INHIBITED)
             self.admission_publication_enabled = True
@@ -539,6 +547,22 @@ class LocalTrainingIngress:
         self.last_published_admission_state = msg.admission_state
         self.last_published_sample_sequence = msg.sample_sequence
         emit_event('ADMISSION_PUBLISHED', {'sample_sequence': msg.sample_sequence, 'steady_ns': self.now()})
+        if (msg.admission_state == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
+                and getattr(self, '_freeze_after_first_policy_admission', False)):
+            # Freeze under the ingress lock on the exact first eligible sample.
+            # A worker-side poll can otherwise observe a later sample after the
+            # producer has already advanced the watermark, delaying its Safety
+            # callback inside the unchanged native receipt watchdog window.
+            self.admission_publication_enabled = False
+            self._freeze_after_first_policy_admission = False
+            self.frozen_policy_admission_sequence = msg.sample_sequence
+            emit_event('ADMISSION_PUBLICATION_FROZEN', {
+                'sample_sequence': msg.sample_sequence,
+                'source_ros_ns': source_ns,
+                'ack_observed_ns': pending.observed_steady_ns,
+                'steady_ns': self.now(),
+                'lifecycle': lifecycle_identity(sample.lifecycle),
+            })
 
     def on_backend(self, msg):
         pair_evidence = []

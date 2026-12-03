@@ -1603,11 +1603,14 @@ def test_r02b_production_path_releases_sample_before_refreshing_policy_issue():
         and isinstance(node.func, ast.Attribute) and node.func.attr == 'arm_pending')
     admission_gate = next(item.value for item in arm_pending.keywords
         if item.arg == 'publish_admission')
-    expected_gate = ast.parse(
-        'held_prebind is None and not align_admission_after_scan_boundary',
-        mode='eval').body
+    expected_gate = ast.parse('publish_admission', mode='eval').body
     assert ast.dump(admission_gate, include_attributes=False) == ast.dump(
         expected_gate, include_attributes=False)
+    freeze_gate = next(item.value for item in arm_pending.keywords
+        if item.arg == 'freeze_after_first')
+    assert ast.dump(freeze_gate, include_attributes=False) == ast.dump(
+        expected_gate, include_attributes=False)
+    assert 'publish_admission = held_prebind is None and not align_admission_after_scan_boundary' in source
     release_at = source.index('publish_r02b_post_ack_admission')
     refreshed_issue_at = source.index('publish_policy_candidate(refresh_stamp=True)')
     safety_receive_at = source.index('R02b released admission delivered to Safety')
@@ -7909,8 +7912,12 @@ def test_r02e_runner_keeps_new_admission_closed_until_held_input_is_enqueued():
     keyword = next(item.value for item in calls[0].keywords
         if item.arg == 'publish_admission')
     assert ast.dump(keyword, include_attributes=False) == ast.dump(
-        ast.parse('held_prebind is None and not align_admission_after_scan_boundary',
-            mode='eval').body, include_attributes=False)
+        ast.parse('publish_admission', mode='eval').body, include_attributes=False)
+    freeze = next(item.value for item in calls[0].keywords
+        if item.arg == 'freeze_after_first')
+    assert ast.dump(freeze, include_attributes=False) == ast.dump(
+        ast.parse('publish_admission', mode='eval').body, include_attributes=False)
+    assert 'publish_admission = held_prebind is None and not align_admission_after_scan_boundary' in source
     release = source.index('release_r02e_prebind_input_before_admission')
     first_fresh = source.index('first post-ACK admission publication')
     assert release < first_fresh
@@ -10009,7 +10016,8 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         return BackendControlAck(serialize_message(req), serialize_message(res), clock.ns)
     value.control = NS(transact=transact)
     armed = []
-    def arm(ack, *, publish_admission=True):
+    def arm(ack, *, publish_admission=True, freeze_after_first=False):
+        assert freeze_after_first is publish_admission
         history.append(('arm', ack.observed_steady_ns, publish_admission)); armed.append(ack)
         if timing == 'r09b_before_bind':
             value.ingress.last_published_sample_sequence = 2
@@ -10035,6 +10043,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         if armed:
             value.ingress.last_published_sample_sequence = 3
             value.ingress.last_published_admission_state = LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
+            value.ingress.frozen_policy_admission_sequence = 3
             native_watermark[0] = 3
             if admission_delivery_phase[0] == 0:
                 admission_delivery_phase[0] = 1
@@ -10278,7 +10287,7 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         f'POLICY issuance must follow producer publication of the exact post-ACK admission: {history!r}')
     assert issued < sample_ready, (
         f'normal flow must pipeline the candidate after admission publication while Safety consumes its exact input: {history!r}')
-    assert ('freeze_admission',) in history
+    assert value.ingress.frozen_policy_admission_sequence == 3
     assert value.safety.local_training.noisy.sample_sequence == 3
     assert stream_on_after_issue < immediate_policy_tick, (
         f'production POLICY path did not evaluate Safety immediately after enabling the admitted candidate: {history!r}')
@@ -14081,6 +14090,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     async def return_if_ready(predicate, *, deadline_ns, phase, poll_interval_s=0.002):
         if phase == 'R08 post-bind admission prepared during exact zero application':
             value.ingress.last_published_sample_sequence = 11
+            value.ingress.frozen_policy_admission_sequence = 11
         result=predicate()
         assert result is not None, phase
         return result
@@ -14094,8 +14104,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         ('POLICY_PUBLISHER_SENT', {'sequence':envelope.sequence,
             'stamp_ns':envelope.header.stamp.sec*1_000_000_000
                 + envelope.header.stamp.nanosec})))
-    def arm_pending(ack, publish_admission):
+    def arm_pending(ack, publish_admission, freeze_after_first):
         assert publish_admission is True
+        assert freeze_after_first is True
         value.ingress.pending_ack = ack
         value.ingress.last_published_admission_state = 2
         events.append(('ADMISSION_ARMED', {'publish_admission':publish_admission}))
