@@ -1761,6 +1761,7 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
         return IssuedCommandReceiptView(stamp,77,sequence,ReceiptSource.SAFE_STOP,
             88,sequence,0,'',life,'session','a'*64,(0.,0.,0.),sequence,'base_link',True)
     old,selected=receipt(1,4_940_000_000),receipt(2,5_020_000_000)
+    applied_receipt=receipt(3,5_025_000_000)
     state=NS(fault_flags=0,paused=False,local_zero_override=False,
         applied_receipt_valid=True,applied_final_publisher_instance_id=77,
         applied_final_publish_sequence=2,backend_instance_id=99,
@@ -1768,6 +1769,13 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
         reset_epoch=2,runtime_generation=3,applied_physics_iteration=503,
         physics_iteration=503,applied_sim_stamp=NS(sec=5,nanosec=30_000_000),
         header=NS(stamp=NS(sec=5,nanosec=30_000_000)))
+    applied_state=NS(fault_flags=0,paused=False,local_zero_override=False,
+        applied_receipt_valid=True,applied_final_publisher_instance_id=77,
+        applied_final_publish_sequence=3,backend_instance_id=99,
+        session_id='session',config_hash='a'*64,episode_generation=1,
+        reset_epoch=2,runtime_generation=3,applied_physics_iteration=504,
+        physics_iteration=504,applied_sim_stamp=NS(sec=5,nanosec=40_000_000),
+        header=NS(stamp=NS(sec=5,nanosec=40_000_000)))
     publication=NS(final_publisher_instance_id=77,final_publish_sequence=2,
         source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
         final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)))
@@ -1817,12 +1825,12 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
 
     async def after_native_ingress(candidate):
         assert candidate['receipt'] is selected
-        applied_zero={'receipt':selected,'state':state,
-            'application':{'state':state,'received_ns':600},
-            'received_ns':600,'native_receive_ns':550}
-        # OP_BIND_PENDING_STEP deliberately moves the backend to its inhibited
-        # local-zero override state. The exact healthy application above is the
-        # pre-bind witness; do not wait for the invalidated latest-status bit.
+        applied_zero={'receipt':applied_receipt,'state':applied_state,
+            'application':{'state':applied_state,'received_ns':600},
+            'received_ns':600,'native_receive_ns':560}
+        # The final closed output can advance beyond the selected ingress. Its
+        # exact healthy application is the fresher pre-bind witness. OP_BIND
+        # then deliberately moves the backend to its inhibited local-zero state.
         ingress.backend_state=NS(fault_flags=0,paused=False,local_zero_override=True,
             applied_receipt_valid=False,applied_final_publisher_instance_id=0,
             applied_final_publish_sequence=0,backend_instance_id=99,
@@ -1836,8 +1844,9 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
             'received_ns':450},launch_window_ns=(70_000_000,99_000_000),
         receipt_window_ns=(80_000_000,99_000_000),force_alignment=True,
         after_native_ingress=after_native_ingress))
-    assert result['receipt'] is selected
-    assert result['state'] is state
+    assert result['receipt'] is applied_receipt
+    assert result['selected_receipt'] is selected
+    assert result['state'] is applied_state
     assert result['received_ns']==600
     assert waits==[
         'post-cutoff native SAFE_STOP ingress with POLICY bind window',
@@ -1850,9 +1859,9 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
     retained=next(f for name,f in events
         if name=='R08_PREBIND_ZERO_WITNESS_RETAINED_AFTER_PENDING_BIND_START')
     assert retained['selected_publish_sequence']==2
-    assert retained['applied_zero_publish_sequence']==2
+    assert retained['applied_zero_publish_sequence']==3
     assert retained['application_age_ns']==0
-    assert result['receipt'] is selected
+    assert result['receipt'] is applied_receipt
     late=next(f for name,f in events
         if name=='POLICY_STEP_BIND_WINDOW_LATE_AFTER_PENDING_BIND_STARTED')
     assert late['remaining_to_cutoff_ns']==30_000_000

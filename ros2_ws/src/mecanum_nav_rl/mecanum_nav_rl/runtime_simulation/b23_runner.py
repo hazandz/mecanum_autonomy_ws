@@ -9814,6 +9814,18 @@ class TrainingWorkerIO:
                             deadline_ns=deadline,
                             phase='R08 closed final SAFE_STOP output native ingress',
                             poll_interval_s=0.0005)
+                        # The originally aligned receipt may have consumed most
+                        # of its 100 ms freshness budget while Safety was frozen
+                        # and the final closed output crossed native ingress.
+                        # Join that closed output's own exact backend application
+                        # before starting OP_BIND; the native ingress alone is
+                        # not an application witness. This keeps the pending
+                        # bind anchored to the freshest zero without extending
+                        # either deadline or weakening identity checks.
+                        zero_witness = await self.await_exact_r08_zero_application(
+                            latest_zero['receipt'], deadline_ns=deadline)
+                        zero_witness = self.reuse_exact_zero_before_pending_bind(
+                            zero_witness=zero_witness)
                         token = b1.begin_step()
                         barrier = self.ros_now()
                         if barrier <= stamp_ns(self.ingress.lifecycle.barrier_stamp):
