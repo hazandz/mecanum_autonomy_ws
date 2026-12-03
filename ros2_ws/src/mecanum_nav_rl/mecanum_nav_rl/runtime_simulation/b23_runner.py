@@ -397,10 +397,20 @@ def worker_scheduler_snapshot():
     return normalized
 
 
-def reserve_backend_status_delay_snapshot(owner, *, limit=3):
+BACKEND_STATUS_DELAY_SNAPSHOT_THRESHOLD_NS = 50_000_000
+
+
+def reserve_backend_status_delay_snapshot(owner, *, delay_ns, limit=3,
+        threshold_ns=BACKEND_STATUS_DELAY_SNAPSHOT_THRESHOLD_NS):
     """Bound thread-stack sampling for delayed backend status callbacks."""
+    if type(delay_ns) is not int or delay_ns < 0:
+        return False
+    if type(threshold_ns) is not int or threshold_ns < 0:
+        raise ValueError('backend status delay snapshot threshold must be nonnegative')
     if type(limit) is not int or limit < 0:
         raise ValueError('backend status delay snapshot limit must be nonnegative')
+    if delay_ns < threshold_ns:
+        return False
     count = getattr(owner, '_backend_status_delay_snapshots', 0)
     if type(count) is not int or count < 0:
         raise ValueError('backend status delay snapshot count is invalid')
@@ -6074,9 +6084,8 @@ class TrainingWorkerIO:
                         'callback_steady_ns':received_ns,
                         'dds_to_callback_system_ns':dds_to_callback_ns})
                 if (topic == backend_status_topic
-                        and type(dds_to_callback_ns) is int
-                        and dds_to_callback_ns >= 100_000_000
-                        and reserve_backend_status_delay_snapshot(self)):
+                        and reserve_backend_status_delay_snapshot(
+                            self, delay_ns=dds_to_callback_ns)):
                     ingress = getattr(self, 'ingress', None)
                     state = getattr(ingress, 'backend_state', None)
                     self.emit('B23_BACKEND_STATUS_DELAY_THREAD_SNAPSHOT', {
@@ -6089,6 +6098,7 @@ class TrainingWorkerIO:
                         'callback_system_ns':callback_system_ns,
                         'callback_steady_ns':received_ns,
                         'dds_to_callback_system_ns':dds_to_callback_ns,
+                        'snapshot_threshold_ns':BACKEND_STATUS_DELAY_SNAPSHOT_THRESHOLD_NS,
                         'ingress_status_sequence':getattr(state, 'status_sequence', None),
                         'ingress_physics_iteration':getattr(state, 'physics_iteration', None),
                         'selected_application_sequence':getattr(ingress,

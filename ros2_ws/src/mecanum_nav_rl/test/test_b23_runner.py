@@ -490,9 +490,18 @@ def test_worker_scheduler_snapshot_binds_cgroup_and_normalizes_cpu_pressure():
 
 def test_backend_status_delay_thread_snapshots_are_bounded():
     owner = type('Owner', (), {})()
-    assert [reserve_backend_status_delay_snapshot(owner) for _ in range(4)] == [
-        True, True, True, False]
+    assert [reserve_backend_status_delay_snapshot(owner, delay_ns=value)
+        for value in (49_999_999, 50_000_000, 60_000_000, 70_000_000,
+            80_000_000, 90_000_000)] == [
+        False, True, True, True, False, False]
     assert owner._backend_status_delay_snapshots == 3
+
+
+def test_backend_status_delay_thread_snapshots_reject_invalid_delay():
+    owner = type('Owner', (), {})()
+    assert reserve_backend_status_delay_snapshot(owner, delay_ns=None) is False
+    assert reserve_backend_status_delay_snapshot(owner, delay_ns=-1) is False
+    assert getattr(owner, '_backend_status_delay_snapshots', 0) == 0
 
 
 def test_backend_control_client_uses_dedicated_executor_node():
