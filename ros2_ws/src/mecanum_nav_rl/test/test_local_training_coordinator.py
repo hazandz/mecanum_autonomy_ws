@@ -29,6 +29,19 @@ class Client:
         return SimpleNamespace(done=lambda: True, result=lambda: response)
 
 
+class CallbackFuture:
+    def __init__(self, value): self._value = value
+    def add_done_callback(self, callback): callback(self)
+    def done(self): return True
+    def result(self): return self._value
+
+
+class CallbackClient(Client):
+    def call_async(self, request):
+        self.raw.append(serialize_message(request))
+        return CallbackFuture(self.respond(request, len(self.raw)))
+
+
 def test_policy_commit_uses_freshest_applied_repeat_for_same_issuance():
     """Repeated publication refreshes receipt age without another issuance."""
     identity = SimpleNamespace(episode_generation=2, reset_epoch=3,
@@ -170,6 +183,22 @@ def test_exact_queued_replay_preserves_bytes_sequence_and_deadline():
     assert events[-1][0] == 'ACK_OBSERVED'
     altered = ack.response; altered.binding_revision = 99
     assert ack.response.binding_revision == 1
+
+
+def test_control_ack_records_future_completion_separately_from_observation():
+    clock, events = Clock(), []
+    client = CallbackClient(lambda req, n: response(req))
+    session = BackendControlSession(LocalTrainingBackendControlPort(client),
+        BackendSessionIdentity('session', 'a'*64, 'b'*64, 7, 8),
+        emit=lambda name, facts: events.append((name, facts)),
+        now_ns=clock.now, pause=clock.pause)
+
+    asyncio.run(session.transact(Control.Request.OP_BIND_PENDING_STEP,
+        deadline_ns=clock.ns + 1_000_000_000))
+
+    ack_event = next(facts for name, facts in events if name == 'CONTROL_RESPONSE')
+    assert ack_event['future_completed_ns'] == ack_event['observed_ns']
+    assert ack_event['future_observation_delay_ns'] == 0
 
 
 @pytest.mark.parametrize('field, value, reason', [

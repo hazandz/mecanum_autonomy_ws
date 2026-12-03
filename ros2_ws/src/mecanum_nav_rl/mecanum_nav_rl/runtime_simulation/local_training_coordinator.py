@@ -182,6 +182,13 @@ class BackendControlSession:
                     # Mỗi lần gửi lấy lại cùng bytes: QUEUED không tạo request/actor mới.
                     future = self._port.submit(deserialize_message(raw, Control.Request))
                     self._futures.append(future)
+                    future_completed_ns = []
+                    add_done_callback = getattr(future, 'add_done_callback', None)
+                    if callable(add_done_callback):
+                        # Ghi mốc Future được rclpy hoàn tất, tách khỏi lúc
+                        # coroutine worker được lập lịch lại để quan sát ACK.
+                        add_done_callback(
+                            lambda _future: future_completed_ns.append(self._now_ns()))
                     while not future.done():
                         await self._bounded_pause(deadline)
                     observed = self._now()
@@ -196,7 +203,11 @@ class BackendControlSession:
                     ack = BackendControlAck(raw, serialize_message(response), observed)
                     self._emit('CONTROL_RESPONSE', {'request_sequence': request.request_sequence,
                                'observed_ns': observed, 'response_cdr_hex': ack.response_bytes.hex(),
-                               'result': response.result, 'reason': response.reason_code})
+                               'result': response.result, 'reason': response.reason_code,
+                               'future_completed_ns': (future_completed_ns[0]
+                                   if future_completed_ns else None),
+                               'future_observation_delay_ns': (observed - future_completed_ns[0]
+                                   if future_completed_ns else None)})
                     if (response.schema_version != response.RESPONSE_SCHEMA_VERSION
                             or response.request_sequence != request.request_sequence
                             or response.backend_instance_id != self.identity.backend_instance_id):
