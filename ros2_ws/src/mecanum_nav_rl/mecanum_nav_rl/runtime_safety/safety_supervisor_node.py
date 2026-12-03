@@ -134,6 +134,13 @@ class _MeasuredAdapterRLock:
     def __enter__(self):
         started_ns = time.monotonic_ns()
         thread_cpu_started_ns = time.thread_time_ns()
+        with self._owner_lock:
+            holder = (None if self._owner is None else {
+                'caller': self._owner_caller,
+                'thread_name': self._owner_thread_name,
+                'thread_native_id': self._owner_native_id,
+                'started_ns': self._owner_started_ns,
+            })
         self._lock.acquire()
         completed_ns = time.monotonic_ns()
         wait_ns = completed_ns - started_ns
@@ -155,6 +162,7 @@ class _MeasuredAdapterRLock:
                     'thread_cpu_ns':time.thread_time_ns()-thread_cpu_started_ns,
                     'thread_name':threading.current_thread().name,
                     'thread_native_id':threading.get_native_id(),
+                    'holder_at_wait':holder,
                 })
             except BaseException:
                 # Diagnostic delivery cannot change the Safety decision path.

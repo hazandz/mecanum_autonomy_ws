@@ -578,10 +578,9 @@ def test_measured_adapter_lock_reports_slow_wait_without_changing_exclusion():
     acquired = threading.Event()
 
     def holder():
-        lock._lock.acquire()
-        held.set()
-        assert release.wait(1.0)
-        lock._lock.release()
+        with lock:
+            held.set()
+            assert release.wait(1.0)
 
     def waiter():
         with lock:
@@ -599,12 +598,17 @@ def test_measured_adapter_lock_reports_slow_wait_without_changing_exclusion():
 
     assert not holding.is_alive() and not waiting.is_alive()
     assert acquired.is_set()
-    assert len(events) == 1
-    event, facts = events[0]
-    assert event == 'SAFETY_ADAPTER_LOCK_WAIT'
+    wait_events = [facts for event, facts in events if event == 'SAFETY_ADAPTER_LOCK_WAIT']
+    hold_events = [facts for event, facts in events if event == 'SAFETY_ADAPTER_LOCK_HOLD']
+    assert len(wait_events) == 1 and len(hold_events) == 1
+    facts = wait_events[0]
     assert facts['caller'] == 'waiter'
     assert facts['wait_ns'] >= 5_000_000
     assert facts['thread_name'] == 'test-lock-waiter'
+    assert facts['holder_at_wait']['caller'] == 'holder'
+    assert facts['holder_at_wait']['thread_name'] == 'test-lock-holder'
+    assert hold_events[0]['caller'] == 'holder'
+    assert hold_events[0]['hold_ns'] >= 5_000_000
 
 
 def test_measured_adapter_lock_reports_slow_owner_hold_after_release():
