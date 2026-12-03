@@ -10129,13 +10129,14 @@ class TrainingWorkerIO:
                         r08_bind_alignment = True
 
                     async def begin_r08_bind_after_native_zero_ingress(aligned):
-                        """Overlap OP_BIND with the exact SAFE_STOP application join.
+                        """Fence the SAFE_STOP producer before binding admission.
 
-                        The native queue has proven the selected SAFE_STOP ingress.
-                        Start the pending bind while the real zero producer stays
-                        active through exact application, preserving the native
-                        watchdog watermark. No admission or POLICY publication is
-                        allowed until that application is joined.
+                        ReceiptGate revokes a pending admission when a new
+                        SAFE_STOP ingress arrives after OP_BIND. Stop the
+                        producer first, then bind only after the exact final
+                        zero publication is observed at native ingress. The
+                        actual ROS receipt and backend application remain
+                        mandatory before admission is allowed.
                         """
                         from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
                         from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
@@ -10153,13 +10154,10 @@ class TrainingWorkerIO:
                             raise RuntimeError('R08 early bind lacks direct native SAFE_STOP evidence')
 
                         adapter = self.safety.local_training
-                        # Keep the real SAFE_STOP producer active while its exact
-                        # selected receipt is joined to backend application. The
-                        # application callback can consume most of the unchanged
-                        # 100 ms watchdog interval; stopping here would leave the
-                        # old ingress as the watchdog watermark during the later
-                        # post-bind admission path. BIND may overlap zero output,
-                        # but no POLICY admission opens before exact application.
+                        # Stop future SAFE_STOP timer output before OP_BIND.
+                        # Any output already selected by the callback still has
+                        # to be identified below by its exact native ingress.
+                        adapter.set_stream_enabled(False)
                         output = adapter.last_output
                         life = self.ingress.lifecycle
                         if (output is None or life is None
@@ -10168,6 +10166,11 @@ class TrainingWorkerIO:
                                     output.twist.angular.z))
                                 or lifecycle_identity(output) != lifecycle_identity(life)):
                             raise RuntimeError('R08 closed Safety output is not the bound zero')
+                        self.emit('R08_ZERO_STREAM_QUIESCED_BEFORE_PENDING_BIND', {
+                            'source_sequence':output.sequence,
+                            'source_instance_id':output.source_instance_id,
+                            'steady_ns':self.now(),
+                        })
 
                         def latest_zero_native_ingress():
                             # FinalPublicationView is fed by a ROS callback
@@ -10208,6 +10211,7 @@ class TrainingWorkerIO:
                                 self.deadline_ns, preparation_started_ns + 2_000_000_000),
                             'started_ns':started,'deadline_ns':step_deadline,
                             'bind_overlapped_exact_safe_stop_application':True,
+                            'zero_stream_quiesced_before_bind':True,
                         })
                         bind_task = asyncio.create_task(self.control.transact(
                             Control.Request.OP_BIND_PENDING_STEP,
@@ -10220,7 +10224,7 @@ class TrainingWorkerIO:
                             started=started, deadline=step_deadline, task=bind_task)
                         self.emit('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS', {
                             'selected_zero_publish_sequence':latest_zero['final_publish_sequence'],
-                            'selected_zero_native_receive_ns':aligned['native_receive_ns'],
+                            'selected_zero_native_receive_ns':latest_zero['native_receive_ns'],
                             'closed_output_source_sequence':output.sequence,
                             'closed_output_publish_sequence':latest_zero['final_publish_sequence'],
                             'closed_output_native_receive_ns':latest_zero['native_receive_ns'],
@@ -10599,50 +10603,9 @@ class TrainingWorkerIO:
             # defers at a cutoff, tick_policy_after_deferred_scan_cutoff waits
             # for post-cutoff physics time and retries the same selector.
             await publish_policy_candidate(refresh_stamp=True)
-        if r08_bind_alignment:
-            from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
-            # Deliver the token-bound candidate while policy_hold is still
-            # closed, then fence the live SAFE_STOP selector. This overlaps
-            # only data delivery with the zero heartbeat; the production
-            # Safety tick below remains the first point where POLICY can issue.
-            self.emit('R08_POLICY_CANDIDATE_READY_BEFORE_ZERO_QUIESCE', {
-                'step_index':token.step_index,
-                'sample_sequence':target_sample_sequence,
-                'steady_ns':self.now()})
-            adapter = self.safety.local_training
-            adapter.set_stream_enabled(False)
-            output = adapter.last_output
-            life = self.ingress.lifecycle
-            if (output is None or life is None
-                    or output.source != output.SOURCE_SAFE_STOP
-                    or any((output.twist.linear.x, output.twist.linear.y,
-                        output.twist.angular.z))
-                    or lifecycle_identity(output) != lifecycle_identity(life)):
-                raise RuntimeError('R08 post-admission Safety output is not the bound zero')
-
-            def post_admission_zero_native_ingress():
-                self.read_native_input_watermark()
-                direct = r08_native_safe_stop_ingress_for_output(
-                    getattr(self, '_native_safe_stop_ingress', {}),
-                    publisher_id=self.final.publisher_instance_id,
-                    source_sequence=output.sequence)
-                if direct is None or not native_zero_ingress_is_fresh(
-                        self.now(), direct['native_receive_ns'], max_age_ns=100_000_000):
-                    return None
-                return direct
-
-            latest_zero = await self.until(post_admission_zero_native_ingress,
-                deadline_ns=deadline,
-                phase='R08 post-admission SAFE_STOP native ingress',
-                poll_interval_s=0.0005)
-            self.emit('R08_ZERO_STREAM_QUIESCED_AFTER_ADMISSION_ACCEPTED', {
-                'step_index':token.step_index,
-                'sample_sequence':target_sample_sequence,
-                'source_sequence':output.sequence,
-                'final_publish_sequence':latest_zero['final_publish_sequence'],
-                'native_receive_ns':latest_zero['native_receive_ns'],
-                'steady_ns':self.now(),
-            })
+        # For R08, SAFE_STOP publication is already fenced before OP_BIND
+        # above. Do not emit or await another SAFE_STOP while the admission is
+        # pending: ReceiptGate correctly revokes admission on that event.
         if require_admission_before_receipt:
             admission_row = await self.wait_r02a_native_admission(
                 sample_sequence=target_sample_sequence,

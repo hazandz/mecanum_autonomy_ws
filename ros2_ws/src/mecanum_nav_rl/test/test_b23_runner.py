@@ -13597,8 +13597,10 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         # stamp is intentionally 10 ms earlier than the native ingress stamp.
         header=NS(stamp=Time(sec=1,nanosec=0)),
         twist=NS(linear=NS(x=0.,y=0.,z=0.),angular=NS(x=0.,y=0.,z=0.)))
+    def set_stream_enabled(enabled):
+        events.append(('STREAM_ENABLED', {'enabled':enabled}))
     value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
-        last_output=output, set_stream_enabled=lambda _enabled: None))
+        last_output=output, set_stream_enabled=set_stream_enabled))
     applied_receipt = NS(final_publish_sequence=28)
     def reuse_latest_zero(*,zero_witness,stop_stream=True,event_name=None):
         events.append((event_name, {'stop_stream':stop_stream}))
@@ -13702,6 +13704,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         < names.index('R08_LATEST_EXACT_ZERO_APPLICATION_REUSED_DURING_BIND')
     assert names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS') \
         < names.index('CONTROL_BIND_STARTED')
+    assert names.index('STREAM_ENABLED') < names.index('CONTROL_BIND_STARTED')
+    assert next(f for n,f in events if n=='STREAM_ENABLED')['enabled'] is False
     assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP
     assert observed['control_fields']['pending_step_index']==1
     assert next(f for n,f in events if n=='R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')[
@@ -13710,10 +13714,12 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
     source=inspect.getsource(TrainingWorkerIO.policy_step)
     assert 'and not r08_bind_alignment' in source
+    assert source.index('adapter.set_stream_enabled(False)') \
+        < source.index('Control.Request.OP_BIND_PENDING_STEP')
     assert source.index("phase='post-ACK admission delivered to Safety'") \
         < source.index('POLICY_INPUT_DELIVERY_TIMING') \
-        < source.index('R08_POLICY_CANDIDATE_READY_BEFORE_ZERO_QUIESCE') \
-        < source.index('R08_ZERO_STREAM_QUIESCED_AFTER_ADMISSION_ACCEPTED')
+        < source.index('SAFE_STOP publication is already fenced before OP_BIND')
+    assert 'R08_ZERO_STREAM_QUIESCED_AFTER_ADMISSION_ACCEPTED' not in source
 
 
 def test_r08_current_safe_stop_freshness_uses_latest_exact_application():
