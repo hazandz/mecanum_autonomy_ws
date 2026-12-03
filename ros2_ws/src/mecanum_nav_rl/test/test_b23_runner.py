@@ -14104,7 +14104,8 @@ def test_policy_step_reanchors_exact_zero_immediately_before_b1_bind(hooks):
 
 
 @pytest.mark.parametrize('receipt_cached', [True, False])
-def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cached):
+@pytest.mark.parametrize('case', ['R01a', 'R08', 'R09a'])
+def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cached, case):
     from builtin_interfaces.msg import Time
     from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
@@ -14113,8 +14114,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_
 
     value, _clock = worker()
     packet_path = tmp_path/'packet.json'
-    packet_path.write_text(json.dumps({'run_id':'B23_R08_TEST_1','case':'R08'}))
-    value.descriptor = {'run_id':'B23_R08_TEST_1', 'packet_path':str(packet_path)}
+    run_id = f'B23_{case}_EARLY_BIND_TEST_1'
+    packet_path.write_text(json.dumps({'run_id':run_id,'case':case}))
+    value.descriptor = {'run_id':run_id, 'packet_path':str(packet_path)}
     value.fault_hooks = ()
     value.freeze_step_streams = lambda **_kwargs: asyncio.sleep(0,
         result={'witness':'prior exact zero'})
@@ -14196,7 +14198,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_
     value.emit=lambda name,facts:events.append((name,facts))
 
     async def return_if_ready(predicate, *, deadline_ns, phase, poll_interval_s=0.002):
-        if phase == 'R08 post-bind admission prepared during exact zero application':
+        if phase == 'post-bind admission prepared during exact zero application':
             value.ingress.last_published_sample_sequence = 11
             value.ingress.frozen_policy_admission_sequence = 11
         result=predicate()
@@ -14303,7 +14305,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_
         < names.index('CONTROL_BIND_STARTED') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')
     assert names.index('CONTROL_BIND_STARTED') \
-        < names.index('R08_PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION')
+        < names.index('PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION')
     assert names.index('ADMISSION_ARMED') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert names.index('POLICY_PUBLISHER_SENT') \
@@ -14316,13 +14318,13 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_
     assert names.count('B1_ISSUANCE') == 1
     assert names.index('POLICY_PUBLISHER_SENT') < names.index('B1_ISSUANCE')
     assert names.index('B1_ISSUANCE') \
-        < names.index('R08_POLICY_CANDIDATE_PUBLISHED_BEFORE_ADMISSION_READY')
+        < names.index('POLICY_CANDIDATE_PUBLISHED_BEFORE_ADMISSION_READY')
     assert next(f for n,f in events if n=='STREAM_ENABLED')['enabled'] is False
     assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP
     assert observed['control_fields']['pending_step_index']==1
-    assert next(f for n,f in events if n=='R08_PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION')[
+    assert next(f for n,f in events if n=='PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION')[
         'prior_exact_applied_zero_publish_sequence'] is None
-    assert next(f for n,f in events if n=='R08_PENDING_ADMISSION_READY_WITH_EXACT_ZERO_APPLICATION')[
+    assert next(f for n,f in events if n=='PENDING_ADMISSION_READY_WITH_EXACT_ZERO_APPLICATION')[
         'final_publish_sequence'] == 30
     import inspect
     from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
@@ -14332,8 +14334,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_
         < source.index('self.await_exact_r08_zero_application(')
     bind_submit=source.index('bind_task = asyncio.create_task(self.control.transact(')
     bind_yield=source.index('await asyncio.sleep(0)',bind_submit)
-    bind_state=source.index('r08_early_bind.update(',bind_submit)
-    bind_event=source.index("self.emit('R08_PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION'",bind_submit)
+    bind_state=source.index('early_bind.update(',bind_submit)
+    bind_event=source.index("self.emit('PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION'",bind_submit)
     assert bind_submit < bind_yield < bind_state < bind_event
     pipeline_start=source.index('self.emit(\'POST_ACK_ADMISSION_FROZEN\'')
     pipeline_call=source.index('await publish_policy_candidate(refresh_stamp=True)',pipeline_start)

@@ -10657,8 +10657,8 @@ class TrainingWorkerIO:
         preparation_started_ns = self.now()
         deadline = min(self.deadline_ns, preparation_started_ns + 2_000_000_000)
         held_prebind = None
-        r08_bind_alignment = False
-        r08_early_bind = {}
+        early_bind_alignment = False
+        early_bind = {}
         previous_pending_ack = None
         if prebind_admission:
             if self.ingress.pending_ack is None or self.ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN:
@@ -10746,18 +10746,20 @@ class TrainingWorkerIO:
                     aligned_zero_max_native_age_ns = (
                         100_000_000 if normal_step else 20_000_000)
                     descriptor = getattr(self, 'descriptor', {})
-                    if (normal_step and str(descriptor.get('run_id', '')).startswith('B23_R08_')):
+                    if (normal_step and str(
+                            getattr(self, 'descriptor', {}).get('run_id', '')).startswith('B23_')):
+                        descriptor = getattr(self, 'descriptor', {})
                         packet_path = descriptor.get('packet_path')
                         if not packet_path:
-                            raise RuntimeError('R08 bind alignment requires its pinned campaign packet')
+                            raise RuntimeError('early bind alignment requires its pinned campaign packet')
                         with Path(packet_path).open(encoding='utf-8') as stream:
                             campaign_packet = json.load(stream)
                         if (campaign_packet.get('run_id') != descriptor.get('run_id')
-                                or campaign_packet.get('case') != 'R08'):
-                            raise RuntimeError('R08 bind alignment packet identity/case mismatch')
-                        r08_bind_alignment = True
+                                or campaign_packet.get('case') not in ('R01a', 'R08', 'R09a')):
+                            raise RuntimeError('early bind alignment packet identity/case mismatch')
+                        early_bind_alignment = True
 
-                    async def begin_r08_bind_after_native_zero_ingress(aligned):
+                    async def begin_aligned_bind_after_native_zero_ingress(aligned):
                         """Fence the exact SAFE_STOP selected by scan alignment.
 
                         ReceiptGate revokes pending admission on a later
@@ -10777,14 +10779,14 @@ class TrainingWorkerIO:
                                 or selected.final_publisher_instance_id
                                     != self.final.publisher_instance_id
                                 or not is_zero_final_receipt_command(selected)):
-                            raise RuntimeError('R08 early bind selected a non-zero/non-SAFE_STOP receipt')
+                            raise RuntimeError('early bind selected a non-zero/non-SAFE_STOP receipt')
                         if (selected is None and not aligned.get('native_direct_output')):
-                            raise RuntimeError('R08 early bind lacks direct native SAFE_STOP evidence')
+                            raise RuntimeError('early bind lacks direct native SAFE_STOP evidence')
 
                         adapter = self.safety.local_training
                         life = self.ingress.lifecycle
                         if life is None:
-                            raise RuntimeError('R08 aligned SAFE_STOP has no lifecycle identity')
+                            raise RuntimeError('aligned SAFE_STOP has no lifecycle identity')
                         expected_sequence = (aligned.get('source_sequence')
                             if selected is None else selected.source_sequence)
                         expected_publish_sequence = (aligned.get('final_publish_sequence')
@@ -10795,7 +10797,7 @@ class TrainingWorkerIO:
                             native_receive_ns = int(direct['fields']['receive_ns'])
                             native_stamp_ns = int(direct['fields']['stamp_ns'])
                         except (KeyError, TypeError, ValueError):
-                            raise RuntimeError('R08 aligned SAFE_STOP lacks exact native ingress') from None
+                            raise RuntimeError('aligned SAFE_STOP lacks exact native ingress') from None
                         expected_stamp_ns = (aligned.get('publish_stamp_ns')
                             if selected is None else selected.publish_stamp_ns)
                         if (native_stamp_ns != expected_stamp_ns
@@ -10846,7 +10848,7 @@ class TrainingWorkerIO:
                                 lambda:self.ingress.receipt_for_publication_sequence(
                                     expected_publish_sequence),
                                 deadline_ns=deadline,
-                                phase='R08 aligned SAFE_STOP ROS receipt',
+                                phase='aligned SAFE_STOP ROS receipt',
                                 poll_interval_s=0.0005)
                         if (receipt.source is not ReceiptSource.SAFE_STOP
                                 or receipt.final_publisher_instance_id
@@ -10856,7 +10858,7 @@ class TrainingWorkerIO:
                                 or receipt.publish_stamp_ns != expected_stamp_ns
                                 or receipt.lifecycle != lifecycle_identity(life)
                                 or not is_zero_final_receipt_command(receipt)):
-                            raise RuntimeError('R08 aligned native zero lacks its exact ROS receipt')
+                            raise RuntimeError('aligned native zero lacks its exact ROS receipt')
                         latest_zero = {'final_publish_sequence':receipt.final_publish_sequence,
                             'source_sequence':receipt.source_sequence,
                             'native_receive_ns':native_receive_ns,
@@ -10865,7 +10867,7 @@ class TrainingWorkerIO:
                         token = b1.begin_step()
                         barrier = self.ros_now()
                         if barrier <= stamp_ns(self.ingress.lifecycle.barrier_stamp):
-                            raise RuntimeError('R08 early POLICY action barrier is not after lifecycle barrier')
+                            raise RuntimeError('early POLICY action barrier is not after lifecycle barrier')
                         started = self.now()
                         step_deadline = min(self.deadline_ns, started + 2_000_000_000)
                         self.emit('POLICY_STEP_DEADLINE_ARMED', {
@@ -10899,7 +10901,7 @@ class TrainingWorkerIO:
                             target_sample_sequence = await self.until(
                                 lambda: first_post_ack_admission_sequence(post_ack_floor),
                                 deadline_ns=step_deadline,
-                                phase='R08 post-bind admission prepared during exact zero application')
+                                phase='post-bind admission prepared during exact zero application')
                             return {'ack':ack,'post_ack_floor':target_sample_sequence - 1,
                                 'target_sample_sequence':target_sample_sequence}
 
@@ -10917,7 +10919,7 @@ class TrainingWorkerIO:
                         # stream is disabled, so this cannot create a final
                         # command or native receipt before admission. The old
                         # order waited for admission and then waited again for
-                        # /cmd_policy delivery; under R08 load that second
+                        # /cmd_policy delivery; under load that second
                         # callback arrived after the unchanged 100 ms native
                         # watchdog. Keep the same candidate identity and let
                         # the ordinary Safety tick select it only after the
@@ -10929,7 +10931,7 @@ class TrainingWorkerIO:
                             lambda: self.ros_now()
                             if self.ros_now() > barrier else None,
                             deadline_ns=step_deadline,
-                            phase='R08 POLICY candidate stamp after action barrier')
+                            phase='POLICY candidate stamp after action barrier')
                         candidate_envelope.header.stamp = self._time_msg(issue_stamp_ns)
                         candidate_envelope.source = candidate_envelope.SOURCE_POLICY
                         candidate_envelope.source_instance_id = self.policy_source_id
@@ -10943,9 +10945,9 @@ class TrainingWorkerIO:
                         candidate_envelope.twist.angular.z = float(action[2]) * scales['max_wz_radps']
                         self.policy_publisher.publish(candidate_envelope)
                         b1.record_issuance(candidate_envelope, action_barrier_ns=barrier)
-                        r08_early_bind.update(policy_envelope=candidate_envelope,
+                        early_bind.update(policy_envelope=candidate_envelope,
                             policy_candidate_published=True)
-                        self.emit('R08_POLICY_CANDIDATE_PUBLISHED_BEFORE_ADMISSION_READY', {
+                        self.emit('POLICY_CANDIDATE_PUBLISHED_BEFORE_ADMISSION_READY', {
                             'step_index':token.step_index,
                             'transition_id':token.transition_id,
                             'command_sequence':candidate_envelope.sequence,
@@ -10956,10 +10958,10 @@ class TrainingWorkerIO:
                             'final_stream_enabled':bool(adapter.stream_enabled),
                             'steady_ns':self.now(),
                         })
-                        r08_early_bind.update(token=token, barrier=barrier,
+                        early_bind.update(token=token, barrier=barrier,
                             started=started, deadline=step_deadline, task=bind_task,
                             admission_task=admission_task)
-                        self.emit('R08_PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION', {
+                        self.emit('PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION', {
                             'selected_zero_publish_sequence':latest_zero['final_publish_sequence'],
                             'selected_zero_native_receive_ns':latest_zero['native_receive_ns'],
                             'closed_output_source_sequence':closed_output.sequence,
@@ -10991,12 +10993,12 @@ class TrainingWorkerIO:
                             raise
                         zero_witness = self.reuse_exact_zero_before_pending_bind(
                             zero_witness=candidate, stop_stream=False,
-                            event_name='R08_EXACT_ZERO_APPLICATION_JOINED_WITH_PENDING_BIND')
-                        r08_early_bind.update(ack=prepared['ack'],
+                            event_name='EXACT_ZERO_APPLICATION_JOINED_WITH_PENDING_BIND')
+                        early_bind.update(ack=prepared['ack'],
                             post_ack_floor=prepared['post_ack_floor'],
                             target_sample_sequence=prepared['target_sample_sequence'],
                             admission_prepared=True)
-                        self.emit('R08_PENDING_ADMISSION_READY_WITH_EXACT_ZERO_APPLICATION', {
+                        self.emit('PENDING_ADMISSION_READY_WITH_EXACT_ZERO_APPLICATION', {
                             'source_sequence':receipt.source_sequence,
                             'final_publish_sequence':receipt.final_publish_sequence,
                             'native_receive_ns':zero_witness.get('native_receive_ns'),
@@ -11012,9 +11014,9 @@ class TrainingWorkerIO:
                             'applied_zero_witness':zero_witness}
                     try:
                         alignment_kwargs = {}
-                        if r08_bind_alignment:
+                        if early_bind_alignment:
                             alignment_kwargs['after_native_ingress'] = (
-                                begin_r08_bind_after_native_zero_ingress)
+                                begin_aligned_bind_after_native_zero_ingress)
                         zero_witness = await self.align_policy_step_launch_window(
                             deadline_ns=deadline, zero_witness=zero_witness,
                             # R08_822 showed the earlier path could put the
@@ -11026,16 +11028,16 @@ class TrainingWorkerIO:
                             # scan interval. No deadline or validation is
                             # relaxed.
                             launch_window_ns=(R08_POLICY_BIND_WINDOW_NS
-                                if r08_bind_alignment else (50_000_000, 90_000_000)),
+                                if early_bind_alignment else (50_000_000, 90_000_000)),
                             receipt_window_ns=(R08_POLICY_BIND_WINDOW_NS
-                                if r08_bind_alignment else (50_000_000, 99_000_000)),
+                                if early_bind_alignment else (50_000_000, 99_000_000)),
                             force_alignment=True,
                             max_native_age_ns=aligned_zero_max_native_age_ns,
                             force_safe_stop_tick_window_ns=R08_POLICY_BIND_WINDOW_NS
-                                if r08_bind_alignment else None,
+                                if early_bind_alignment else None,
                             **alignment_kwargs)
                     except BaseException:
-                        bind_task = r08_early_bind.get('task')
+                        bind_task = early_bind.get('task')
                         if bind_task is not None:
                             if not bind_task.done():
                                 bind_task.cancel()
@@ -11121,9 +11123,9 @@ class TrainingWorkerIO:
             # preparation. Re-anchor it at the last point before creating the
             # B1 slot and binding native admission, then close the stream so a
             # post-bind SAFE_STOP cannot revoke that admission.
-            if r08_bind_alignment:
-                if not r08_early_bind:
-                    raise RuntimeError('R08 early bind did not start after exact native SAFE_STOP ingress')
+            if early_bind_alignment:
+                if not early_bind:
+                    raise RuntimeError('early bind did not start after exact native SAFE_STOP ingress')
             else:
                 zero_witness = await self.refresh_zero_before_pending_bind(
                     deadline_ns=deadline)
@@ -11137,11 +11139,11 @@ class TrainingWorkerIO:
         # admission by contract. The last zero receipt above is already native
         # applied, so stop emitting zero while this single slot is bound; native
         # zero remains in force until Safety publishes the admitted POLICY.
-        if r08_early_bind:
-            token = r08_early_bind['token']
-            started = r08_early_bind['started']
-            deadline = r08_early_bind['deadline']
-            barrier = r08_early_bind['barrier']
+        if early_bind:
+            token = early_bind['token']
+            started = early_bind['started']
+            deadline = early_bind['deadline']
+            barrier = early_bind['barrier']
         else:
             token = b1.begin_step()
             # The B1 step does not exist during SAFE_STOP window alignment and
@@ -11294,7 +11296,7 @@ class TrainingWorkerIO:
                 zero_witness=candidate, stop_stream=False,
                 event_name='R09B_EXACT_ZERO_APPLICATION_JOINED_WITH_PENDING_BIND')
             ack, post_ack_floor, target_sample_sequence = prepared
-            r08_early_bind.update(token=token, started=started, barrier=barrier, deadline=deadline,
+            early_bind.update(token=token, started=started, barrier=barrier, deadline=deadline,
                 task=bind_task, ack=ack, post_ack_floor=post_ack_floor,
                 target_sample_sequence=target_sample_sequence, admission_prepared=True)
             self.emit('R09B_PENDING_ADMISSION_READY_WITH_EXACT_ZERO_APPLICATION', {
@@ -11306,10 +11308,10 @@ class TrainingWorkerIO:
                 'step_index':token.step_index,
                 'transition_id':token.transition_id,
                 'steady_ns':self.now()})
-        if r08_early_bind:
-            ack = r08_early_bind.get('ack')
+        if early_bind:
+            ack = early_bind.get('ack')
             if ack is None:
-                ack = await r08_early_bind['task']
+                ack = await early_bind['task']
         else:
             ack = await self.control.transact(Control.Request.OP_BIND_PENDING_STEP,
                 deadline_ns=deadline, pending_step_index=token.step_index,
@@ -11319,9 +11321,9 @@ class TrainingWorkerIO:
         # admission can arrive while the POLICY candidate is being delivered
         # to Safety; taking this watermark after that delivery would discard
         # that already post-ACK sample and wait for another sensor period.
-        if r08_early_bind.get('admission_prepared', False):
-            post_ack_floor = r08_early_bind['post_ack_floor']
-            target_sample_sequence = r08_early_bind['target_sample_sequence']
+        if early_bind.get('admission_prepared', False):
+            post_ack_floor = early_bind['post_ack_floor']
+            target_sample_sequence = early_bind['target_sample_sequence']
         else:
             post_ack_floor = arm_pending_policy_admission(ack)
         # Prepare the one POLICY candidate, but do not publish it until the
@@ -11330,10 +11332,10 @@ class TrainingWorkerIO:
         # cutoff; FinalTwistPublisher then correctly rejects it after the edge
         # while the pending slot prevents SAFE_STOP watchdog refresh.
         life = self.ingress.lifecycle
-        envelope = r08_early_bind.get('policy_envelope')
+        envelope = early_bind.get('policy_envelope')
         policy_candidate_published = bool(
-            r08_early_bind.get('policy_candidate_published', False))
-        target_sample_sequence = r08_early_bind.get('target_sample_sequence')
+            early_bind.get('policy_candidate_published', False))
+        target_sample_sequence = early_bind.get('target_sample_sequence')
         if envelope is None:
             envelope = CommandEnvelope()
             envelope.header.frame_id, envelope.header.stamp = 'base_link', self._time_msg(self.ros_now())
@@ -11417,7 +11419,7 @@ class TrainingWorkerIO:
             # watchdog. The candidate alone cannot open motion; Safety still
             # requires the fresh token-bound admission before an output tick,
             # and the final publisher/native gate still validate the receipt.
-            if (not r08_early_bind.get('admission_prepared', False)
+            if (not early_bind.get('admission_prepared', False)
                     and (not active_hooks
                         or active_hooks == ('pre_bind_admission_sample',))
                     and held_prebind is None
@@ -11430,7 +11432,7 @@ class TrainingWorkerIO:
                     and not policy_candidate_published):
                 await publish_policy_candidate(refresh_stamp=True)
                 policy_candidate_published = True
-            if not r08_early_bind.get('admission_prepared', False):
+            if not early_bind.get('admission_prepared', False):
                 target_sample_sequence = await self.until(
                     lambda: first_post_ack_admission_sequence(post_ack_floor),
                     deadline_ns=deadline, phase='first post-ACK admission publication')
@@ -11439,7 +11441,7 @@ class TrainingWorkerIO:
                     'steady_ns': self.now()})
             # The producer has now built and published the fresh post-ACK
             # token-bound admission. Pipeline the independent POLICY candidate
-            # while Safety consumes that input. In R08 the stream was fenced
+            # while Safety consumes that input. In the aligned path the stream was fenced
             # before BIND and remains disabled here, so early candidate delivery
             # cannot publish a final command before the exact admission arrives.
             if ((not active_hooks or active_hooks == ('pre_bind_admission_sample',))
@@ -11465,17 +11467,17 @@ class TrainingWorkerIO:
             except Exception:
                 pass
             raise
-        if r08_early_bind.get('policy_envelope') is not None:
-            early_candidate = r08_early_bind['policy_envelope']
+        if early_bind.get('policy_envelope') is not None:
+            early_candidate = early_bind['policy_envelope']
             try:
                 await self.until_policy_input(lambda: self.safety.local_training.command
                     if self.safety.local_training.command is not None
                     and self.safety.local_training.command.sequence == token.step_index
                     and self.safety.local_training.command.source_instance_id == self.policy_source_id
                     else None, deadline_ns=deadline,
-                    phase='R08 pipelined POLICY candidate delivered under selector hold')
+                    phase='pipelined POLICY candidate delivered under selector hold')
             except Exception as error:
-                self.emit('R08_EARLY_POLICY_CANDIDATE_DELIVERY_FAILED', {
+                self.emit('EARLY_POLICY_CANDIDATE_DELIVERY_FAILED', {
                     'step_index':token.step_index,
                     'transition_id':token.transition_id,
                     'command_sequence':early_candidate.sequence,
