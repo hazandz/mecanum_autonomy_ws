@@ -8243,7 +8243,7 @@ class TrainingWorkerIO:
     async def align_policy_step_launch_window(self, *, deadline_ns, zero_witness,
             launch_window_ns=(70_000_000, 90_000_000), receipt_window_ns=None,
             force_alignment=False, max_native_age_ns=100_000_000,
-            force_safe_stop_tick_window_ns=None):
+            force_safe_stop_tick_window_ns=None, after_native_ingress=None):
         """Giữ SAFE_STOP sống nếu bind muộn trong scan period.
 
         Sau khi bind slot, SAFE_STOP mới sẽ thu hồi admission. Vì vậy chỉ
@@ -8486,6 +8486,15 @@ class TrainingWorkerIO:
             'candidate_checks':alignment_probe['checks'],
             'prior_candidate_rejections':dict(alignment_probe['rejected']),
             'steady_ns':self.now()})
+        if after_native_ingress is not None:
+            if not callable(after_native_ingress):
+                raise TypeError('after_native_ingress must be callable')
+            # The receipt is already proven to have entered the native queue.
+            # R08 can bind while its exact application status is still being
+            # joined: ReceiptGate preserves a queued SAFE_STOP whose native
+            # receive time precedes the pending-bind time. The caller must
+            # still wait for this receipt's exact application before POLICY.
+            await after_native_ingress(aligned)
         # Join the selected post-cutoff SAFE_STOP to its exact native
         # application while the measured launch window is still open. Waiting
         # for a later periodic SAFE_STOP here can cross the next scan cutoff
@@ -8596,13 +8605,16 @@ class TrainingWorkerIO:
                 'deadline_ns': deadline_ns,
                 'steady_ns': self.now(),
             })
+            if after_native_ingress is not None:
+                raise TimeoutError('R08 selected SAFE_STOP application expired after pending bind started')
             # The expired attempt is not a zero witness. Keep the preceding
             # verified witness and align to a strictly newer receipt without
             # refreshing the absolute preparation deadline.
             return await self.align_policy_step_launch_window(
                 deadline_ns=deadline_ns, zero_witness=zero_witness,
                 launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
-                force_alignment=True, max_native_age_ns=max_native_age_ns)
+                force_alignment=True, max_native_age_ns=max_native_age_ns,
+                after_native_ingress=after_native_ingress)
         remaining_after_application = policy_bind_launch_window_remaining_ns(
             self.ros_now(), period_ns)
         if not policy_bind_launch_window_ready(
@@ -8617,6 +8629,8 @@ class TrainingWorkerIO:
                 'deadline_ns': deadline_ns,
                 'steady_ns': self.now(),
             })
+            if after_native_ingress is not None:
+                raise TimeoutError('R08 exact SAFE_STOP application left its bind window after pending bind')
             # The proof is valid, but the asynchronous observation arrived too
             # late to begin a bind in the measured window. Keep it only as the
             # previous zero witness and align to a newer post-cutoff receipt
@@ -8625,7 +8639,8 @@ class TrainingWorkerIO:
             return await self.align_policy_step_launch_window(
                 deadline_ns=deadline_ns, zero_witness=applied_zero,
                 launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
-                max_native_age_ns=max_native_age_ns)
+                max_native_age_ns=max_native_age_ns,
+                after_native_ingress=after_native_ingress)
         self.emit('POLICY_STEP_BIND_WINDOW_ZERO_APPLIED', {
             'source_sequence': aligned_receipt.source_sequence,
             'final_publish_sequence': aligned_receipt.final_publish_sequence,
@@ -9250,6 +9265,7 @@ class TrainingWorkerIO:
         deadline = min(self.deadline_ns, preparation_started_ns + 2_000_000_000)
         held_prebind = None
         r08_bind_alignment = False
+        r08_early_bind = {}
         previous_pending_ack = None
         if prebind_admission:
             if self.ingress.pending_ack is None or self.ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN:
@@ -9328,23 +9344,145 @@ class TrainingWorkerIO:
                                 or campaign_packet.get('case') != 'R08'):
                             raise RuntimeError('R08 bind alignment packet identity/case mismatch')
                         r08_bind_alignment = True
-                    zero_witness = await self.align_policy_step_launch_window(
-                        deadline_ns=deadline, zero_witness=zero_witness,
-                        # The runtime-403 timeline measured about 70 ms from
-                        # OP_BIND_PENDING_STEP to the first accepted POLICY
-                        # receipt. Anchor R08 near the early edge and issue a
-                        # real held SAFE_STOP tick there; the ordinary timer
-                        # cadence had supplied only 50-80 ms phases and could
-                        # leave POLICY publication after the unchanged native
-                        # watchdog deadline. Receipt freshness remains <=100ms.
-                        launch_window_ns=((70_000_000, 99_000_000)
-                            if r08_bind_alignment else (50_000_000, 90_000_000)),
-                        receipt_window_ns=((80_000_000, 99_000_000)
-                            if r08_bind_alignment else (50_000_000, 99_000_000)),
-                        force_alignment=True,
-                        max_native_age_ns=aligned_zero_max_native_age_ns,
-                        force_safe_stop_tick_window_ns=(90_000_000, 99_000_000)
-                            if r08_bind_alignment else None)
+
+                    async def begin_r08_bind_after_native_zero_ingress(aligned):
+                        """Overlap OP_BIND with the already-enqueued zero application join.
+
+                        The native queue has proven the selected SAFE_STOP ingress.
+                        Stop the producer, verify the currently applied exact zero,
+                        and fence the final output's latest native ingress before
+                        binding. ReceiptGate explicitly preserves pre-bind queued
+                        SAFE_STOP receipts. The alignment caller still waits for
+                        the selected receipt's exact backend application before
+                        allowing this step to publish POLICY.
+                        """
+                        from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+                        from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
+
+                        nonlocal zero_witness
+                        selected = aligned.get('receipt') if isinstance(aligned, dict) else None
+                        if (selected is None
+                                or selected.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+                                or selected.final_publisher_instance_id != self.final.publisher_instance_id
+                                or any(selected.final_command)):
+                            raise RuntimeError('R08 early bind lacks the exact queued SAFE_STOP receipt')
+
+                        # This closes the Safety timer under its selector lock
+                        # and requires a fresh, exact, already-applied zero.
+                        zero_witness = self.reuse_exact_zero_before_pending_bind(
+                            zero_witness=zero_witness)
+                        adapter = self.safety.local_training
+                        output = adapter.last_output
+                        life = self.ingress.lifecycle
+                        if (output is None or life is None
+                                or output.source != output.SOURCE_SAFE_STOP
+                                or any((output.twist.linear.x, output.twist.linear.y,
+                                    output.twist.angular.z))
+                                or lifecycle_identity(output) != lifecycle_identity(life)):
+                            raise RuntimeError('R08 closed Safety output is not the bound zero')
+
+                        def latest_zero_native_ingress():
+                            publication = self.final.publication_for_source_sequence(
+                                source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
+                                sequence=output.sequence)
+                            if (publication is None
+                                    or publication.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+                                    or publication.source_instance_id != output.source_instance_id
+                                    or publication.final_publisher_instance_id != self.final.publisher_instance_id
+                                    or any((publication.final_command.linear.x,
+                                        publication.final_command.linear.y,
+                                        publication.final_command.angular.z))
+                                    or lifecycle_identity(publication) != lifecycle_identity(life)):
+                                return None
+                            receipt = self.ingress.receipt_for_publication_sequence(
+                                publication.final_publish_sequence)
+                            if (receipt is None
+                                    or receipt.source is not FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+                                    or receipt.final_publisher_instance_id != self.final.publisher_instance_id
+                                    or receipt.source_sequence != output.sequence
+                                    or receipt.lifecycle != lifecycle_identity(life)
+                                    or any(receipt.final_command)):
+                                return None
+                            native = self.native_safe_stop_ingress_for_receipt(receipt)
+                            if native is None:
+                                return None
+                            try:
+                                received_ns = int(native['fields']['receive_ns'])
+                            except (KeyError, TypeError, ValueError):
+                                raise RuntimeError('R08 latest zero native ingress record is invalid') from None
+                            if received_ns <= 0 or not native_zero_ingress_is_fresh(
+                                    self.now(), received_ns, max_age_ns=100_000_000):
+                                return None
+                            return {'receipt':receipt, 'native_ingress':native,
+                                'native_receive_ns':received_ns}
+
+                        latest_zero = await self.until(latest_zero_native_ingress,
+                            deadline_ns=deadline,
+                            phase='R08 closed final SAFE_STOP output native ingress',
+                            poll_interval_s=0.0005)
+                        token = b1.begin_step()
+                        barrier = self.ros_now()
+                        if barrier <= stamp_ns(self.ingress.lifecycle.barrier_stamp):
+                            raise RuntimeError('R08 early POLICY action barrier is not after lifecycle barrier')
+                        started = self.now()
+                        step_deadline = min(self.deadline_ns, started + 2_000_000_000)
+                        self.emit('POLICY_STEP_DEADLINE_ARMED', {
+                            'step_index':token.step_index,
+                            'transition_id':token.transition_id,
+                            'preparation_started_ns':preparation_started_ns,
+                            'preparation_deadline_ns':min(
+                                self.deadline_ns, preparation_started_ns + 2_000_000_000),
+                            'started_ns':started,'deadline_ns':step_deadline,
+                            'bind_overlapped_exact_safe_stop_application':True,
+                        })
+                        bind_task = asyncio.create_task(self.control.transact(
+                            Control.Request.OP_BIND_PENDING_STEP,
+                            deadline_ns=step_deadline,
+                            pending_step_index=token.step_index,
+                            pending_source_sequence=token.step_index,
+                            pending_transition_id=token.transition_id,
+                            action_barrier_stamp=self._time_msg(barrier)))
+                        r08_early_bind.update(token=token, barrier=barrier,
+                            started=started, deadline=step_deadline, task=bind_task)
+                        self.emit('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS', {
+                            'selected_zero_publish_sequence':selected.final_publish_sequence,
+                            'selected_zero_native_receive_ns':aligned['native_receive_ns'],
+                            'closed_output_source_sequence':output.sequence,
+                            'closed_output_publish_sequence':latest_zero['receipt'].final_publish_sequence,
+                            'closed_output_native_receive_ns':latest_zero['native_receive_ns'],
+                            'prior_exact_applied_zero_publish_sequence':zero_witness['receipt'].final_publish_sequence,
+                            'steady_ns':started,'ros_ns':barrier,
+                        })
+                    try:
+                        alignment_kwargs = {}
+                        if r08_bind_alignment:
+                            alignment_kwargs['after_native_ingress'] = (
+                                begin_r08_bind_after_native_zero_ingress)
+                        zero_witness = await self.align_policy_step_launch_window(
+                            deadline_ns=deadline, zero_witness=zero_witness,
+                            # The runtime-403 timeline measured about 70 ms from
+                            # OP_BIND_PENDING_STEP to the first accepted POLICY
+                            # receipt. Anchor R08 near the early edge and issue a
+                            # real held SAFE_STOP tick there; the ordinary timer
+                            # cadence had supplied only 50-80 ms phases and could
+                            # leave POLICY publication after the unchanged native
+                            # watchdog deadline. Receipt freshness remains <=100ms.
+                            launch_window_ns=((70_000_000, 99_000_000)
+                                if r08_bind_alignment else (50_000_000, 90_000_000)),
+                            receipt_window_ns=((80_000_000, 99_000_000)
+                                if r08_bind_alignment else (50_000_000, 99_000_000)),
+                            force_alignment=True,
+                            max_native_age_ns=aligned_zero_max_native_age_ns,
+                            force_safe_stop_tick_window_ns=(90_000_000, 99_000_000)
+                                if r08_bind_alignment else None,
+                            **alignment_kwargs)
+                    except BaseException:
+                        bind_task = r08_early_bind.get('task')
+                        if bind_task is not None:
+                            if not bind_task.done():
+                                bind_task.cancel()
+                            await asyncio.gather(bind_task, return_exceptions=True)
+                        raise
                 elif close_after_held_receipt == 'safe_stop':
                     zero_witness = await self.align_policy_step_launch_window(
                         deadline_ns=deadline, zero_witness=zero_witness,
@@ -9426,8 +9564,8 @@ class TrainingWorkerIO:
             # B1 slot and binding native admission, then close the stream so a
             # post-bind SAFE_STOP cannot revoke that admission.
             if r08_bind_alignment:
-                zero_witness = self.reuse_exact_zero_before_pending_bind(
-                    zero_witness=zero_witness)
+                if not r08_early_bind:
+                    raise RuntimeError('R08 early bind did not start after exact native SAFE_STOP ingress')
             else:
                 zero_witness = await self.refresh_zero_before_pending_bind(
                     deadline_ns=deadline)
@@ -9441,25 +9579,31 @@ class TrainingWorkerIO:
         # admission by contract. The last zero receipt above is already native
         # applied, so stop emitting zero while this single slot is bound; native
         # zero remains in force until Safety publishes the admitted POLICY.
-        token = b1.begin_step()
-        # The B1 step does not exist during SAFE_STOP window alignment and
-        # the exact zero refresh above. Keep those operations bounded by their
-        # preparation deadline, then start the unchanged two-second step
-        # budget when B1 creates the transaction that will receive POLICY.
-        started = self.now()
-        deadline = min(self.deadline_ns, started + 2_000_000_000)
-        self.emit('POLICY_STEP_DEADLINE_ARMED', {
-            'step_index': token.step_index,
-            'transition_id': token.transition_id,
-            'preparation_started_ns': preparation_started_ns,
-            'preparation_deadline_ns': min(
-                self.deadline_ns, preparation_started_ns + 2_000_000_000),
-            'started_ns': started,
-            'deadline_ns': deadline,
-        })
-        barrier = self.ros_now()
-        if barrier <= stamp_ns(self.ingress.lifecycle.barrier_stamp):
-            raise RuntimeError('action barrier is not after authoritative lifecycle barrier')
+        if r08_early_bind:
+            token = r08_early_bind['token']
+            started = r08_early_bind['started']
+            deadline = r08_early_bind['deadline']
+            barrier = r08_early_bind['barrier']
+        else:
+            token = b1.begin_step()
+            # The B1 step does not exist during SAFE_STOP window alignment and
+            # the exact zero refresh above. Keep those operations bounded by their
+            # preparation deadline, then start the unchanged two-second step
+            # budget when B1 creates the transaction that will receive POLICY.
+            started = self.now()
+            deadline = min(self.deadline_ns, started + 2_000_000_000)
+            self.emit('POLICY_STEP_DEADLINE_ARMED', {
+                'step_index': token.step_index,
+                'transition_id': token.transition_id,
+                'preparation_started_ns': preparation_started_ns,
+                'preparation_deadline_ns': min(
+                    self.deadline_ns, preparation_started_ns + 2_000_000_000),
+                'started_ns': started,
+                'deadline_ns': deadline,
+            })
+            barrier = self.ros_now()
+            if barrier <= stamp_ns(self.ingress.lifecycle.barrier_stamp):
+                raise RuntimeError('action barrier is not after authoritative lifecycle barrier')
         if before_pending_bind is not None:
             if not callable(before_pending_bind):
                 raise TypeError('before_pending_bind must be callable')
@@ -9481,10 +9625,13 @@ class TrainingWorkerIO:
             await drain_final_publication_before_close(
                 self, self.safety.local_training, deadline_ns=deadline,
                 event_name='R09B_PRE_BIND_SAFE_STOP_OUTPUT_DRAINED')
-        ack = await self.control.transact(Control.Request.OP_BIND_PENDING_STEP,
-            deadline_ns=deadline, pending_step_index=token.step_index,
-            pending_source_sequence=token.step_index, pending_transition_id=token.transition_id,
-            action_barrier_stamp=self._time_msg(barrier))
+        if r08_early_bind:
+            ack = await r08_early_bind['task']
+        else:
+            ack = await self.control.transact(Control.Request.OP_BIND_PENDING_STEP,
+                deadline_ns=deadline, pending_step_index=token.step_index,
+                pending_source_sequence=token.step_index, pending_transition_id=token.transition_id,
+                action_barrier_stamp=self._time_msg(barrier))
         # Pin the producer watermark at the ACK boundary. The first valid
         # admission can arrive while the POLICY candidate is being delivered
         # to Safety; taking this watermark after that delivery would discard

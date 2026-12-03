@@ -1520,9 +1520,13 @@ def test_policy_step_waits_for_applied_zero_after_cutoff_when_bind_window_is_too
     monkeypatch.setattr(runner_module, 'complete_jsonl_rows',
         lambda _path: pytest.fail('POLICY bind polling must not reparse the full native log'))
     witness={'receipt':old,'state':status,'received_ns':90}
+    async def early_bind(candidate):
+        events.append(('EARLY_BIND_AFTER_NATIVE_INGRESS', {
+            'source_sequence':candidate['receipt'].source_sequence}))
     result=asyncio.run(worker.align_policy_step_launch_window(
         deadline_ns=2_000_000_000,zero_witness=witness,
-        launch_window_ns=(40_000_000, 60_000_000)))
+        launch_window_ns=(40_000_000, 60_000_000),
+        after_native_ingress=early_bind))
     assert [phase for _,phase in waits] == [
         'post-cutoff native SAFE_STOP ingress with POLICY bind window',
         'exact post-cutoff SAFE_STOP application in POLICY bind window']
@@ -1530,8 +1534,8 @@ def test_policy_step_waits_for_applied_zero_after_cutoff_when_bind_window_is_too
     assert result['state'] is applied_state
     assert result['received_ns'] == 195
     assert [view.final_publish_sequence for view in ingress.receipts[-2:]] == [2,3]
-    assert events[-2][0]=='POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF'
-    facts=events[-2][1]
+    assert events[-3][0]=='POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF'
+    facts=events[-3][1]
     assert facts['target_cutoff_ns']==target_cutoff_ns
     assert facts['zero_publish_sequence']==3
     assert facts['zero_publish_stamp_ns']==3_640_000_000
@@ -1545,6 +1549,12 @@ def test_policy_step_waits_for_applied_zero_after_cutoff_when_bind_window_is_too
     assert facts['current_scan_window']==36
     assert facts['steady_ns']==200
     assert events[-1][0]=='POLICY_STEP_BIND_WINDOW_ZERO_APPLIED'
+    event_names=[name for name,_ in events]
+    assert event_names.index('POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF') \
+        < event_names.index('EARLY_BIND_AFTER_NATIVE_INGRESS') \
+        < event_names.index('POLICY_STEP_BIND_WINDOW_ZERO_APPLIED')
+    assert events[event_names.index('EARLY_BIND_AFTER_NATIVE_INGRESS')][1] == {
+        'source_sequence':aligned.source_sequence}
     assert worker._native_offset == native_path.stat().st_size
     assert worker._native_safe_stop_ingress[
         ('77','3','3','3640000000')]['fields']['receive_ns'] == '200'
@@ -13063,6 +13073,9 @@ def test_policy_step_reanchors_exact_zero_immediately_before_b1_bind(hooks):
 
 def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     from builtin_interfaces.msg import Time
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+    from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as ControlSrv
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
 
     value, _clock = worker()
     packet_path = tmp_path/'packet.json'
@@ -13072,33 +13085,93 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     value.freeze_step_streams = lambda **_kwargs: asyncio.sleep(0,
         result={'witness':'prior exact zero'})
     value.ingress.lifecycle = NS(barrier_stamp=Time())
+    value.ingress.lifecycle.episode_generation = 1
+    value.ingress.lifecycle.reset_epoch = 2
+    value.ingress.lifecycle.runtime_generation = 3
+    identity = lifecycle_identity(value.ingress.lifecycle)
+    output = NS(source=CommandEnvelope.SOURCE_SAFE_STOP,
+        SOURCE_SAFE_STOP=CommandEnvelope.SOURCE_SAFE_STOP,
+        source_instance_id=77, sequence=7, episode_generation=1,
+        reset_epoch=2, runtime_generation=3, header=NS(),
+        twist=NS(linear=NS(x=0.,y=0.,z=0.),angular=NS(x=0.,y=0.,z=0.)))
     value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
-        set_stream_enabled=lambda _enabled: None))
+        last_output=output, set_stream_enabled=lambda _enabled: None))
+    applied_receipt = NS(final_publish_sequence=28)
+    value.reuse_exact_zero_before_pending_bind = lambda *,zero_witness: {
+        'receipt':applied_receipt}
+    publication = NS(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
+        source_instance_id=77, sequence=7, final_publisher_instance_id=88,
+        final_publish_sequence=30, episode_generation=1, reset_epoch=2,
+        runtime_generation=3,
+        final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)))
+    receipt = NS(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
+        final_publisher_instance_id=88, source_sequence=7,
+        final_publish_sequence=30, lifecycle=identity, final_command=(0.,0.,0.),
+        publish_stamp_ns=1_010_000_000)
+    value.final = NS(publisher_instance_id=88,
+        publication_for_source_sequence=lambda *,source,sequence: publication)
+    value.ingress.receipt_for_publication_sequence = lambda _sequence: receipt
+    value.now=lambda:1_000
+    native = {'fields':{'receive_ns':'950'}}
+    value.native_safe_stop_ingress_for_receipt = lambda _receipt: native
     value.ros_now = lambda:1_020_000_000
     observed = {}
+    events=[]
+    value.emit=lambda name,facts:events.append((name,facts))
+
+    async def return_if_ready(predicate, *, deadline_ns, phase, poll_interval_s=0.002):
+        result=predicate()
+        assert result is not None, phase
+        return result
+    value.until=return_if_ready
+
+    class Control:
+        Request=ControlSrv.Request
+        async def transact(self, operation, **fields):
+            observed['control_operation']=operation
+            observed['control_fields']=fields
+            events.append(('CONTROL_BIND_STARTED',fields))
+            return NS(request=NS(operation=operation))
+    value.control=Control()
 
     class AlignmentReached(Exception):
         pass
 
     async def align(*, deadline_ns, zero_witness, launch_window_ns,
             receipt_window_ns, force_alignment, max_native_age_ns,
-            force_safe_stop_tick_window_ns):
+            force_safe_stop_tick_window_ns, after_native_ingress):
         observed.update(launch=launch_window_ns, receipt=receipt_window_ns,
             force=force_alignment, max_age=max_native_age_ns,
-            forced_tick=force_safe_stop_tick_window_ns)
+            forced_tick=force_safe_stop_tick_window_ns,
+            early_bind_hook=callable(after_native_ingress))
+        selected=NS(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
+            final_publisher_instance_id=88, final_command=(0.,0.,0.),
+            final_publish_sequence=29)
+        await after_native_ingress({'receipt':selected,'native_receive_ns':600})
+        await asyncio.sleep(0)
         raise AlignmentReached
 
     value.align_policy_step_launch_window = align
 
     class B1:
         def begin_step(self):
-            pytest.fail('alignment must stop before B1 bind in this regression')
+            events.append(('B1_BEGIN',{}))
+            return NS(step_index=1,transition_id='transition-1')
 
     with pytest.raises(AlignmentReached):
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
-    assert observed == {'launch':(70_000_000, 99_000_000),
+    assert {k:observed[k] for k in ('launch','receipt','force','max_age',
+            'forced_tick','early_bind_hook')} == {'launch':(70_000_000, 99_000_000),
         'receipt':(80_000_000, 99_000_000), 'force':True,
-        'max_age':100_000_000, 'forced_tick':(90_000_000, 99_000_000)}
+        'max_age':100_000_000, 'forced_tick':(90_000_000, 99_000_000),
+        'early_bind_hook':True}
+    names=[name for name,_ in events]
+    assert names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS') \
+        < names.index('CONTROL_BIND_STARTED')
+    assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP
+    assert observed['control_fields']['pending_step_index']==1
+    assert next(f for n,f in events if n=='R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')[
+        'prior_exact_applied_zero_publish_sequence']==28
 
 
 def test_policy_delivery_failure_snapshot_reports_input_binding_without_token_bytes():
