@@ -10126,10 +10126,10 @@ class TrainingWorkerIO:
                         """Overlap OP_BIND with the exact SAFE_STOP application join.
 
                         The native queue has proven the selected SAFE_STOP ingress.
-                        Quiesce the producer and fence its last native zero before
-                        starting the pending bind. The bind ACK does not publish
-                        admission; the alignment caller still requires the exact
-                        fenced output's application before POLICY can be issued.
+                        Start the pending bind while the real zero producer stays
+                        active through exact application, preserving the native
+                        watchdog watermark. No admission or POLICY publication is
+                        allowed until that application is joined.
                         """
                         from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
                         from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
@@ -10147,22 +10147,13 @@ class TrainingWorkerIO:
                             raise RuntimeError('R08 early bind lacks direct native SAFE_STOP evidence')
 
                         adapter = self.safety.local_training
-                        # Quiesce the real zero producer as soon as its selected
-                        # SAFE_STOP receipt has reached native ingress. The
-                        # adapter selector lock fences a callback already in
-                        # flight; the exact last output is joined below before
-                        # BIND. Waiting for its backend status first can consume
-                        # most of the unchanged 100 ms watchdog while the
-                        # dedicated status executor catches up.
-                        adapter.set_stream_enabled(False)
-                        self.emit('R08_ZERO_STREAM_QUIESCED_AFTER_NATIVE_INGRESS', {
-                            'selected_source_sequence':(selected.source_sequence if selected
-                                is not None else aligned.get('source_sequence')),
-                            'selected_publish_sequence':(selected.final_publish_sequence if selected
-                                is not None else aligned.get('final_publish_sequence')),
-                            'selected_native_receive_ns':aligned.get('native_receive_ns'),
-                            'steady_ns':self.now(),
-                        })
+                        # Keep the real SAFE_STOP producer active while its exact
+                        # selected receipt is joined to backend application. The
+                        # application callback can consume most of the unchanged
+                        # 100 ms watchdog interval; stopping here would leave the
+                        # old ingress as the watchdog watermark during the later
+                        # post-bind admission path. BIND may overlap zero output,
+                        # but no POLICY admission opens before exact application.
                         output = adapter.last_output
                         life = self.ingress.lifecycle
                         if (output is None or life is None
@@ -10273,6 +10264,18 @@ class TrainingWorkerIO:
                                 'deadline_ns':deadline,'steady_ns':self.now(),
                             })
                             raise TimeoutError('R08 final SAFE_STOP application expired during bind')
+                        # Freeze only after exact application. SAFE_STOP output
+                        # has kept the native watchdog watermark current during
+                        # the join. Post-bind admission and POLICY publication
+                        # still run against the same 100 ms watchdog contract.
+                        adapter.set_stream_enabled(False)
+                        self.emit('R08_ZERO_STREAM_QUIESCED_AFTER_EXACT_APPLICATION', {
+                            'selected_source_sequence':receipt.source_sequence,
+                            'selected_publish_sequence':receipt.final_publish_sequence,
+                            'selected_native_receive_ns':zero_witness['native_receive_ns'],
+                            'application_received_ns':zero_witness['received_ns'],
+                            'steady_ns':self.now(),
+                        })
                         zero_witness = self.reuse_exact_zero_before_pending_bind(
                             zero_witness=zero_witness)
                         return {'selected_receipt':receipt,
