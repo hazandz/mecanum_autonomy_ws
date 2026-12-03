@@ -7539,16 +7539,21 @@ class TrainingWorkerIO:
         previous = adapter.safe_stop_sequence
         await self.until(lambda: adapter.safe_stop_sequence > previous, deadline_ns=deadline_ns, phase='SAFE_STOP tick')
         await self.freeze_admission(deadline_ns=deadline_ns)
-        target = adapter.safe_stop_sequence
-        # Close the producer immediately after pinning the final SAFE_STOP
-        # source sequence. A timer tick already queued behind the native
-        # application wait could otherwise publish a later zero receipt and
-        # move the backend's selected receipt past the reset fence.
+        # Freeze the producer, then fence the reliable writer and join the
+        # newest exact SAFE_STOP receipt/application. Disabling the timer does
+        # not retract a publication already handed to DDS: its native callback
+        # can arrive after the first receipt was observed and move the backend
+        # watermark beyond that stale W1 fence.
         adapter.set_stream_enabled(False)
         from mecanum_nav_rl_interfaces.msg import CommandEnvelope
-        receipt = await self.until(lambda: self.final.publication_for_source_sequence(
-            source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=target),
-            deadline_ns=deadline_ns, phase='final SAFE_STOP drain')
+        receipt = await drain_final_publication_before_close(
+            self, adapter, deadline_ns=deadline_ns,
+            event_name='RESET_SAFE_STOP_OUTPUT_DRAINED',
+            maintain_output_until_applied=True, output_frozen=True)
+        if (receipt is None or receipt.source != CommandEnvelope.SOURCE_SAFE_STOP
+                or receipt.sequence != adapter.safe_stop_sequence
+                or not is_zero_final_receipt_command(receipt)):
+            raise RuntimeError('reset W1 did not bind the latest frozen zero SAFE_STOP receipt')
         if on_receipt_published is not None:
             on_receipt_published(receipt)
         def applied():

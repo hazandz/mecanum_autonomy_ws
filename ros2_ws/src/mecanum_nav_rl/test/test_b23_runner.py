@@ -7303,8 +7303,8 @@ async def stop_after_one_turn(value):
     await asyncio.sleep(0)
 
 
-def test_freeze_zero_closes_safe_stop_stream_before_waiting_for_pinned_receipt(monkeypatch):
-    """No later SAFE_STOP may move native application beyond the reset fence."""
+def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch):
+    """A published SAFE_STOP whose callback is late must become the W1 fence."""
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
 
     value, clock = worker()
@@ -7322,30 +7322,38 @@ def test_freeze_zero_closes_safe_stop_stream_before_waiting_for_pinned_receipt(m
         observation0_ack=None, last_published_sample_sequence=0,
         pause_admission_publication=lambda: None, physics_pairs=[])
     receipt = NS(
-        source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=1,
-        final_publisher_instance_id=77, final_publish_sequence=9,
+        source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=2,
+        final_publisher_instance_id=77, final_publish_sequence=10,
         source_instance_id=88, episode_generation=0, reset_epoch=0,
         runtime_generation=0, step_index=0, transition_id='',
         final_command=NS(linear=NS(x=0., y=0., z=0.),
             angular=NS(x=0., y=0., z=0.)),
         header=NS(stamp=NS(sec=0, nanosec=10_000_000)))
-    value.final = NS(publication_for_source_sequence=lambda *, source, sequence:
-        receipt if (source == CommandEnvelope.SOURCE_SAFE_STOP and sequence == 1) else None)
+    value.final = NS()
     value.descriptor = {'session_id':'session-1', 'config_hash':'a'*64,
         'backend_instance_id':99}
     state = NS(applied_receipt_valid=True, local_zero_override=False,
-        applied_final_publisher_instance_id=77, applied_final_publish_sequence=9,
+        applied_final_publisher_instance_id=77, applied_final_publish_sequence=10,
         applied_physics_iteration=1, applied_sim_stamp=NS(sec=0, nanosec=10_000_000))
     monkeypatch.setattr('rclpy.serialization.deserialize_message', lambda _raw, _type: state)
     phases = []
+    drain_calls = []
+    async def drain(_io, selected_adapter, *, deadline_ns, event_name,
+            maintain_output_until_applied, output_frozen):
+        drain_calls.append((selected_adapter, event_name,
+            maintain_output_until_applied, output_frozen))
+        assert stream['enabled'] is False
+        # Simulate a SAFE_STOP publication already accepted by DDS before the
+        # close lock, with its native callback arriving after the old snapshot.
+        adapter.safe_stop_sequence = 2
+        return receipt
+    monkeypatch.setattr(
+        'mecanum_nav_rl.runtime_simulation.b23_runner.drain_final_publication_before_close',
+        drain)
     async def until(predicate, *, deadline_ns, phase):
         phases.append(phase)
         if phase == 'SAFE_STOP tick':
             adapter.safe_stop_sequence = 1
-        elif phase == 'final SAFE_STOP drain':
-            assert stream['enabled'] is False, 'Safety stream remained open after pinning W1'
-            # A delayed timer callback must not mint another sequence after W1.
-            assert adapter.safe_stop_sequence == 1
         elif phase == 'native applied SAFE_STOP':
             assert stream['enabled'] is False, 'Safety stream reopened before native zero application'
             value.ingress.physics_pairs[:] = [NS(backend_bytes=b'fake-status',
@@ -7359,8 +7367,9 @@ def test_freeze_zero_closes_safe_stop_stream_before_waiting_for_pinned_receipt(m
 
     result = asyncio.run(value.freeze_zero(deadline_ns=clock.ns + 5_000_000_000))
 
-    assert result.final_publish_sequence == 9
-    assert phases == ['SAFE_STOP tick', 'final SAFE_STOP drain', 'native applied SAFE_STOP']
+    assert result.final_publish_sequence == 10
+    assert phases == ['SAFE_STOP tick', 'native applied SAFE_STOP']
+    assert drain_calls == [(adapter, 'RESET_SAFE_STOP_OUTPUT_DRAINED', True, True)]
     assert stream_states == [False]
     assert stream['enabled'] is False
 
