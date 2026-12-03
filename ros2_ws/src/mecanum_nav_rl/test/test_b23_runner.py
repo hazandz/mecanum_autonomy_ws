@@ -1703,6 +1703,14 @@ def test_r08_waits_for_selected_safe_stop_application_after_reset_override_statu
         applied_sim_stamp=Time(sec=5,nanosec=20),backend_instance_id=99,
         session_id='session',config_hash='a'*64,episode_generation=1,
         reset_epoch=2,runtime_generation=3)
+    current=NS(fault_flags=0,paused=False,local_zero_override=False,
+        applied_receipt_valid=True,applied_final_publisher_instance_id=77,
+        applied_final_publish_sequence=3,applied_physics_iteration=13,
+        applied_sim_stamp=Time(sec=5,nanosec=30),backend_instance_id=99,
+        session_id='session',config_hash='a'*64,episode_generation=1,
+        reset_epoch=2,runtime_generation=3)
+    current_receipt=IssuedCommandReceiptView(5_030_000_000,77,3,ReceiptSource.SAFE_STOP,
+        88,3,0,'',life,'session','a'*64,(0.,0.,0.),96,'base_link',True)
     publication=NS(source=CommandEnvelope.SOURCE_SAFE_STOP,source_instance_id=88,
         final_publisher_instance_id=77,final_publish_sequence=2,sequence=2,
         episode_generation=1,reset_epoch=2,runtime_generation=3,
@@ -1712,7 +1720,8 @@ def test_r08_waits_for_selected_safe_stop_application_after_reset_override_statu
     worker.descriptor={'session_id':'session','config_hash':'a'*64,'backend_instance_id':99}
     worker.ingress=NS(lifecycle=life,backend_state=override,backend_received_ns=95,
         application=None,
-        application_for_receipt=lambda _receipt:worker.ingress.application)
+        application_for_receipt=lambda _receipt:worker.ingress.application,
+        receipt_for_publication_sequence=lambda sequence:current_receipt if sequence==3 else None)
     worker.native_safe_stop_ingress_for_receipt=lambda _receipt:{'fields':{'receive_ns':'90'}}
     worker.now=lambda:100
     events=[];worker.emit=lambda name,facts:events.append((name,facts))
@@ -1721,7 +1730,7 @@ def test_r08_waits_for_selected_safe_stop_application_after_reset_override_statu
         assert deadline_ns==1_000 and 'exact native application' in phase
         assert poll_interval_s==0.0005
         assert predicate() is None  # the reset override is not an application fact
-        worker.ingress.backend_state=applied
+        worker.ingress.backend_state=current
         worker.ingress.application={'state':applied,'received_ns':109}
         worker.now=lambda:110
         return predicate()

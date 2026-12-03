@@ -8864,7 +8864,12 @@ class TrainingWorkerIO:
                 or any(receipt.final_command)):
             raise RuntimeError('R08 selected SAFE_STOP receipt identity is invalid')
 
+        last_observation = {'rejection':'not_evaluated'}
         def exact_application():
+            last_observation.clear()
+            last_observation.update(steady_ns=self.now(),
+                source_sequence=receipt.source_sequence,
+                final_publish_sequence=receipt.final_publish_sequence)
             publication = self.final.publication_for_source_sequence(
                 source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=receipt.source_sequence)
             if (publication is None
@@ -8876,21 +8881,47 @@ class TrainingWorkerIO:
                     or lifecycle_identity(publication) != expected_lifecycle
                     or any((publication.final_command.linear.x,
                         publication.final_command.linear.y, publication.final_command.angular.z))):
+                last_observation['rejection'] = 'publication_missing_or_identity_mismatch'
                 return None
             native = self.native_safe_stop_ingress_for_receipt(receipt)
             try:
                 native_receive_ns = int(native['fields']['receive_ns'])
             except (TypeError, KeyError, ValueError):
+                last_observation['rejection'] = 'native_ingress_missing_or_invalid'
                 return None
             now_ns = self.now()
             native_age_ns = now_ns - native_receive_ns
             receipt_age_ns = now_ns - receipt.received_steady_ns
+            last_observation.update(native_receive_ns=native_receive_ns,
+                native_age_ns=native_age_ns,receipt_age_ns=receipt_age_ns)
             if (native_age_ns < 0 or native_age_ns > 100_000_000
                     or receipt_age_ns < 0 or receipt_age_ns > 100_000_000):
+                last_observation['rejection'] = 'native_or_receipt_freshness'
                 return None
             application = self.ingress.application_for_receipt(receipt)
             state = self.ingress.backend_state
             applied = None if application is None else application.get('state')
+            current_receipt = (None if state is None or not state.applied_receipt_valid else
+                self.ingress.receipt_for_publication_sequence(
+                    state.applied_final_publish_sequence))
+            last_observation.update(
+                application_present=application is not None,
+                application_received_ns=(None if application is None else application.get('received_ns')),
+                state_present=state is not None,
+                state_status_sequence=getattr(state, 'status_sequence', None),
+                state_applied_sequence=getattr(state, 'applied_final_publish_sequence', None),
+                current_receipt_sequence=getattr(current_receipt, 'source_sequence', None),
+                current_receipt_source=getattr(getattr(current_receipt, 'source', None), 'name', None),
+                state_local_zero_override=getattr(state, 'local_zero_override', None),
+                state_applied_receipt_valid=getattr(state, 'applied_receipt_valid', None),
+                state_lifecycle=(None if state is None else (
+                    state.episode_generation,state.reset_epoch,state.runtime_generation)),
+                expected_lifecycle=(expected_lifecycle.episode_generation,
+                    expected_lifecycle.reset_epoch,expected_lifecycle.runtime_generation),
+                application_applied_sequence=getattr(applied, 'applied_final_publish_sequence', None),
+                application_local_zero_override=getattr(applied, 'local_zero_override', None),
+                application_fault_flags=getattr(applied, 'fault_flags', None),
+            )
             if (applied is None or state is None or state.fault_flags != 0 or state.paused
                     or state.local_zero_override or not state.applied_receipt_valid
                     or state.session_id != self.descriptor['session_id']
@@ -8898,7 +8929,16 @@ class TrainingWorkerIO:
                     or state.backend_instance_id != self.descriptor['backend_instance_id']
                     or lifecycle_identity(state) != expected_lifecycle
                     or state.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
-                    or state.applied_final_publish_sequence != receipt.final_publish_sequence
+                    or state.applied_final_publish_sequence < receipt.final_publish_sequence
+                    or current_receipt is None
+                    or current_receipt.source is not ReceiptSource.SAFE_STOP
+                    or current_receipt.final_publisher_instance_id != self.final.publisher_instance_id
+                    or current_receipt.lifecycle != expected_lifecycle
+                    or current_receipt.session_id != self.descriptor['session_id']
+                    or current_receipt.ingress_config_hash != self.descriptor['config_hash']
+                    or current_receipt.frame_id != 'base_link'
+                    or not current_receipt.admission_valid
+                    or any(current_receipt.final_command)
                     or applied.fault_flags != 0 or applied.paused or applied.local_zero_override
                     or applied.session_id != self.descriptor['session_id']
                     or applied.config_hash != self.descriptor['config_hash']
@@ -8906,15 +8946,23 @@ class TrainingWorkerIO:
                     or lifecycle_identity(applied) != expected_lifecycle
                     or applied.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
                     or applied.applied_final_publish_sequence != receipt.final_publish_sequence):
+                last_observation['rejection'] = 'current_or_selected_application_state_mismatch'
                 return None
+            last_observation['rejection'] = None
             return {'receipt':receipt,'publication':publication,'application':application,
                 'state':applied,'received_ns':receipt.received_steady_ns,
                 'age_ns':receipt_age_ns,'native_receive_ns':native_receive_ns,
                 'native_age_ns':native_age_ns}
 
-        witness = await self.until(exact_application, deadline_ns=deadline_ns,
-            phase='R08 selected SAFE_STOP exact native application before pending bind',
-            poll_interval_s=0.0005)
+        try:
+            witness = await self.until(exact_application, deadline_ns=deadline_ns,
+                phase='R08 selected SAFE_STOP exact native application before pending bind',
+                poll_interval_s=0.0005)
+        except TimeoutError:
+            self.emit('R08_SELECTED_SAFE_STOP_APPLICATION_WAIT_TIMED_OUT', {
+                **last_observation,'deadline_ns':deadline_ns,'steady_ns':self.now(),
+            })
+            raise
         self.emit('R08_SELECTED_SAFE_STOP_APPLICATION_OBSERVED', {
             'source_sequence':receipt.source_sequence,
             'final_publish_sequence':receipt.final_publish_sequence,
