@@ -12957,6 +12957,22 @@ def test_r08_795_measured_retry_phase_has_earlier_cutoff_headroom(remaining_ns, 
         remaining_ns, window_ns=R08_POLICY_BIND_WINDOW_NS) is ready
 
 
+@pytest.mark.parametrize(('native_age_ns','eligible'), [
+    (0, True), (19_999_999, True), (20_000_000, True),
+    (20_000_001, False), (35_638_689, False), (100_000_000, False),
+    (-1, False), (True, False),
+])
+def test_r08_reselects_exact_zero_when_bind_leaves_under_80ms_watchdog_headroom(
+        native_age_ns, eligible):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import (
+        R08_MIN_BIND_WATCHDOG_HEADROOM_NS,
+        r08_zero_application_has_watchdog_headroom,
+    )
+
+    assert R08_MIN_BIND_WATCHDOG_HEADROOM_NS == 80_000_000
+    assert r08_zero_application_has_watchdog_headroom(native_age_ns) is eligible
+
+
 @pytest.mark.parametrize(('ros_ns','period_ns'), [(-1, 100), (0, 0), (True, 100)])
 def test_policy_bind_scan_window_rejects_invalid_clock_inputs(ros_ns, period_ns):
     with pytest.raises(ValueError):
@@ -13659,7 +13675,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         events.append(('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES', {
             'source_sequence':receipt.source_sequence}))
         return {'receipt':receipt,'state':NS(applied_physics_iteration=31),
-            'native_receive_ns':950,'received_ns':980}
+            'native_receive_ns':950,'native_age_ns':10_000_000,
+            'received_ns':980}
     value.await_exact_r08_zero_application = await_selected_application
     publication = NS(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
         source_instance_id=77, sequence=7, final_publisher_instance_id=88,

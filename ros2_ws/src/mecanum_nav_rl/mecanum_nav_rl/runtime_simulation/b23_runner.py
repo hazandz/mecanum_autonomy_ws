@@ -1909,6 +1909,13 @@ def policy_bind_launch_window_remaining_ns(ros_ns, period_ns):
 
 
 R08_POLICY_BIND_WINDOW_NS = (40_000_000, 50_000_000)
+R08_MIN_BIND_WATCHDOG_HEADROOM_NS = 80_000_000
+
+
+def r08_zero_application_has_watchdog_headroom(native_age_ns):
+    """Keep at least the measured R08 post-bind pipeline inside the 100 ms watchdog."""
+    return (type(native_age_ns) is int and 0 <= native_age_ns
+        <= 100_000_000 - R08_MIN_BIND_WATCHDOG_HEADROOM_NS)
 
 
 def policy_bind_launch_window_ready(remaining_ns, *, window_ns=(70_000_000, 90_000_000)):
@@ -10258,13 +10265,23 @@ class TrainingWorkerIO:
                                 raise RuntimeError('R08 live native zero lacks its exact ROS receipt')
                             candidate = await self.await_exact_r08_zero_application(
                                 receipt, deadline_ns=deadline, close_stream=False)
+                            native_age_ns = candidate.get('native_age_ns')
+                            has_watchdog_headroom = (
+                                r08_zero_application_has_watchdog_headroom(native_age_ns))
                             if (candidate.get('freshness_expired')
-                                    or candidate.get('retry_alignment')):
+                                    or candidate.get('retry_alignment')
+                                    or not has_watchdog_headroom):
                                 self.emit('R08_LIVE_ZERO_APPLICATION_RESELECTED', {
                                     'source_sequence':receipt.source_sequence,
                                     'final_publish_sequence':receipt.final_publish_sequence,
                                     'native_receive_ns':candidate.get('native_receive_ns'),
-                                    'native_age_ns':candidate.get('native_age_ns'),
+                                    'native_age_ns':native_age_ns,
+                                    'watchdog_budget_remaining_ns':(
+                                        100_000_000 - native_age_ns
+                                        if type(native_age_ns) is int else None),
+                                    'minimum_watchdog_headroom_ns':(
+                                        R08_MIN_BIND_WATCHDOG_HEADROOM_NS),
+                                    'headroom_sufficient':has_watchdog_headroom,
                                     'steady_ns':self.now(),
                                 })
                                 await asyncio.sleep(0.0005)
