@@ -3694,7 +3694,8 @@ async def drain_final_publication_before_close(
             remaining_ns = deadline_ns - io.now()
             if remaining_ns <= 0:
                 raise TimeoutError('latest Safety-key receipt did not quiesce before close')
-            if not (output_frozen or quiesced_policy_output):
+            if (not (output_frozen or quiesced_policy_output
+                    or use_exact_receipt_barrier)):
                 await asyncio.sleep(min(0.01, remaining_ns / 1_000_000_000))
             newest = latest_receipt(output)
             if receipt.source == CommandEnvelope.SOURCE_POLICY:
