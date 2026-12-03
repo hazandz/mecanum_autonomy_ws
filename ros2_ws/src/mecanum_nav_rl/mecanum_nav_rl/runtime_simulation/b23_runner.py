@@ -3309,6 +3309,7 @@ async def drain_final_publication_before_close(
         and maintain_output_until_applied
         and initial_output is not None
         and initial_output.source == CommandEnvelope.SOURCE_POLICY)
+    parallel_quiesced_policy = quiesced_policy_output and quiesce_policy_stream and not output_frozen
     if quiesced_policy_output:
         # Callers that explicitly request a frozen POLICY stream keep their
         # existing one-receipt barrier. Normal step close leaves the selector
@@ -3526,6 +3527,8 @@ async def drain_final_publication_before_close(
 
     policy_close_anchor = None
     policy_close_application = None
+    quiesced_writer_ack_task = None
+    quiesced_writer_ack_started_ns = None
     while True:
         output = None
         if use_exact_receipt_barrier:
@@ -3559,6 +3562,20 @@ async def drain_final_publication_before_close(
                 'remaining_ns': remaining_ns,
                 'quiesce_policy_stream': quiesce_policy_stream,
                 'steady_ns': ack_wait_started_ns})
+            if parallel_quiesced_policy:
+                # Start the publisher fence now, but join the already-published
+                # POLICY receipt/application while DDS drains the ACK. The
+                # selector is locked off, so this overlaps independent waits
+                # without allowing a newer POLICY output to be selected.
+                quiesced_writer_ack_started_ns = ack_wait_started_ns
+                quiesced_writer_ack_task = asyncio.create_task(asyncio.to_thread(
+                    wait_for_all_acked, Duration(nanoseconds=remaining_ns)))
+                first_snapshot = copy.deepcopy(adapter.last_output)
+                if first_snapshot is None or first_snapshot.source not in (
+                        CommandEnvelope.SOURCE_POLICY, CommandEnvelope.SOURCE_SAFE_STOP):
+                    raise RuntimeError('cannot bind the last Safety output before close')
+                output = first_snapshot
+                break
             acknowledged = await asyncio.to_thread(
                 wait_for_all_acked, Duration(nanoseconds=remaining_ns))
             io.emit('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED', {
@@ -3991,27 +4008,45 @@ async def drain_final_publication_before_close(
                         or state.applied_final_publish_sequence
                             != current_receipt.final_publish_sequence):
                     raise RuntimeError('latest Safety output lacks exact clean native application')
-            if (quiesced_policy_output and current_application is not None
-                    and output_identity(current_output) == output_identity(output)
-                    and current_receipt.final_publish_sequence
-                        == receipt.final_publish_sequence):
-                # The selector lock was already closed before the first writer
-                # ACK above. Its exact final receipt has now reached native and
-                # has a clean application, so no later POLICY tick can exist.
-                # A second ACK here adds latency after the receipt watchdog's
-                # clock has already started without strengthening that proof.
-                # Hand the exact application to the caller, which still emits
-                # and joins the ordinary SAFE_STOP before the next bind.
-                output, receipt, application = (
-                    current_output, current_receipt, current_application)
-                io.emit('QUIESCED_POLICY_APPLICATION_READY_FOR_SAFE_STOP', {
-                    'source_sequence':receipt.sequence,
-                    'final_publish_sequence':receipt.final_publish_sequence,
-                    'selector_quiesced_before_writer_fence':True,
-                    'writer_fences_before_application':1,
-                    'application_received_ns':application.get('received_ns'),
+            if (parallel_quiesced_policy and current_application is not None
+                    and quiesced_writer_ack_task is not None):
+                acknowledged = await quiesced_writer_ack_task
+                io.emit('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED', {
+                    'acknowledged':acknowledged,
+                    'elapsed_ns':io.now() - quiesced_writer_ack_started_ns,
+                    'quiesce_policy_stream':True,
+                    'joined_concurrently_with_policy_application':True,
                     'steady_ns':io.now()})
-                break
+                if acknowledged is not True:
+                    raise TimeoutError('last Safety output was not acknowledged before close')
+                # Recheck the frozen producer key after the writer fence. If a
+                # POLICY publication entered the final ledger while the
+                # application join was pending, join that exact newer receipt
+                # too before handing control to the ordinary SAFE_STOP path.
+                frozen_output = copy.deepcopy(adapter.last_output)
+                if output_identity(frozen_output) == output_identity(current_output):
+                    latest_published = latest_published_policy_receipt_for_key(frozen_output)
+                    if (latest_published is not None
+                            and latest_published[0] > current_receipt.final_publish_sequence):
+                        latest_join = await join_latest_published_policy_key(
+                            frozen_output, after_sequence=current_receipt.final_publish_sequence)
+                        if latest_join is None:
+                            raise RuntimeError('frozen POLICY publication lacks exact native join')
+                        current_receipt, current_application, _producer_sequence = latest_join
+                    if (current_application is not None
+                            and output_identity(frozen_output) == output_identity(output)
+                            and current_receipt.final_publish_sequence
+                                == receipt.final_publish_sequence):
+                        output, receipt, application = (
+                            frozen_output, current_receipt, current_application)
+                        io.emit('QUIESCED_POLICY_APPLICATION_READY_FOR_SAFE_STOP', {
+                            'source_sequence':receipt.sequence,
+                            'final_publish_sequence':receipt.final_publish_sequence,
+                            'selector_quiesced_before_writer_fence':True,
+                            'writer_fence_joined_concurrently':True,
+                            'application_received_ns':application.get('received_ns'),
+                            'steady_ns':io.now()})
+                        break
             if current_application is None:
                 if quiesced_policy_output:
                     # The output was already published before the selector

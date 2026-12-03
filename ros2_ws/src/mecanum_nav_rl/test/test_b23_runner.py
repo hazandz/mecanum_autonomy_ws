@@ -9014,6 +9014,7 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
     value, clock = worker()
     calls, events = [], []
+    writer_ack_released = threading.Event()
     source = CommandEnvelope.SOURCE_SAFE_STOP if last_source == 'safe_stop' else CommandEnvelope.SOURCE_POLICY
     source_enum = source
     pre_receipt = NS(source=source_enum, sequence=7, final_publish_sequence=20,
@@ -9023,6 +9024,11 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(
         applied_final_publisher_instance_id=55, local_zero_override=False,
         applied_receipt_valid=True, paused=False, applied_physics_iteration=304,
         applied_sim_stamp=NS(sec=3,nanosec=40_000_000))
+    def wait_for_all_acked(timeout):
+        calls.append(('writer_ack', timeout.nanoseconds))
+        if stable_policy_output and last_source == 'policy':
+            return writer_ack_released.wait(0.05)
+        return True
     adapter = NS(safe_stop_sequence=7, stream_enabled=True, policy_hold=False,
         lock=threading.RLock(),
         last_output=NS(source=source, source_instance_id=44, sequence=7,
@@ -9034,8 +9040,7 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(
         set_stream_enabled=lambda enabled: (calls.append(('stream', enabled)),
             setattr(adapter, 'stream_enabled', enabled)),
         tick=lambda: calls.append(('safety_tick', getattr(adapter, 'policy_hold', None))),
-        node=NS(_accepted_pub=NS(wait_for_all_acked=lambda timeout: (
-            calls.append(('writer_ack', timeout.nanoseconds)) or True))))
+        node=NS(_accepted_pub=NS(wait_for_all_acked=wait_for_all_acked)))
     value.safety = NS(local_training=adapter)
     retry_stream_states = []
     def retry_live_policy_cutoff_if_due(**kwargs):
@@ -9108,6 +9113,7 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(
                     adapter.last_output.header.stamp = NS(sec=3, nanosec=50_000_000)
                 calls.append(('policy_application_ready', 20, clock.ns,
                     stable_policy_output))
+                writer_ack_released.set()
                 return {'state':state, 'received_ns':clock.ns}
             if receipt.final_publish_sequence == 22:
                 state.applied_final_publish_sequence = 22
@@ -9177,7 +9183,9 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(
         assert any(call[0] == 'writer_ack' for call in calls)
         if stable_policy_output:
             assert sum(call[0] == 'writer_ack' for call in calls) == 1
-            assert 'QUIESCED_POLICY_APPLICATION_READY_FOR_SAFE_STOP' in names
+            ready = next(facts for name, facts in events
+                if name == 'QUIESCED_POLICY_APPLICATION_READY_FOR_SAFE_STOP')
+            assert ready['writer_fence_joined_concurrently'] is True
         else:
             assert sum(call[0] == 'writer_ack' for call in calls) >= 2
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') < names.index('INHIBITED_SAFETY_INPUT_DRAINED')
