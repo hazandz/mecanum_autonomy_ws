@@ -3094,7 +3094,7 @@ async def drain_final_publication_before_close(
         event_name='FINAL_OUTPUT_DRAINED_BEFORE_CLOSE',
         maintain_output_until_applied=False, retry_policy_cutoff=None,
         quiesce_policy_stream=False, output_frozen=False,
-        receipt_barrier_for_live_policy=False):
+        receipt_barrier_for_live_policy=False, on_receipt_ready=None):
     """Quiesce Safety and join its last output before publishing a close zero.
 
     A POLICY output already selected by the steady Safety timer can still be
@@ -3720,6 +3720,12 @@ async def drain_final_publication_before_close(
                 phase='published POLICY receipt native ingress before close')
         if receipt is zero_stream:
             return None
+        if (receipt.source == CommandEnvelope.SOURCE_SAFE_STOP
+                and on_receipt_ready is not None):
+            # A W1 pause must start from the exact latest native receipt while
+            # its 100 ms enter budget is still available. Continue the exact
+            # application join below before the caller accepts the zero fact.
+            on_receipt_ready(receipt)
         # A reliable writer ACK confirms transport to the reader, not completion
         # of its callback. Yield the worker/event loop briefly so its bounded
         # callback pump can observe queued receipts, then rejoin the newest
@@ -7549,13 +7555,12 @@ class TrainingWorkerIO:
         receipt = await drain_final_publication_before_close(
             self, adapter, deadline_ns=deadline_ns,
             event_name='RESET_SAFE_STOP_OUTPUT_DRAINED',
-            maintain_output_until_applied=True, output_frozen=True)
+            maintain_output_until_applied=True, output_frozen=True,
+            on_receipt_ready=on_receipt_published)
         if (receipt is None or receipt.source != CommandEnvelope.SOURCE_SAFE_STOP
                 or receipt.sequence != adapter.safe_stop_sequence
                 or not is_zero_final_receipt_command(receipt)):
             raise RuntimeError('reset W1 did not bind the latest frozen zero SAFE_STOP receipt')
-        if on_receipt_published is not None:
-            on_receipt_published(receipt)
         def applied():
             for pair in reversed(ingress_physics_pair_snapshot(self.ingress)):
                 from rclpy.serialization import deserialize_message

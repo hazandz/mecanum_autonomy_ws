@@ -7338,14 +7338,17 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch)
     monkeypatch.setattr('rclpy.serialization.deserialize_message', lambda _raw, _type: state)
     phases = []
     drain_calls = []
+    receipt_callbacks = []
     async def drain(_io, selected_adapter, *, deadline_ns, event_name,
-            maintain_output_until_applied, output_frozen):
+            maintain_output_until_applied, output_frozen, on_receipt_ready):
         drain_calls.append((selected_adapter, event_name,
             maintain_output_until_applied, output_frozen))
         assert stream['enabled'] is False
         # Simulate a SAFE_STOP publication already accepted by DDS before the
         # close lock, with its native callback arriving after the old snapshot.
         adapter.safe_stop_sequence = 2
+        receipt_callbacks.append(receipt)
+        on_receipt_ready(receipt)
         return receipt
     monkeypatch.setattr(
         'mecanum_nav_rl.runtime_simulation.b23_runner.drain_final_publication_before_close',
@@ -7365,11 +7368,13 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch)
     value.now = clock.now
     value.emit = lambda _name, _facts: None
 
-    result = asyncio.run(value.freeze_zero(deadline_ns=clock.ns + 5_000_000_000))
+    result = asyncio.run(value.freeze_zero(deadline_ns=clock.ns + 5_000_000_000,
+        on_receipt_published=lambda current: receipt_callbacks.append(('pause', current))))
 
     assert result.final_publish_sequence == 10
     assert phases == ['SAFE_STOP tick', 'native applied SAFE_STOP']
     assert drain_calls == [(adapter, 'RESET_SAFE_STOP_OUTPUT_DRAINED', True, True)]
+    assert receipt_callbacks == [receipt, ('pause', receipt)]
     assert stream_states == [False]
     assert stream['enabled'] is False
 
