@@ -8865,6 +8865,32 @@ class TrainingWorkerIO:
         # inside the selector lock completes before this returns.
         adapter.set_stream_enabled(False)
         state = self.ingress.backend_state
+        state_lifecycle = None if state is None else lifecycle_identity(state)
+        state_rejection = {
+            'state_present':state is not None,
+            'fault_flags':getattr(state, 'fault_flags', None),
+            'paused':getattr(state, 'paused', None),
+            'local_zero_override':getattr(state, 'local_zero_override', None),
+            'session_matches':(state is not None
+                and state.session_id == self.descriptor['session_id']),
+            'config_matches':(state is not None
+                and state.config_hash == self.descriptor['config_hash']),
+            'backend_matches':(state is not None
+                and state.backend_instance_id == self.descriptor['backend_instance_id']),
+            'state_lifecycle':(None if state_lifecycle is None else (
+                state_lifecycle.episode_generation, state_lifecycle.reset_epoch,
+                state_lifecycle.runtime_generation)),
+            'expected_lifecycle':(expected_lifecycle.episode_generation,
+                expected_lifecycle.reset_epoch, expected_lifecycle.runtime_generation),
+            'applied_receipt_valid':getattr(state, 'applied_receipt_valid', None),
+            'applied_publisher_instance_id':getattr(
+                state, 'applied_final_publisher_instance_id', None),
+            'applied_publish_sequence':getattr(state, 'applied_final_publish_sequence', None),
+            'status_sequence':getattr(state, 'status_sequence', None),
+            'physics_iteration':getattr(state, 'applied_physics_iteration', None),
+            'backend_received_ns':getattr(self.ingress, 'backend_received_ns', None),
+            'steady_ns':self.now(),
+        }
         if (state is None or state.fault_flags != 0 or state.paused
                 or state.local_zero_override
                 or state.session_id != self.descriptor['session_id']
@@ -8872,6 +8898,7 @@ class TrainingWorkerIO:
                 or state.backend_instance_id != self.descriptor['backend_instance_id']
                 or lifecycle_identity(state) != expected_lifecycle
                 or not state.applied_receipt_valid):
+            self.emit('R08_PENDING_BIND_ZERO_STATE_REJECTED', state_rejection)
             raise RuntimeError('R08 latest backend state is not a healthy applied zero')
         receipt = self.ingress.receipt_for_publication_sequence(
             state.applied_final_publish_sequence)

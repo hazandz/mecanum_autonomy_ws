@@ -1648,6 +1648,37 @@ def test_r08_reuses_exact_applied_zero_without_refreshing_watchdog():
     assert events[-1][1]['application_age_ns']==10
 
 
+def test_r08_rejects_local_zero_override_and_records_current_state_snapshot():
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+    worker=object.__new__(TrainingWorkerIO)
+    life=EpisodeLifecycleIdentity(1,2,3)
+    state=NS(fault_flags=0,paused=False,local_zero_override=True,
+        applied_receipt_valid=False,applied_final_publisher_instance_id=0,
+        applied_final_publish_sequence=0,applied_physics_iteration=41,
+        backend_instance_id=99,session_id='session',config_hash='a'*64,
+        episode_generation=1,reset_epoch=2,runtime_generation=3,status_sequence=17)
+    worker.safety=NS(local_training=NS(set_stream_enabled=lambda enabled:
+        setattr(worker.safety.local_training,'stream_enabled',enabled),stream_enabled=True))
+    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+        'backend_instance_id':99}
+    worker.ingress=NS(lifecycle=life,backend_state=state,backend_received_ns=95)
+    worker.now=lambda:100
+    events=[]; worker.emit=lambda name,facts:events.append((name,facts))
+
+    with pytest.raises(RuntimeError,match='latest backend state is not a healthy applied zero'):
+        worker.reuse_exact_zero_before_pending_bind(zero_witness={'receipt':object()})
+    assert worker.safety.local_training.stream_enabled is False
+    assert events==[('R08_PENDING_BIND_ZERO_STATE_REJECTED', {
+        'state_present':True,'fault_flags':0,'paused':False,'local_zero_override':True,
+        'session_matches':True,'config_matches':True,'backend_matches':True,
+        'state_lifecycle':(1,2,3),'expected_lifecycle':(1,2,3),
+        'applied_receipt_valid':False,'applied_publisher_instance_id':0,
+        'applied_publish_sequence':0,'status_sequence':17,'physics_iteration':41,
+        'backend_received_ns':95,'steady_ns':100})]
+
+
 def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_path):
     """Select receipt early enough that its exact application remains in the bind window."""
     from mecanum_nav_rl.core.issued_command_cutoff import (
