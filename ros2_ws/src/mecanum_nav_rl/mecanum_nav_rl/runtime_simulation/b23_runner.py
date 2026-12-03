@@ -141,6 +141,42 @@ def ros_message_lost_evidence(topic, info, received_steady_ns):
         'received_steady_ns':int(received_steady_ns)}
 
 
+def make_message_lost_callback(topic, emit, now_ns):
+    """Bind a ROS subscription's topic into its asynchronous lost-event callback."""
+    if not isinstance(topic, str) or not callable(emit) or not callable(now_ns):
+        raise ValueError('message-lost callback binding is invalid')
+
+    def on_message_lost(info, *, source_topic=topic):
+        emit('RMW_SUBSCRIPTION_MESSAGE_LOST',
+            ros_message_lost_evidence(source_topic, info, now_ns()))
+
+    return on_message_lost
+
+
+def dds_publication_sequence_gap(topic, previous_sequence, message_info, *,
+                                callback_system_ns, callback_steady_ns):
+    """Describe missing DDS publication sequence numbers at one ROS reader."""
+    sequence = message_info.get('publication_sequence_number')
+    if type(sequence) is not int or sequence <= 0:
+        return None
+    if type(previous_sequence) is not int or previous_sequence <= 0:
+        return None
+    if sequence <= previous_sequence + 1:
+        return None
+    return {
+        'topic':topic,
+        'previous_publication_sequence':previous_sequence,
+        'received_publication_sequence':sequence,
+        'missing_sequence_first':previous_sequence + 1,
+        'missing_sequence_last':sequence - 1,
+        'missing_count':sequence - previous_sequence - 1,
+        'source_timestamp_system_ns':message_info.get('source_timestamp'),
+        'received_timestamp_system_ns':message_info.get('received_timestamp'),
+        'callback_system_ns':callback_system_ns,
+        'callback_steady_ns':callback_steady_ns,
+    }
+
+
 def ros_service_event_evidence(event, received_steady_ns):
     """Record ROS client introspection metadata without changing service behavior."""
     info = event.info
@@ -5407,6 +5443,7 @@ class TrainingWorkerIO:
         self._native_input_watermark = 0
         self._native_r02e_offset, self._native_r02e_partial = 0, b''
         self._native_r02e_rows = []
+        self._last_dds_publication_sequences = {}
         self._native_safe_stop_ingress = {}
         self._native_receipt_gate_acceptance = {}
         self.contact_ack = None
@@ -5481,11 +5518,9 @@ class TrainingWorkerIO:
             ):
                 observed = self.observed_callback(message, topic, callback)
                 if topic == '/mecanum/internal/ground_truth/odom':
-                    def ground_truth_message_lost(info):
-                        self.emit('RMW_SUBSCRIPTION_MESSAGE_LOST',
-                            ros_message_lost_evidence(topic, info, self.now()))
                     ground_truth_callbacks = SubscriptionEventCallbacks(
-                        message_lost=ground_truth_message_lost)
+                        message_lost=make_message_lost_callback(
+                            topic, self.emit, self.now))
                     try:
                         subscription = self.node.create_subscription(message, topic,
                             observed, qos, raw=True,
@@ -5931,6 +5966,21 @@ class TrainingWorkerIO:
                 raise TypeError('raw subscription did not return serialized bytes')
             wire=bytes(raw)
             received_ns = self.now()
+            callback_system_ns = time.time_ns()
+            message_info = {key:value for key,value in info.items()
+                if type(value) is int}
+            publication_sequence = message_info.get('publication_sequence_number')
+            previous_sequence = self._last_dds_publication_sequences.get(topic)
+            sequence_gap = dds_publication_sequence_gap(topic, previous_sequence,
+                message_info, callback_system_ns=callback_system_ns,
+                callback_steady_ns=received_ns)
+            if type(publication_sequence) is int and publication_sequence > 0:
+                self._last_dds_publication_sequences[topic] = publication_sequence
+            received_system_ns = message_info.get('received_timestamp')
+            source_system_ns = message_info.get('source_timestamp')
+            dds_to_callback_ns = (
+                callback_system_ns - received_system_ns
+                if type(received_system_ns) is int else None)
             backend_status_topic = '/mecanum/local_training/backend_state'
             # The 100 Hz backend status stream is consumed by the exact
             # physics/application join below. Emitting and hashing a generic
@@ -5942,17 +5992,21 @@ class TrainingWorkerIO:
                 self.emit('INGRESS_WIRE_RECEIVED', {'topic':topic,
                     'received_ns':received_ns, 'wire_bytes':len(wire),
                     'wire_sha256':hashlib.sha256(wire).hexdigest(),
-                    'message_info':{key:value for key,value in info.items() if type(value) is int}})
+                    'message_info':message_info,
+                    'callback_system_ns':callback_system_ns,
+                    'dds_to_callback_system_ns':dds_to_callback_ns})
             try:
                 message = deserialize_message(wire,message_type)
+                if sequence_gap is not None:
+                    header = getattr(message, 'header', None)
+                    source_stamp_ns = (None if header is None else
+                        int(header.stamp.sec)*1_000_000_000
+                        + int(header.stamp.nanosec))
+                    self.emit('INGRESS_DDS_PUBLICATION_SEQUENCE_GAP', {
+                        **sequence_gap, 'source_stamp_ns':source_stamp_ns,
+                        'wire_sha256':hashlib.sha256(wire).hexdigest()})
                 if (topic == backend_status_topic
                         and getattr(message, 'applied_receipt_valid', False)):
-                    source_system_ns = info.get('source_timestamp')
-                    received_system_ns = info.get('received_timestamp')
-                    callback_system_ns = time.time_ns()
-                    dds_to_callback_ns = (
-                        callback_system_ns-received_system_ns
-                        if type(received_system_ns) is int else None)
                     selected_sequence = getattr(
                         getattr(self, 'ingress', None),
                         'r08_selected_application_sequence', None)
@@ -5984,6 +6038,25 @@ class TrainingWorkerIO:
                                 if type(received_system_ns) is int
                                 and type(source_system_ns) is int else None),
                         })
+                if (topic == backend_status_topic
+                        and type(dds_to_callback_ns) is int
+                        and dds_to_callback_ns >= 10_000_000
+                        and not (getattr(message, 'applied_receipt_valid', False)
+                            and (int(message.applied_final_publish_sequence)
+                                == getattr(getattr(self, 'ingress', None),
+                                    'r08_selected_application_sequence', None)
+                                or dds_to_callback_ns >= 100_000_000))):
+                    self.emit('BACKEND_STATUS_CALLBACK_DISPATCH_DELAY', {
+                        'publication_sequence_number':publication_sequence,
+                        'status_sequence':int(message.status_sequence),
+                        'physics_iteration':int(message.physics_iteration),
+                        'source_stamp_ns':int(message.header.stamp.sec)*1_000_000_000
+                            +int(message.header.stamp.nanosec),
+                        'source_timestamp_system_ns':source_system_ns,
+                        'received_timestamp_system_ns':received_system_ns,
+                        'callback_system_ns':callback_system_ns,
+                        'callback_steady_ns':received_ns,
+                        'dds_to_callback_system_ns':dds_to_callback_ns})
                 if quarantine_r07c_restart_epoch(message, wire, received_ns):
                     return None
                 rollback_active = (

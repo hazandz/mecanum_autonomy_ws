@@ -10965,6 +10965,96 @@ def test_ros_endpoint_qos_evidence_keeps_observed_profile_values():
         NS(total_count=5, total_count_change=3), 123456) == {
             'topic':'/backend','total_count':5,'total_count_change':3,
             'received_steady_ns':123456}
+
+
+def test_message_lost_callback_keeps_subscription_topic_when_factory_is_reused():
+    events = []
+    emit = lambda event, facts: events.append((event, facts))
+    now = lambda: 123456
+    ground_truth_callback = runner_module.make_message_lost_callback(
+        '/mecanum/internal/ground_truth/odom', emit, now)
+    # Creating a later subscription must not change the topic captured by the
+    # already-registered Ground Truth event callback.
+    backend_callback = runner_module.make_message_lost_callback(
+        '/mecanum/local_training/backend_state', emit, now)
+    info = NS(total_count=7, total_count_change=2)
+
+    ground_truth_callback(info)
+    backend_callback(info)
+
+    assert [facts['topic'] for _event, facts in events] == [
+        '/mecanum/internal/ground_truth/odom',
+        '/mecanum/local_training/backend_state',
+    ]
+    assert all(event == 'RMW_SUBSCRIPTION_MESSAGE_LOST' for event, _facts in events)
+
+
+def test_dds_publication_sequence_gap_reports_only_missing_reader_sequences():
+    message_info = {
+        'publication_sequence_number':221,
+        'source_timestamp':1_796_314_820_094_462_839,
+        'received_timestamp':1_796_314_820_094_590_473,
+    }
+    gap = runner_module.dds_publication_sequence_gap(
+        '/mecanum/internal/ground_truth/odom', 219, message_info,
+        callback_system_ns=1_796_314_820_095_000_000,
+        callback_steady_ns=214_932_994_749_365)
+    assert gap == {
+        'topic':'/mecanum/internal/ground_truth/odom',
+        'previous_publication_sequence':219,
+        'received_publication_sequence':221,
+        'missing_sequence_first':220,
+        'missing_sequence_last':220,
+        'missing_count':1,
+        'source_timestamp_system_ns':message_info['source_timestamp'],
+        'received_timestamp_system_ns':message_info['received_timestamp'],
+        'callback_system_ns':1_796_314_820_095_000_000,
+        'callback_steady_ns':214_932_994_749_365,
+    }
+    assert runner_module.dds_publication_sequence_gap(
+        '/mecanum/internal/ground_truth/odom', 220,
+        {'publication_sequence_number':221}, callback_system_ns=1,
+        callback_steady_ns=2) is None
+
+
+def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import serialize_message
+
+    worker = object.__new__(TrainingWorkerIO)
+    worker.now = lambda:214_932_994_749_365
+    worker.ros_now = lambda:2_210_000_000
+    worker.emit = lambda event, facts:events.append((event, facts))
+    worker._last_dds_publication_sequences = {}
+    worker._r07c_restart_started_ns = None
+    worker.fault_hooks = set()
+    worker.descriptor = {}
+    worker.ingress = None
+    worker._pending_future_receipts = []
+    worker._pending_future_receipts_lock = threading.Lock()
+    events = []
+    delivered = []
+    message = Odometry()
+    message.header.stamp.sec = 2
+    message.header.stamp.nanosec = 210_000_000
+    receive = worker.observed_callback(Odometry,
+        '/mecanum/internal/ground_truth/odom', delivered.append)
+    wire = serialize_message(message)
+
+    receive(wire, {'publication_sequence_number':219,
+        'source_timestamp':1_796_314_820_074_120_036,
+        'received_timestamp':1_796_314_820_074_200_595})
+    receive(wire, {'publication_sequence_number':221,
+        'source_timestamp':1_796_314_820_094_462_839,
+        'received_timestamp':1_796_314_820_094_590_473})
+
+    gap = next(facts for event, facts in events
+        if event == 'INGRESS_DDS_PUBLICATION_SEQUENCE_GAP')
+    assert gap['missing_sequence_first'] == 220
+    assert gap['missing_sequence_last'] == 220
+    assert gap['source_stamp_ns'] == 2_210_000_000
+    assert gap['received_timestamp_system_ns'] == 1_796_314_820_094_590_473
+    assert len(delivered) == 2
     service_event = NS(info=NS(event_type=3, sequence_number=42,
         client_gid=bytes(range(16)), stamp=NS(sec=17, nanosec=29)))
     assert runner_module.ros_service_event_evidence(service_event, 987654) == {
