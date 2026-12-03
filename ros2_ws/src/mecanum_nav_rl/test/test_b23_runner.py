@@ -12946,13 +12946,13 @@ def test_r08_late_scan_bind_window_keeps_post_cutoff_retry_inside_watchdog(
 
 
 @pytest.mark.parametrize(('remaining_ns','ready'), [
-    (39_000_000, False), (40_000_000, True), (45_000_000, True),
-    (50_000_000, True), (51_000_000, False),
+    (59_000_000, False), (60_000_000, True), (65_000_000, True),
+    (70_000_000, True), (71_000_000, False),
 ])
-def test_r08_795_measured_retry_phase_has_earlier_cutoff_headroom(remaining_ns, ready):
+def test_r08_798_measured_retry_phase_has_earlier_cutoff_headroom(remaining_ns, ready):
     from mecanum_nav_rl.runtime_simulation.b23_runner import R08_POLICY_BIND_WINDOW_NS
 
-    assert R08_POLICY_BIND_WINDOW_NS == (40_000_000, 50_000_000)
+    assert R08_POLICY_BIND_WINDOW_NS == (60_000_000, 70_000_000)
     assert policy_bind_launch_window_ready(
         remaining_ns, window_ns=R08_POLICY_BIND_WINDOW_NS) is ready
 
@@ -13754,9 +13754,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     with pytest.raises(AlignmentReached):
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
     assert {k:observed[k] for k in ('launch','receipt','force','max_age',
-            'forced_tick','early_bind_hook')} == {'launch':(40_000_000, 50_000_000),
-        'receipt':(40_000_000, 50_000_000), 'force':True,
-        'max_age':100_000_000, 'forced_tick':(40_000_000, 50_000_000),
+            'forced_tick','early_bind_hook')} == {'launch':(60_000_000, 70_000_000),
+        'receipt':(60_000_000, 70_000_000), 'force':True,
+        'max_age':100_000_000, 'forced_tick':(60_000_000, 70_000_000),
         'early_bind_hook':True}
     names=[name for name,_ in events]
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT') \

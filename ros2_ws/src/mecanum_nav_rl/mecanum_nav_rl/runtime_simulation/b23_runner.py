@@ -1908,7 +1908,7 @@ def policy_bind_launch_window_remaining_ns(ros_ns, period_ns):
     return period_ns - phase_ns if phase_ns else 0
 
 
-R08_POLICY_BIND_WINDOW_NS = (40_000_000, 50_000_000)
+R08_POLICY_BIND_WINDOW_NS = (60_000_000, 70_000_000)
 R08_MIN_BIND_WATCHDOG_HEADROOM_NS = 80_000_000
 
 
@@ -10356,15 +10356,15 @@ class TrainingWorkerIO:
                                 begin_r08_bind_after_native_zero_ingress)
                         zero_witness = await self.align_policy_step_launch_window(
                             deadline_ns=deadline, zero_witness=zero_witness,
-                            # R08_795 showed that even the 20-30 ms bind window
-                            # can place the immediate post-admission Safety
-                            # tick at 10 ms before cutoff. Safety correctly
-                            # deferred that tick; the first post-cutoff physics
-                            # step arrived after the native 100 ms watchdog.
-                            # Move this scheduling window 20 ms earlier so the
-                            # measured bind/admission pipeline has a usable
-                            # pre-cutoff tick. This changes phase selection
-                            # only; cutoff, receipt freshness, watchdog and
+                            # R08_795 and R08_798 showed that a later bind
+                            # phase can place the immediate post-admission
+                            # Safety tick 10 ms before cutoff. Safety correctly
+                            # deferred it; the next physics step could arrive
+                            # after the native 100 ms watchdog. Move the bind
+                            # window another 20 ms earlier than R08_795's
+                            # measured window, while keeping an 80 ms minimum
+                            # watchdog headroom at the bind. This changes phase
+                            # selection only; cutoff, freshness, watchdog and
                             # Safety checks remain unchanged.
                             launch_window_ns=(R08_POLICY_BIND_WINDOW_NS
                                 if r08_bind_alignment else (50_000_000, 90_000_000)),
