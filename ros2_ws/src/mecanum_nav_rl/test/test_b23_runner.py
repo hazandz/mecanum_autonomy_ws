@@ -13791,25 +13791,32 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     def set_stream_enabled(enabled):
         stream_enabled['value'] = enabled
         events.append(('STREAM_ENABLED', {'enabled':enabled}))
+    policy_hold = {'value':False}
+    def set_policy_hold(enabled):
+        policy_hold['value'] = enabled
+        events.append(('POLICY_HOLD', {'enabled':enabled}))
     value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
-        last_output=output, set_stream_enabled=set_stream_enabled))
+        last_output=output, set_stream_enabled=set_stream_enabled,
+        set_policy_hold=set_policy_hold))
     selected_application_count = 0
     applied_receipt = NS(final_publish_sequence=28)
     def reuse_latest_zero(*,zero_witness,stop_stream=True,event_name=None):
         events.append((event_name, {'stop_stream':stop_stream}))
         return {'receipt':applied_receipt,'native_receive_ns':950,'received_ns':980}
     value.reuse_exact_zero_before_pending_bind = reuse_latest_zero
-    async def await_selected_application(receipt, *, deadline_ns, close_stream=True):
+    async def await_selected_application(receipt, *, deadline_ns, close_stream=True,
+            prebind_in_flight=False):
         nonlocal selected_application_count
         selected_application_count += 1
         assert close_stream is False
+        assert prebind_in_flight is True
         events.append(('SELECTED_SAFE_STOP_APPLICATION_WAIT', {
             'source_sequence':receipt.source_sequence,'deadline_ns':deadline_ns}))
         await asyncio.sleep(0)
         events.append(('SELECTED_SAFE_STOP_APPLICATION_JOINED', {
             'source_sequence':receipt.source_sequence}))
-        assert stream_enabled['value'] is True
-        native_age_ns = 35_638_689 if selected_application_count == 1 else 10_000_000
+        assert stream_enabled['value'] is False
+        native_age_ns = 65_000_000
         return {'receipt':receipt,'state':NS(applied_physics_iteration=31),
             'native_receive_ns':950,'native_age_ns':native_age_ns,
             'received_ns':980}
@@ -13845,6 +13852,16 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         assert result is not None, phase
         return result
     value.until=return_if_ready
+    value.ingress.last_published_sample_sequence = 10
+    value.ingress.last_published_admission_state = 0
+    def arm_pending(ack, publish_admission):
+        assert publish_admission is True
+        value.ingress.last_published_sample_sequence = 11
+        value.ingress.last_published_admission_state = 2
+        events.append(('ADMISSION_ARMED', {'publish_admission':publish_admission}))
+    value.ingress.arm_pending = arm_pending
+    value.ingress.pause_admission_publication = lambda: events.append(
+        ('ADMISSION_PAUSED', {}))
 
     class Control:
         Request=ControlSrv.Request
@@ -13852,7 +13869,10 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
             observed['control_operation']=operation
             observed['control_fields']=fields
             events.append(('CONTROL_BIND_STARTED',fields))
-            return NS(request=NS(operation=operation))
+            return NS(request=NS(operation=operation),
+                response=NS(pending_admission_token=b'pending-token',
+                    applied_sim_stamp=Time(sec=1,nanosec=0)),
+                observed_steady_ns=980)
     value.control=Control()
 
     class AlignmentReached(Exception):
@@ -13893,35 +13913,31 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     names=[name for name,_ in events]
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
-    headroom_retry = next(f for n,f in events
-        if n == 'R08_LIVE_ZERO_APPLICATION_RESELECTED')
-    assert headroom_retry['native_age_ns'] == 35_638_689
-    assert headroom_retry['watchdog_budget_remaining_ns'] == 64_361_311
-    assert headroom_retry['headroom_sufficient'] is False
-    assert selected_application_count == 2
-    assert names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED') \
-        < names.index('STREAM_ENABLED') \
-        < names.index('R08_LATEST_EXACT_ZERO_APPLICATION_CLOSED_BEFORE_BIND') \
-        < names.index('CONTROL_BIND_STARTED')
+    assert selected_application_count == 1
+    assert names.index('POLICY_HOLD') < names.index('STREAM_ENABLED') \
+        < names.index('CONTROL_BIND_STARTED') \
+        < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')
     assert names.index('CONTROL_BIND_STARTED') \
-        < names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')
-    assert names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED') \
-        < names.index('CONTROL_BIND_STARTED')
+        < names.index('R08_PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION')
+    assert names.index('ADMISSION_ARMED') \
+        < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert next(f for n,f in events if n=='STREAM_ENABLED')['enabled'] is False
     assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP
     assert observed['control_fields']['pending_step_index']==1
-    assert next(f for n,f in events if n=='R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')[
-        'prior_exact_applied_zero_publish_sequence'] == 28
+    assert next(f for n,f in events if n=='R08_PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION')[
+        'prior_exact_applied_zero_publish_sequence'] is None
+    assert next(f for n,f in events if n=='R08_PENDING_ADMISSION_READY_WITH_EXACT_ZERO_APPLICATION')[
+        'final_publish_sequence'] == 30
     import inspect
     from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
     source=inspect.getsource(TrainingWorkerIO.policy_step)
-    assert source.index('await self.await_exact_r08_zero_application(') \
-        < source.index('adapter.set_stream_enabled(False)') \
-        < source.index('Control.Request.OP_BIND_PENDING_STEP')
+    assert source.index('adapter.set_stream_enabled(False)') \
+        < source.index('Control.Request.OP_BIND_PENDING_STEP') \
+        < source.index('self.await_exact_r08_zero_application(')
     bind_submit=source.index('bind_task = asyncio.create_task(self.control.transact(')
     bind_yield=source.index('await asyncio.sleep(0)',bind_submit)
     bind_state=source.index('r08_early_bind.update(',bind_submit)
-    bind_event=source.index("self.emit('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS'",bind_submit)
+    bind_event=source.index("self.emit('R08_PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION'",bind_submit)
     assert bind_submit < bind_yield < bind_state < bind_event
     pipeline_start=source.index('self.emit(\'POST_ACK_ADMISSION_FROZEN\'')
     pipeline_call=source.index('await publish_policy_candidate(refresh_stamp=True)',pipeline_start)

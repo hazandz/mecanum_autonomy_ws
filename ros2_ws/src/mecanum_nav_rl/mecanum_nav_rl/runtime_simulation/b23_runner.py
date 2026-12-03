@@ -9541,7 +9541,7 @@ class TrainingWorkerIO:
         return refreshed
 
     async def await_exact_r08_zero_application(self, receipt, *, deadline_ns,
-            close_stream=True):
+            close_stream=True, prebind_in_flight=False):
         """Wait for the selected SAFE_STOP receipt's exact native application.
 
         A successful native enqueue is not an application fact. In particular,
@@ -9576,7 +9576,8 @@ class TrainingWorkerIO:
         # and still expire before the caller regains control (observed in
         # R08_493). This is a stricter internal witness-selection condition;
         # it does not extend or replace the campaign deadline.
-        bind_witness_max_age_ns = 80_000_000
+        bind_witness_max_age_ns = (100_000_000 if prebind_in_flight
+            else 100_000_000 - R08_MIN_BIND_WATCHDOG_HEADROOM_NS)
         selected_application_needs_realign = False
         first_application_probe = None
         def close_stream_at_exact_application(status):
@@ -10305,6 +10306,10 @@ class TrainingWorkerIO:
                 raise RuntimeError('R02e needs a live previous pending token before rebinding')
             previous_pending_ack = self.ingress.pending_ack
         zero_witness = await self.freeze_step_streams(deadline_ns=deadline)
+        def arm_pending_policy_admission(ack):
+            self.ingress.arm_pending(ack, publish_admission=(
+                held_prebind is None and not align_admission_after_scan_boundary))
+
         r02b_cutoff_evidence = None
         if align_admission_after_scan_boundary:
             adapter = self.safety.local_training
@@ -10447,11 +10452,12 @@ class TrainingWorkerIO:
                                 return None
                             return direct
 
-                        # Re-select while SAFE_STOP remains live. A delayed
-                        # status callback may make one receipt stale before its
-                        # exact application is observable; in that case move
-                        # to the latest real output and retry under the same
-                        # preparation deadline. No stale witness is accepted.
+                        # Select a receipt that has reached native ingress,
+                        # then fence the producer before waiting for its
+                        # application status. At slow simulation rates the
+                        # status can trail ingress by several Safety periods;
+                        # keeping the producer live makes the selected output
+                        # advance before that status can be joined.
                         while True:
                             latest_zero = await self.until(latest_zero_native_ingress,
                                 deadline_ns=deadline,
@@ -10475,56 +10481,28 @@ class TrainingWorkerIO:
                                     or receipt.lifecycle != lifecycle_identity(life)
                                     or not is_zero_final_receipt_command(receipt)):
                                 raise RuntimeError('R08 live native zero lacks its exact ROS receipt')
-                            candidate = await self.await_exact_r08_zero_application(
-                                # Keep SAFE_STOP publication live until the
-                                # caller has checked the stricter 80 ms bind
-                                # headroom. An exact application can be valid
-                                # under the 100 ms receipt contract while too
-                                # old for this bind window; closing in the
-                                # application callback would strand reselection
-                                # on that same receipt.
-                                receipt, deadline_ns=deadline, close_stream=False)
-                            native_age_ns = candidate.get('native_age_ns')
-                            has_watchdog_headroom = (
-                                r08_zero_application_has_watchdog_headroom(native_age_ns))
-                            if (candidate.get('freshness_expired')
-                                    or candidate.get('retry_alignment')
-                                    or not has_watchdog_headroom):
-                                self.emit('R08_LIVE_ZERO_APPLICATION_RESELECTED', {
-                                    'source_sequence':receipt.source_sequence,
-                                    'final_publish_sequence':receipt.final_publish_sequence,
-                                    'native_receive_ns':candidate.get('native_receive_ns'),
-                                    'native_age_ns':native_age_ns,
-                                    'watchdog_budget_remaining_ns':(
-                                        100_000_000 - native_age_ns
-                                        if type(native_age_ns) is int else None),
-                                    'minimum_watchdog_headroom_ns':(
-                                        R08_MIN_BIND_WATCHDOG_HEADROOM_NS),
-                                    'headroom_sufficient':has_watchdog_headroom,
-                                    'steady_ns':self.now(),
-                                })
-                                await asyncio.sleep(0.0005)
-                                continue
                             latest_output = adapter.last_output
                             if (latest_output is None
                                     or latest_output.sequence != receipt.source_sequence
                                     or latest_output.source_instance_id != receipt.source_instance_id):
                                 await asyncio.sleep(0.0005)
                                 continue
-                            # This is the close boundary: the producer lock
-                            # joins an in-flight timer callback, then the exact
-                            # output identity is rechecked before any BIND.
+                            # Latch the selector hold and close the producer
+                            # before waiting for backend application. The
+                            # native ingress already proves this zero receipt
+                            # was accepted; holding it still is safe while its
+                            # exact physics application is joined.
+                            adapter.set_policy_hold(True)
                             adapter.set_stream_enabled(False)
                             closed_output = adapter.last_output
                             if (closed_output is None
                                     or closed_output.sequence != receipt.source_sequence
                                     or closed_output.source_instance_id != receipt.source_instance_id):
-                                raise RuntimeError('R08 SAFE_STOP output advanced across close boundary')
+                                adapter.set_stream_enabled(True)
+                                await asyncio.sleep(0.0005)
+                                continue
                             latest_zero['receipt'] = receipt
                             aligned['receipt'] = receipt
-                            zero_witness = self.reuse_exact_zero_before_pending_bind(
-                                zero_witness=candidate, stop_stream=False,
-                                event_name='R08_LATEST_EXACT_ZERO_APPLICATION_CLOSED_BEFORE_BIND')
                             break
                         token = b1.begin_step()
                         barrier = self.ros_now()
@@ -10539,8 +10517,8 @@ class TrainingWorkerIO:
                             'preparation_deadline_ns':min(
                                 self.deadline_ns, preparation_started_ns + 2_000_000_000),
                             'started_ns':started,'deadline_ns':step_deadline,
-                            'bind_overlapped_exact_safe_stop_application':False,
-                            'zero_stream_closed_after_exact_application':True,
+                            'bind_overlapped_exact_safe_stop_application':True,
+                            'zero_stream_closed_before_exact_application':True,
                         })
                         bind_task = asyncio.create_task(self.control.transact(
                             Control.Request.OP_BIND_PENDING_STEP,
@@ -10549,10 +10527,28 @@ class TrainingWorkerIO:
                             pending_source_sequence=token.step_index,
                             pending_transition_id=token.transition_id,
                             action_barrier_stamp=self._time_msg(barrier)))
+
+                        async def prepare_admission_while_zero_application_joins():
+                            ack = await bind_task
+                            post_ack_floor = self.ingress.last_published_sample_sequence
+                            arm_pending_policy_admission(ack)
+                            await self.until(lambda: self.ingress.last_published_sample_sequence
+                                if (self.ingress.last_published_sample_sequence > post_ack_floor
+                                    and self.ingress.last_published_admission_state
+                                        == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN)
+                                else None, deadline_ns=step_deadline,
+                                phase='R08 post-bind admission prepared during exact zero application')
+                            self.ingress.pause_admission_publication()
+                            return {'ack':ack,'post_ack_floor':post_ack_floor,
+                                'target_sample_sequence':self.ingress.last_published_sample_sequence}
+
                         await asyncio.sleep(0)
+                        admission_task = asyncio.create_task(
+                            prepare_admission_while_zero_application_joins())
                         r08_early_bind.update(token=token, barrier=barrier,
-                            started=started, deadline=step_deadline, task=bind_task)
-                        self.emit('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS', {
+                            started=started, deadline=step_deadline, task=bind_task,
+                            admission_task=admission_task)
+                        self.emit('R08_PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION', {
                             'selected_zero_publish_sequence':latest_zero['final_publish_sequence'],
                             'selected_zero_native_receive_ns':latest_zero['native_receive_ns'],
                             'closed_output_source_sequence':closed_output.sequence,
@@ -10565,6 +10561,38 @@ class TrainingWorkerIO:
                                 if isinstance(zero_witness, dict)
                                 and zero_witness.get('receipt') is not None else None),
                             'steady_ns':started,'ros_ns':barrier,
+                        })
+                        try:
+                            candidate, prepared = await asyncio.gather(
+                                self.await_exact_r08_zero_application(receipt,
+                                    deadline_ns=step_deadline, close_stream=False,
+                                    prebind_in_flight=True), admission_task)
+                        except BaseException:
+                            if not bind_task.done():
+                                bind_task.cancel()
+                            if not admission_task.done():
+                                admission_task.cancel()
+                            await asyncio.gather(bind_task, admission_task,
+                                return_exceptions=True)
+                            raise
+                        zero_witness = self.reuse_exact_zero_before_pending_bind(
+                            zero_witness=candidate, stop_stream=False,
+                            event_name='R08_EXACT_ZERO_APPLICATION_JOINED_WITH_PENDING_BIND')
+                        r08_early_bind.update(ack=prepared['ack'],
+                            post_ack_floor=prepared['post_ack_floor'],
+                            target_sample_sequence=prepared['target_sample_sequence'],
+                            admission_prepared=True)
+                        self.emit('R08_PENDING_ADMISSION_READY_WITH_EXACT_ZERO_APPLICATION', {
+                            'source_sequence':receipt.source_sequence,
+                            'final_publish_sequence':receipt.final_publish_sequence,
+                            'native_receive_ns':candidate.get('native_receive_ns'),
+                            'native_age_ns':candidate.get('native_age_ns'),
+                            'watchdog_budget_remaining_ns':(
+                                100_000_000 - candidate.get('native_age_ns', 100_000_000)),
+                            'sample_sequence':prepared['target_sample_sequence'],
+                            'step_index':token.step_index,
+                            'transition_id':token.transition_id,
+                            'steady_ns':self.now(),
                         })
                         return {'selected_receipt':receipt,
                             'applied_zero_witness':zero_witness}
@@ -10744,7 +10772,9 @@ class TrainingWorkerIO:
                 self, self.safety.local_training, deadline_ns=deadline,
                 event_name='R09B_PRE_BIND_SAFE_STOP_OUTPUT_DRAINED')
         if r08_early_bind:
-            ack = await r08_early_bind['task']
+            ack = r08_early_bind.get('ack')
+            if ack is None:
+                ack = await r08_early_bind['task']
         else:
             ack = await self.control.transact(Control.Request.OP_BIND_PENDING_STEP,
                 deadline_ns=deadline, pending_step_index=token.step_index,
@@ -10754,9 +10784,12 @@ class TrainingWorkerIO:
         # admission can arrive while the POLICY candidate is being delivered
         # to Safety; taking this watermark after that delivery would discard
         # that already post-ACK sample and wait for another sensor period.
-        post_ack_floor = self.ingress.last_published_sample_sequence
-        self.ingress.arm_pending(ack, publish_admission=(
-            held_prebind is None and not align_admission_after_scan_boundary))
+        if r08_early_bind.get('admission_prepared', False):
+            post_ack_floor = r08_early_bind['post_ack_floor']
+            target_sample_sequence = r08_early_bind['target_sample_sequence']
+        else:
+            post_ack_floor = self.ingress.last_published_sample_sequence
+            arm_pending_policy_admission(ack)
         # Prepare the one POLICY candidate, but do not publish it until the
         # exact post-ACK admission reaches Safety and a scan-safe issue window
         # is available. Publishing earlier can stamp the command just before a
@@ -10836,19 +10869,20 @@ class TrainingWorkerIO:
             await self.release_r02e_prebind_input_before_admission(
                 held_sample=held_prebind, ack=ack, deadline_ns=deadline)
         if not align_admission_after_scan_boundary:
-            await self.until(lambda: self.ingress.last_published_sample_sequence
-                if (self.ingress.last_published_sample_sequence > post_ack_floor
-                    and self.ingress.last_published_admission_state
-                        == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN) else None,
-                deadline_ns=deadline, phase='first post-ACK admission publication')
-            # Freeze on one exact producer sequence; otherwise faster sensor
-            # callbacks can keep advancing the ingress target while the Safety
-            # callback is receiving the previous valid message.
-            self.ingress.pause_admission_publication()
-            target_sample_sequence = self.ingress.last_published_sample_sequence
-            self.emit('POST_ACK_ADMISSION_FROZEN', {
-                'sample_sequence': target_sample_sequence,
-                'steady_ns': self.now()})
+            if not r08_early_bind.get('admission_prepared', False):
+                await self.until(lambda: self.ingress.last_published_sample_sequence
+                    if (self.ingress.last_published_sample_sequence > post_ack_floor
+                        and self.ingress.last_published_admission_state
+                            == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN) else None,
+                    deadline_ns=deadline, phase='first post-ACK admission publication')
+                # Freeze on one exact producer sequence; otherwise faster sensor
+                # callbacks can keep advancing the ingress target while the Safety
+                # callback is receiving the previous valid message.
+                self.ingress.pause_admission_publication()
+                target_sample_sequence = self.ingress.last_published_sample_sequence
+                self.emit('POST_ACK_ADMISSION_FROZEN', {
+                    'sample_sequence': target_sample_sequence,
+                    'steady_ns': self.now()})
             # The producer has now built and published the fresh post-ACK
             # token-bound admission. Pipeline the independent POLICY candidate
             # while Safety consumes that input. In R08 the stream was fenced
