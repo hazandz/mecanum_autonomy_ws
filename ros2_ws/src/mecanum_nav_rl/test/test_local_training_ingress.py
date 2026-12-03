@@ -290,6 +290,20 @@ def test_physics_pair_uses_exact_source_stamp_and_real_status_iteration(source, 
     f.advance(); f.ingress.on_backend(f.backend(iteration=3, sequence=2))
     with pytest.raises(ValueError, match='iteration missing or gap'):
         f.ingress.on_ground_truth(f.gt())
+    diagnostic = [facts for event, facts in f.events
+        if event == 'PHYSICS_ITERATION_JOIN_GAP']
+    assert diagnostic == [{
+        'expected_iteration': 2,
+        'last_joined_iteration': 1,
+        'received_iteration': 3,
+        'status_sequence': 2,
+        'stamp_ns': 1_010_000_000,
+        'oracle_received_steady_ns': f.clock.steady,
+        'backend_received_steady_ns': f.clock.steady,
+        'pending_oracle_stamps_ns': [],
+        'pending_backend_stamps_ns': [],
+        'steady_ns': f.clock.steady,
+    }]
 
 
 def test_status_cannot_supply_or_invent_oracle_iteration(source):

@@ -5480,8 +5480,24 @@ class TrainingWorkerIO:
                 (SafetyState, '/mecanum/safety_state', self.ingress.on_safety_state, reliable),
             ):
                 observed = self.observed_callback(message, topic, callback)
-                subscription = self.node.create_subscription(message, topic,
-                    observed, qos, raw=True)
+                if topic == '/mecanum/internal/ground_truth/odom':
+                    def ground_truth_message_lost(info):
+                        self.emit('RMW_SUBSCRIPTION_MESSAGE_LOST',
+                            ros_message_lost_evidence(topic, info, self.now()))
+                    ground_truth_callbacks = SubscriptionEventCallbacks(
+                        message_lost=ground_truth_message_lost)
+                    try:
+                        subscription = self.node.create_subscription(message, topic,
+                            observed, qos, raw=True,
+                            event_callbacks=ground_truth_callbacks)
+                    except UnsupportedEventTypeError as error:
+                        self.emit('RMW_MESSAGE_LOST_EVENT_UNSUPPORTED', {
+                            'topic': topic, 'error': repr(error), 'steady_ns': self.now()})
+                        subscription = self.node.create_subscription(message, topic,
+                            observed, qos, raw=True)
+                else:
+                    subscription = self.node.create_subscription(message, topic,
+                        observed, qos, raw=True)
                 self.subscriptions.append(subscription)
             # Backend application/status is the join that proves a final
             # receipt reached physics. Keep its raw callback out of the

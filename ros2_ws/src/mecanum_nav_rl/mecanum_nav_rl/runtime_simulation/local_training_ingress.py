@@ -593,6 +593,19 @@ class LocalTrainingIngress:
         status = deserialize_message(backend, SimulationContactState)
         if status.physics_iteration == 0 or (self._last_join_iteration
                 and status.physics_iteration != self._last_join_iteration + 1):
+            self.emit('PHYSICS_ITERATION_JOIN_GAP', {
+                'expected_iteration': (None if not self._last_join_iteration
+                    else int(self._last_join_iteration + 1)),
+                'last_joined_iteration': int(self._last_join_iteration),
+                'received_iteration': int(status.physics_iteration),
+                'status_sequence': int(status.status_sequence),
+                'stamp_ns': int(stamp),
+                'oracle_received_steady_ns': int(oracle_received),
+                'backend_received_steady_ns': int(backend_received),
+                'pending_oracle_stamps_ns': [int(value) for value in self._oracles],
+                'pending_backend_stamps_ns': [int(value) for value in self._states],
+                'steady_ns': int(self.now()),
+            })
             self._fail('physics iteration missing or gap at exact oracle/status join')
         oracle_message = deserialize_message(oracle, Odometry)
         self._last_join_iteration = status.physics_iteration
