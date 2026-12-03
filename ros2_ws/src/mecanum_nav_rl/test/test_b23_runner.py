@@ -10376,8 +10376,9 @@ def test_r09b_holds_policy_before_waiting_for_contact_and_restoring_fixture():
         descriptor = {'task_fixture': {'entity_name':'obstacle_0'},
             'backend_instance_id':22, 'session_id':'session-a', 'config_hash':'c'*64}
         def __init__(self):
-            self.safety = NS(local_training=NS(set_policy_hold=lambda value:
-                order.append(('policy_hold', value))))
+            self.safety = NS(local_training=NS(
+                set_policy_hold=lambda value: order.append(('policy_hold', value)),
+                set_stream_enabled=lambda value: order.append(('stream', value))))
             self.ingress = NS(backend_state=None)
         def now(self): return 1000
         def emit(self, event, facts): order.append((event, facts))
@@ -10406,11 +10407,13 @@ def test_r09b_holds_policy_before_waiting_for_contact_and_restoring_fixture():
         deadline_ns=5000, applied_received_ns=900))
     tags = [row[0] for row in order]
     pose_contact = order.index(('fixture_pose', 'contact_pose'))
+    freeze_stream = order.index(('stream', False))
     held = order.index(('policy_hold', True))
+    resume_stream = order.index(('stream', True))
     contact_wait = order.index(('observation', 'R09b healthy fixture contact pulse'))
     pose_restore = order.index(('fixture_pose', 'initial_pose'))
     empty_wait = order.index(('observation', 'R09b fixture restored covered-empty before B1 cutoff'))
-    assert pose_contact < held < contact_wait < pose_restore < empty_wait
+    assert freeze_stream < pose_contact < held < resume_stream < contact_wait < pose_restore < empty_wait
     assert tags.count('policy_hold') == 1
     assert any(row[0] == 'R09B_ZERO_STREAM_HELD_DURING_CONTACT_FIXTURE_TASK' for row in order)
     assert result['contact']['physics_iteration'] == 101

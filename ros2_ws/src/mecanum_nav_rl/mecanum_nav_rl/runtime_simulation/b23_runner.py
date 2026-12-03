@@ -6872,6 +6872,10 @@ class TrainingWorkerIO:
             raise ValueError('R09b fixture pose must be the packet contact or restore pose')
         pose = fixture[pose_name]
         if zero_receipt is None:
+            zero_wait_started_ns = self.now()
+            self.emit('R09B_FIXTURE_CURRENT_ZERO_WAIT_STARTED', {
+                'pose_name':pose_name, 'steady_ns':zero_wait_started_ns,
+                'deadline_ns':int(deadline_ns)})
             def current_applied_zero():
                 from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
                 receipt = self.final.last_publication
@@ -6915,6 +6919,9 @@ class TrainingWorkerIO:
             zero_receipt, state, _received_ns = await self.until(
                 current_applied_zero, deadline_ns=deadline_ns,
                 phase='R09b current applied SAFE_STOP before fixture pose')
+            self.emit('R09B_FIXTURE_CURRENT_ZERO_SELECTED', {
+                'pose_name':pose_name, 'publish_sequence':int(zero_receipt.final_publish_sequence),
+                'wait_ns':self.now()-zero_wait_started_ns, 'steady_ns':self.now()})
         else:
             state = self.ingress.backend_state
         receipt = zero_receipt
@@ -6980,9 +6987,25 @@ class TrainingWorkerIO:
         in the real physics history for that step, while fixture RPC time
         cannot age the POLICY issuance past B1's unchanged freshness bound.
         """
+        self.emit('R09B_FIXTURE_TASK_ENTERED', {'steady_ns':self.now(),
+            'deadline_ns':int(deadline_ns)})
+        # Freeze the continuously refreshed SAFE_STOP stream while selecting
+        # its exact currently applied receipt. Chasing a moving latest receipt
+        # can starve this wait for most of the B1 step budget. Native zero
+        # remains applied (and the watchdog fails closed to inhibit) while the
+        # fixture is moved under the exact witness.
+        self.safety.local_training.set_stream_enabled(False)
+        self.emit('R09B_ZERO_STREAM_FROZEN_FOR_CONTACT_FIXTURE', {
+            'witness_publish_sequence':int(zero_receipt.final_publish_sequence),
+            'steady_ns':self.now()})
         await self.set_r09b_task_fixture_pose(pose_name='contact_pose',
             deadline_ns=deadline_ns, zero_receipt=None)
         self.safety.local_training.set_policy_hold(True)
+        # Re-enable real Safety zeros for the restore RPC and post-clear
+        # scan/application join. No POLICY candidate is released here.
+        self.safety.local_training.set_stream_enabled(True)
+        self.emit('R09B_ZERO_STREAM_RESUMED_FOR_FIXTURE_RESTORE', {
+            'steady_ns':self.now()})
         self.emit('R09B_ZERO_STREAM_HELD_DURING_CONTACT_FIXTURE_TASK', {
             'zero_source':int(zero_receipt.source),
             'zero_publish_sequence':int(zero_receipt.final_publish_sequence),
