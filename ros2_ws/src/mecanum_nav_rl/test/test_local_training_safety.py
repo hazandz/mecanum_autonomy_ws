@@ -252,6 +252,22 @@ def test_safety_callback_queue_snapshot_is_bounded_and_preserves_callback(monkey
     assert events[1][0] == 'SAFETY_CRITICAL_CALLBACK_INGRESS'
 
 
+def test_safety_thread_snapshot_captures_live_thread_and_scheduler():
+    import threading
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import safety_thread_snapshot
+
+    snapshot = safety_thread_snapshot()
+    assert type(snapshot['captured_steady_ns']) is int
+    assert type(snapshot['captured_system_ns']) is int
+    assert isinstance(snapshot['scheduler'], dict)
+    caller = next(thread for thread in snapshot['threads']
+        if thread['ident'] == threading.get_ident())
+    assert caller['name'] == threading.current_thread().name
+    assert caller['thread_cpu_ns'] is not None
+    assert any(frame['function'] == 'test_safety_thread_snapshot_captures_live_thread_and_scheduler'
+        for frame in caller['python_stack'])
+
+
 def test_safety_subscription_profiler_aggregates_bounded_callback_work(monkeypatch):
     import threading
     import mecanum_nav_rl.runtime_safety.safety_supervisor_node as module
