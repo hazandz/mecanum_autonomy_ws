@@ -12457,7 +12457,13 @@ async def _run_b2_soak(io, b1, packet, sink):
         resets += 1
         terminal_seen = False
         for step_index in range(1, expected_steps + 1):
-            transition = await io.policy_step(b1, soak_action(episode_index, step_index))
+            with bounded_worker_thread_handoff() as previous_switch_interval:
+                emit = getattr(io, 'emit', None)
+                if committed_steps == 0 and emit is not None:
+                    emit('R08_WORKER_THREAD_HANDOFF_BOUNDED', {
+                        'previous_interval_s':previous_switch_interval,
+                        'active_interval_s':0.001,'steady_ns':io.now()})
+                transition = await io.policy_step(b1, soak_action(episode_index, step_index))
             committed_steps += 1
             terminal = bool(transition.termination.terminated or transition.termination.truncated)
             if terminal:
@@ -12537,11 +12543,7 @@ async def training_child(path):
         if packet['case'] == 'R08':
             if len(packet['episode_seeds']) != 30:
                 raise RuntimeError('R08 requires the exact 30 B2_SOAK_V1 seeds')
-            with bounded_worker_thread_handoff() as previous_switch_interval:
-                io.emit('R08_WORKER_THREAD_HANDOFF_BOUNDED', {
-                    'previous_interval_s':previous_switch_interval,
-                    'active_interval_s':0.001,'steady_ns':io.now()})
-                outcome = await _run_b2_soak(io, b1, packet, sink)
+            outcome = await _run_b2_soak(io, b1, packet, sink)
         elif packet['case'] == 'R09a':
             if packet['fault_hooks'] or len(packet['episode_seeds']) != 1:
                 raise RuntimeError('R09a packet must pin the clean goal-settle scenario')
