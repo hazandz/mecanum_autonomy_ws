@@ -13707,7 +13707,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         # stamp is intentionally 10 ms earlier than the native ingress stamp.
         header=NS(stamp=Time(sec=1,nanosec=0)),
         twist=NS(linear=NS(x=0.,y=0.,z=0.),angular=NS(x=0.,y=0.,z=0.)))
+    stream_enabled = {'value':True}
     def set_stream_enabled(enabled):
+        stream_enabled['value'] = enabled
         events.append(('STREAM_ENABLED', {'enabled':enabled}))
     value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
         last_output=output, set_stream_enabled=set_stream_enabled))
@@ -13720,14 +13722,13 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     async def await_selected_application(receipt, *, deadline_ns, close_stream=True):
         nonlocal selected_application_count
         selected_application_count += 1
-        assert close_stream is True
+        assert close_stream is False
         events.append(('SELECTED_SAFE_STOP_APPLICATION_WAIT', {
             'source_sequence':receipt.source_sequence,'deadline_ns':deadline_ns}))
         await asyncio.sleep(0)
         events.append(('SELECTED_SAFE_STOP_APPLICATION_JOINED', {
             'source_sequence':receipt.source_sequence}))
-        events.append(('R08_ZERO_STREAM_CLOSED_AT_EXACT_APPLICATION', {
-            'source_sequence':receipt.source_sequence}))
+        assert stream_enabled['value'] is True
         native_age_ns = 35_638_689 if selected_application_count == 1 else 10_000_000
         return {'receipt':receipt,'state':NS(applied_physics_iteration=31),
             'native_receive_ns':950,'native_age_ns':native_age_ns,
@@ -13819,7 +13820,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     assert headroom_retry['headroom_sufficient'] is False
     assert selected_application_count == 2
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED') \
-        < names.index('R08_ZERO_STREAM_CLOSED_AT_EXACT_APPLICATION') \
+        < names.index('STREAM_ENABLED') \
         < names.index('R08_LATEST_EXACT_ZERO_APPLICATION_CLOSED_BEFORE_BIND') \
         < names.index('CONTROL_BIND_STARTED')
     assert names.index('CONTROL_BIND_STARTED') \
