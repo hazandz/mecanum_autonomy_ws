@@ -9239,9 +9239,9 @@ class TrainingWorkerIO:
                         # cadence had supplied only 50-80 ms phases and could
                         # leave POLICY publication after the unchanged native
                         # watchdog deadline. Receipt freshness remains <=100ms.
-                        launch_window_ns=((80_000_000, 99_000_000)
+                        launch_window_ns=((70_000_000, 99_000_000)
                             if r08_bind_alignment else (50_000_000, 90_000_000)),
-                        receipt_window_ns=((90_000_000, 99_000_000)
+                        receipt_window_ns=((80_000_000, 99_000_000)
                             if r08_bind_alignment else (50_000_000, 99_000_000)),
                         force_alignment=True,
                         max_native_age_ns=aligned_zero_max_native_age_ns,
