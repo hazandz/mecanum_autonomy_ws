@@ -1850,6 +1850,65 @@ def test_r08_accepts_exact_safe_stop_application_with_later_inhibited_zero_statu
     ]
 
 
+def test_r08_late_exact_application_keeps_zero_stream_open_for_realign():
+    from builtin_interfaces.msg import Time
+    from mecanum_nav_rl.core.issued_command_cutoff import (
+        IssuedCommandReceiptView, ReceiptSource,
+    )
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+    worker=object.__new__(TrainingWorkerIO)
+    life=EpisodeLifecycleIdentity(1,2,3)
+    receipt=IssuedCommandReceiptView(5_020_000_000,77,2,ReceiptSource.SAFE_STOP,
+        88,2,0,'',life,'session','a'*64,(0.,0.,0.),95_000_000,'base_link',True)
+    applied=NS(fault_flags=0,paused=False,local_zero_override=False,
+        applied_receipt_valid=True,applied_final_publisher_instance_id=77,
+        applied_final_publish_sequence=2,applied_physics_iteration=12,
+        applied_sim_stamp=Time(sec=5,nanosec=20),status_sequence=17,
+        backend_instance_id=99,session_id='session',config_hash='a'*64,
+        episode_generation=1,reset_epoch=2,runtime_generation=3)
+    current=NS(fault_flags=0,paused=False,local_zero_override=False,
+        applied_receipt_valid=True,applied_final_publisher_instance_id=77,
+        applied_final_publish_sequence=2,applied_physics_iteration=12,
+        applied_sim_stamp=Time(sec=5,nanosec=20),status_sequence=17,
+        backend_instance_id=99,session_id='session',config_hash='a'*64,
+        episode_generation=1,reset_epoch=2,runtime_generation=3)
+    publication=NS(source=CommandEnvelope.SOURCE_SAFE_STOP,source_instance_id=88,
+        final_publisher_instance_id=77,final_publish_sequence=2,sequence=2,
+        episode_generation=1,reset_epoch=2,runtime_generation=3,
+        final_command=NS(linear=NS(x=0.,y=0.,z=0.),angular=NS(x=0.,y=0.,z=0.)))
+    worker.final=NS(publisher_instance_id=77,
+        publication_for_source_sequence=lambda **_kwargs:publication)
+    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+        'backend_instance_id':99}
+    worker.ingress=NS(lifecycle=life,backend_state=current,backend_received_ns=180_000_000,
+        application={'state':applied,'received_ns':170_000_000},
+        application_for_receipt=lambda _receipt:worker.ingress.application,
+        receipt_for_publication_sequence=lambda _sequence:receipt)
+    stream={'enabled':True}
+    worker.safety=NS(local_training=NS(set_stream_enabled=lambda enabled:
+        stream.update(enabled=enabled)))
+    worker.native_safe_stop_ingress_for_receipt=lambda _receipt:{
+        'fields':{'receive_ns':'90_000_000'}}
+    worker.now=lambda:180_000_000
+    events=[];worker.emit=lambda name,facts:events.append((name,facts))
+    async def observe(predicate, **_kwargs):
+        worker.ingress.r08_selected_application_callback(applied)
+        assert stream['enabled'] is True
+        return predicate()
+    worker.until=observe
+
+    witness=asyncio.run(worker.await_exact_r08_zero_application(
+        receipt,deadline_ns=1_000_000_000))
+    assert witness['retry_alignment'] is True
+    assert witness['native_age_ns']==90_000_000
+    assert stream['enabled'] is True
+    assert [name for name,_facts in events] == [
+        'R08_SELECTED_SAFE_STOP_APPLICATION_REQUIRES_REALIGNMENT']
+
+
 def test_local_training_ingress_dispatches_r08_application_hook_after_state_callback():
     from mecanum_nav_rl.runtime_simulation.local_training_ingress import LocalTrainingIngress
 

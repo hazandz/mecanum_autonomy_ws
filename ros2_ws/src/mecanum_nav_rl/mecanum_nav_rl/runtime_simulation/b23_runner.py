@@ -9215,8 +9215,17 @@ class TrainingWorkerIO:
             raise RuntimeError('R08 selected SAFE_STOP receipt identity is invalid')
 
         last_observation = {'rejection':'not_evaluated'}
+        # Keep 20 ms of the unchanged 100 ms watchdog/freshness interval for
+        # the selector-lock fence and the caller's final pre-bind ingress
+        # revalidation. A receipt can satisfy the contract at callback entry
+        # and still expire before the caller regains control (observed in
+        # R08_493). This is a stricter internal witness-selection condition;
+        # it does not extend or replace the campaign deadline.
+        bind_witness_max_age_ns = 80_000_000
+        selected_application_needs_realign = False
         first_application_probe = None
         def close_stream_at_exact_application(status):
+            nonlocal selected_application_needs_realign
             if (not status.applied_receipt_valid or status.local_zero_override
                     or status.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
                     or status.applied_final_publish_sequence != receipt.final_publish_sequence
@@ -9239,6 +9248,13 @@ class TrainingWorkerIO:
                     or observed_ns - native_receive_ns > 100_000_000
                     or observed_ns < receipt.received_steady_ns
                     or observed_ns - receipt.received_steady_ns > 100_000_000):
+                return
+            if (observed_ns - native_receive_ns > bind_witness_max_age_ns
+                    or observed_ns - receipt.received_steady_ns > bind_witness_max_age_ns):
+                # Do not stop the zero producer on a witness that is contract-
+                # fresh at callback entry but lacks enough time to survive the
+                # close/fence path. The caller will select a newer SAFE_STOP.
+                selected_application_needs_realign = True
                 return
             # Stop future timer output on the exact backend application callback.
             # The adapter lock joins a timer callback already in progress; the
@@ -9316,6 +9332,12 @@ class TrainingWorkerIO:
                 application_local_zero_override=getattr(applied, 'local_zero_override', None),
                 application_fault_flags=getattr(applied, 'fault_flags', None),
             )
+            if selected_application_needs_realign:
+                last_observation['rejection'] = 'exact_application_too_old_for_bind_fence'
+                return {'retry_alignment':True,'selected_receipt':receipt,
+                    'native_receive_ns':native_receive_ns,
+                    'native_age_ns':native_age_ns,
+                    'application':application,'state':applied}
             checks = {
                 'selected_application_missing': applied is None,
                 'current_state_missing': state is None,
@@ -9388,6 +9410,16 @@ class TrainingWorkerIO:
                 'final_publish_sequence':receipt.final_publish_sequence,
                 'native_receive_ns':witness['native_receive_ns'],
                 'native_age_ns':witness['native_age_ns'],
+                'deadline_ns':deadline_ns,'steady_ns':self.now(),
+            })
+            return witness
+        if witness.get('retry_alignment'):
+            self.emit('R08_SELECTED_SAFE_STOP_APPLICATION_REQUIRES_REALIGNMENT', {
+                'source_sequence':receipt.source_sequence,
+                'final_publish_sequence':receipt.final_publish_sequence,
+                'native_receive_ns':witness['native_receive_ns'],
+                'native_age_ns':witness['native_age_ns'],
+                'minimum_remaining_freshness_ns':100_000_000-bind_witness_max_age_ns,
                 'deadline_ns':deadline_ns,'steady_ns':self.now(),
             })
             return witness
