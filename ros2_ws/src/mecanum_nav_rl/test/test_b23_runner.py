@@ -8943,6 +8943,57 @@ def test_reset_path_joins_committed_policy_before_reopening_safe_stop(monkeypatc
     assert events[0][1]['resume_quiesced_selector'] is True
 
 
+def test_reset_path_reuses_exact_applied_policy_issuance_before_safe_stop(monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
+
+    identity = (3, 4, 5)
+    receipt = NS(source=CommandEnvelope.SOURCE_POLICY, source_instance_id=33,
+        sequence=7, step_index=7, final_publisher_instance_id=55,
+        final_publish_sequence=20, episode_generation=3, reset_epoch=4,
+        runtime_generation=5, transition_id='transition-7')
+    view = NS(source=ReceiptSource.POLICY, source_instance_id=33,
+        source_sequence=7, final_publisher_instance_id=55,
+        final_publish_sequence=20, lifecycle=NS(episode_generation=3,
+            reset_epoch=4, runtime_generation=5), transition_id='transition-7')
+    state = NS(applied_receipt_valid=True, local_zero_override=False, fault_flags=0,
+        applied_final_publisher_instance_id=55, applied_final_publish_sequence=20,
+        applied_physics_iteration=90, physics_iteration=90)
+    application = {'state':state, 'received_ns':1234}
+    ingress = NS(receipts=[view],
+        policy_application_for_receipt=lambda candidate:
+            application if candidate is receipt else None)
+    final = NS(publisher_instance_id=55,
+        receipt_for_publication_sequence=lambda sequence:
+            receipt if sequence == 20 else None)
+    output = NS(source=CommandEnvelope.SOURCE_POLICY, source_instance_id=33,
+        sequence=7, episode_generation=3, reset_epoch=4, runtime_generation=5)
+    io = NS(final=final, ingress=ingress)
+
+    assert runner_module.applied_policy_receipt_for_output(io, output) == (receipt, application)
+    assert runner_module.applied_policy_receipt_for_output(io,
+        NS(**{**vars(output), 'runtime_generation':6})) is None
+
+    events, calls = [], []
+    adapter = NS(lock=threading.RLock(), last_output=output,
+        set_policy_hold=lambda value: calls.append(('hold', value)),
+        set_stream_enabled=lambda value: calls.append(('stream', value)))
+    io.emit = lambda event, facts: events.append((event, facts))
+    io.now = lambda:5678
+    async def unexpected_drain(*_args, **_kwargs):
+        pytest.fail('an already applied logical issuance must not chase duplicate POLICY refreshes')
+    monkeypatch.setattr(runner_module, 'drain_final_publication_before_close', unexpected_drain)
+
+    assert asyncio.run(runner_module.drain_policy_before_safe_stop(
+        io, adapter, deadline_ns=10_000)) is True
+    assert calls == [('hold', True), ('stream', True)]
+    assert events == [('POLICY_ISSUANCE_APPLICATION_JOINED_BEFORE_SAFE_STOP', {
+        'source_sequence':7, 'identity':list(identity),
+        'transition_id':'transition-7', 'applied_final_publish_sequence':20,
+        'applied_physics_iteration':90, 'application_received_ns':1234,
+        'new_safe_stop_application_required':True, 'steady_ns':5678})]
+
+
 def test_reset_path_does_not_drain_when_latest_output_is_already_safe_stop():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
     value, clock = worker()

@@ -4149,6 +4149,32 @@ async def drain_policy_before_safe_stop(io, adapter, *, deadline_ns,
         return False
     identity = (output.episode_generation, output.reset_epoch,
         output.runtime_generation)
+
+    # FinalTwistPublisher can refresh one logical POLICY issuance on every
+    # Safety tick. Once any exact receipt for that issuance has an exact clean
+    # native application, joining another refreshed publication before reset
+    # adds no new POLICY/B1 identity. Keep the per-publication receipt evidence
+    # intact, hold POLICY under the selector lock, and let freeze_zero perform
+    # the mandatory fresh SAFE_STOP receipt/application barrier. This prevents
+    # close from chasing a stream of duplicate publications inside one fixed
+    # watchdog-sized window.
+    applied_issue = applied_policy_receipt_for_output(io, output)
+    if applied_issue is not None:
+        receipt, application = applied_issue
+        adapter.set_policy_hold(True)
+        adapter.set_stream_enabled(True)
+        state = application['state']
+        io.emit('POLICY_ISSUANCE_APPLICATION_JOINED_BEFORE_SAFE_STOP', {
+            'source_sequence':output.sequence,
+            'identity':list(identity),
+            'transition_id':receipt.transition_id,
+            'applied_final_publish_sequence':receipt.final_publish_sequence,
+            'applied_physics_iteration':state.applied_physics_iteration,
+            'application_received_ns':application.get('received_ns'),
+            'new_safe_stop_application_required':True,
+            'steady_ns':io.now()})
+        return True
+
     retry_boundary = [0]
 
     def retry_policy_cutoff():
@@ -4169,6 +4195,57 @@ async def drain_policy_before_safe_stop(io, adapter, *, deadline_ns,
         'identity': list(identity), 'policy_application_joined': True,
         'steady_ns': io.now()})
     return True
+
+
+def applied_policy_receipt_for_output(io, output):
+    """Find an exact clean application for the same logical POLICY issuance."""
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
+
+    final = getattr(io, 'final', None)
+    ingress = getattr(io, 'ingress', None)
+    if (output is None or getattr(output, 'source', None) != CommandEnvelope.SOURCE_POLICY
+            or final is None or ingress is None):
+        return None
+    expected_identity = (getattr(output, 'episode_generation', None),
+        getattr(output, 'reset_epoch', None), getattr(output, 'runtime_generation', None))
+    if (type(getattr(output, 'sequence', None)) is not int or output.sequence <= 0
+            or type(getattr(output, 'source_instance_id', None)) is not int
+            or any(type(value) is not int or value <= 0 for value in expected_identity)):
+        return None
+    lookup = getattr(final, 'receipt_for_publication_sequence', None)
+    validate = getattr(ingress, 'policy_application_for_receipt', None)
+    if not callable(lookup) or not callable(validate):
+        return None
+    for view in reversed(ingress_receipt_snapshot(ingress)):
+        if (view.source is not ReceiptSource.POLICY
+                or view.source_sequence != output.sequence
+                or view.source_instance_id != output.source_instance_id
+                or view.final_publisher_instance_id != final.publisher_instance_id
+                or (view.lifecycle.episode_generation, view.lifecycle.reset_epoch,
+                    view.lifecycle.runtime_generation) != expected_identity):
+            continue
+        receipt = lookup(view.final_publish_sequence)
+        if (receipt is None or receipt.source != CommandEnvelope.SOURCE_POLICY
+                or receipt.source_instance_id != output.source_instance_id
+                or receipt.sequence != output.sequence
+                or receipt.step_index != output.sequence
+                or receipt.final_publisher_instance_id != final.publisher_instance_id
+                or receipt.final_publish_sequence != view.final_publish_sequence
+                or (receipt.episode_generation, receipt.reset_epoch,
+                    receipt.runtime_generation) != expected_identity
+                or receipt.transition_id != view.transition_id):
+            continue
+        application = validate(receipt)
+        state = application.get('state') if isinstance(application, dict) else None
+        if (state is None or not state.applied_receipt_valid or state.local_zero_override
+                or state.fault_flags != 0
+                or state.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
+                or state.applied_final_publish_sequence != receipt.final_publish_sequence
+                or state.applied_physics_iteration != state.physics_iteration):
+            continue
+        return receipt, application
+    return None
 
 
 R02G_PRE_CLOSE_RECEIPT_JOIN_NS = 90_000_000
