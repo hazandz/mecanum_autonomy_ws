@@ -803,6 +803,11 @@ class LocalTrainingSafetyAdapter:
         self.command_received = self.scan_received = self.noisy_received = 0
         self.life_received = self.status_received = 0
         self.noisy_bytes = self.status_bytes = None
+        # The B2.3 worker may be waiting for the exact post-ACK command/input
+        # pair. Wake that asyncio loop on the real callback instead of making
+        # it discover the pair through a polling sleep. The selector and all
+        # freshness/identity checks remain in tick().
+        self.policy_input_notifier = None
         self.previous_velocity = self.previous_acceleration = VelocityCommand(0., 0., 0.)
         self.last_tick_ns = None
         self.last_tick_ros_ns = None
@@ -867,6 +872,12 @@ class LocalTrainingSafetyAdapter:
             return
         self.noisy, self.noisy_bytes = snapshot, raw
         self.noisy_received = received_ns
+        self._notify_policy_input_waiter()
+
+    def _notify_policy_input_waiter(self):
+        notify = self.policy_input_notifier
+        if callable(notify):
+            notify()
 
     @staticmethod
     def stamp(value):
@@ -951,6 +962,7 @@ class LocalTrainingSafetyAdapter:
                 self.fail('POLICY_FIRST_SEQUENCE_NOT_ONE'); return
             self.command, self.command_bytes = copy.deepcopy(msg), raw
             self.command_received = self.now()
+            self._notify_policy_input_waiter()
 
     def on_scan(self, msg):
         import copy

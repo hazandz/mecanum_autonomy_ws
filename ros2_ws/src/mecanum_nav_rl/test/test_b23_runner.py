@@ -67,6 +67,34 @@ def test_final_receipt_zero_check_reads_twist_axes_not_message_truthiness():
     assert not is_zero_final_receipt_command(missing)
 
 
+def test_policy_input_waiter_wakes_on_exact_callback_without_polling_delay():
+    async def scenario():
+        io = TrainingWorkerIO.__new__(TrainingWorkerIO)
+        io._policy_input_loop = asyncio.get_running_loop()
+        io._policy_input_event = asyncio.Event()
+        io.deadline_ns = time.monotonic_ns() + 1_000_000_000
+        io.now = time.monotonic_ns
+        io.check = lambda **_kwargs: None
+        ready = threading.Event()
+
+        def callback_thread():
+            time.sleep(0.01)
+            ready.set()
+            io._notify_policy_input_waiter()
+
+        callback = threading.Thread(target=callback_thread)
+        callback.start()
+        started = time.monotonic()
+        result = await io.until_policy_input(lambda: ready.is_set() or None,
+            deadline_ns=io.deadline_ns, phase='test exact callback wake')
+        elapsed = time.monotonic() - started
+        callback.join(timeout=1)
+        assert result is True
+        assert elapsed < 0.1
+
+    asyncio.run(scenario())
+
+
 def test_heartbeat_trace_staging_directory_is_run_bound_and_private(tmp_path):
     tmp_path.chmod(0o700)
     root, trace = create_heartbeat_trace_staging_directory(

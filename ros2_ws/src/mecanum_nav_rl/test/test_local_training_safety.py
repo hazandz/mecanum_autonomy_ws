@@ -32,6 +32,28 @@ def test_legacy_heartbeat_and_clock_regression_stay_fail_closed():
     fixed.refresh(400)
     assert fixed.refresh(399).barrier_state is BarrierState.FAULT
 
+
+def test_accepted_safety_input_notifies_worker_waiter():
+    from types import SimpleNamespace
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import (
+        LocalTrainingSafetyAdapter,
+    )
+
+    adapter = LocalTrainingSafetyAdapter.__new__(LocalTrainingSafetyAdapter)
+    adapter.noisy = None
+    adapter.noisy_bytes = None
+    adapter.noisy_received = 0
+    calls = []
+    adapter.policy_input_notifier = lambda: calls.append('wake')
+    snapshot = SimpleNamespace(sample_sequence=17)
+
+    adapter._accept_safety_input(snapshot, b'validated-input', 1234)
+
+    assert adapter.noisy is snapshot
+    assert adapter.noisy_bytes == b'validated-input'
+    assert adapter.noisy_received == 1234
+    assert calls == ['wake']
+
 import copy
 import json
 from pathlib import Path

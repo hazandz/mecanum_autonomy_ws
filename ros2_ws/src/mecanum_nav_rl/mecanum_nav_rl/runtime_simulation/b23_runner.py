@@ -5294,6 +5294,8 @@ class TrainingWorkerIO:
         self.emit = self._emit
         self.fault_hooks = set()
         self.now, self.pause = time.monotonic_ns, asyncio.sleep
+        self._policy_input_loop = asyncio.get_running_loop()
+        self._policy_input_event = asyncio.Event()
         self.deadline_ns = descriptor['active_deadline_ns']
         self.context = Context()
         self.nodes, self.calls = [], []
@@ -5393,6 +5395,8 @@ class TrainingWorkerIO:
             self.nodes.append(self.safety)
             self.safety_executor.add_node(self.safety)
             self.safety.local_training.set_stream_enabled(False)
+            self.safety.local_training.policy_input_notifier = (
+                self._notify_policy_input_waiter)
             reliable = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=10,
                 reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
             backend_qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=50,
@@ -6401,6 +6405,42 @@ class TrainingWorkerIO:
                 await self.pause(duration)
                 if self.now() <= before:
                     raise RuntimeError('worker pause did not advance monotonic clock')
+        raise TimeoutError(phase + ': deadline expired')
+
+    def _notify_policy_input_waiter(self):
+        """Wake the worker loop from a real Safety command/admission callback."""
+        self._policy_input_loop.call_soon_threadsafe(self._policy_input_event.set)
+
+    async def until_policy_input(self, predicate, *, deadline_ns, phase,
+            expected_native_fault_flags=None):
+        """Wait promptly for exact Safety input delivery, with fault/deadline checks."""
+        if not hasattr(self, '_policy_input_event'):
+            # Isolated transaction tests and offline adapters may not own the
+            # production ROS callback notifier; retain the bounded poll path.
+            return await self.until(predicate, deadline_ns=deadline_ns,
+                phase=phase, expected_native_fault_flags=expected_native_fault_flags)
+        deadline_ns = min(deadline_ns, self.deadline_ns)
+        event = self._policy_input_event
+        while self.now() < deadline_ns:
+            self.check(expected_native_fault_flags=expected_native_fault_flags)
+            value = predicate()
+            if value:
+                if self.now() >= deadline_ns:
+                    raise TimeoutError(phase + ': observation completed late')
+                return value
+            event.clear()
+            # Close the callback/event-clear race: state is authoritative, and
+            # the event is only a wakeup hint.
+            value = predicate()
+            if value:
+                if self.now() >= deadline_ns:
+                    raise TimeoutError(phase + ': observation completed late')
+                return value
+            remaining_s = max(0., (deadline_ns - self.now()) / 1_000_000_000)
+            try:
+                await asyncio.wait_for(event.wait(), timeout=min(0.002, remaining_s))
+            except asyncio.TimeoutError:
+                pass
         raise TimeoutError(phase + ': deadline expired')
 
     async def wait_backend_control_ready(self, control, *, timeout_ns, phase):
@@ -10711,7 +10751,7 @@ class TrainingWorkerIO:
             self.policy_publisher.publish(envelope)
             b1.record_issuance(envelope, action_barrier_ns=barrier)
             try:
-                await self.until(lambda: self.safety.local_training.command
+                await self.until_policy_input(lambda: self.safety.local_training.command
                     if self.safety.local_training.command is not None
                     and self.safety.local_training.command.sequence == token.step_index
                     and self.safety.local_training.command.source_instance_id == self.policy_source_id else None,
@@ -10791,7 +10831,7 @@ class TrainingWorkerIO:
                 await publish_policy_candidate(refresh_stamp=True)
                 policy_candidate_published = True
         try:
-            await self.until(lambda: self.safety.local_training.noisy if self.safety.local_training.noisy is not None
+            await self.until_policy_input(lambda: self.safety.local_training.noisy if self.safety.local_training.noisy is not None
                 and self.safety.local_training.noisy.sample_sequence == target_sample_sequence
                 and self.safety.local_training.noisy.admission_state == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
                 and bytes(self.safety.local_training.noisy.admission_token) == bytes(ack.response.pending_admission_token)
