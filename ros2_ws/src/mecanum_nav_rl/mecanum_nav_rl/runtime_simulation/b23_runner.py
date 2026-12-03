@@ -5244,7 +5244,8 @@ def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER
 def spin_backend_status_executor_until_stopped(executor, stop_event, *,
         wait_timeout_s=WORKER_EXECUTOR_WAIT_S,
         budget_ns=WORKER_CALLBACK_BATCH_BUDGET_NS,
-        max_callbacks=WORKER_CALLBACK_BATCH_MAX, yield_fn=time.sleep):
+        max_callbacks=WORKER_CALLBACK_BATCH_MAX, yield_fn=time.sleep,
+        cycle_observer=None, diagnostic_threshold_ns=20_000_000):
     """Drain the exact 100 Hz application/status stream in bounded batches."""
     if not callable(getattr(executor, 'wait_for_ready_callbacks', None)):
         raise TypeError('backend-status executor must provide wait_for_ready_callbacks')
@@ -5253,14 +5254,46 @@ def spin_backend_status_executor_until_stopped(executor, stop_event, *,
     if (type(wait_timeout_s) not in (int, float) or not math.isfinite(wait_timeout_s)
             or wait_timeout_s <= 0):
         raise ValueError('backend-status executor wait timeout must be positive and finite')
+    if cycle_observer is not None and not callable(cycle_observer):
+        raise TypeError('backend-status cycle observer must be callable')
+    previous_completed_ns = time.monotonic_ns()
+    previous_thread_cpu_ns = time.thread_time_ns()
     while not stop_event.is_set():
         # A spin_once(10 ms) reader fell behind the application/status stream:
         # receipt freshness was lost while exact rows waited in its queue.
         # Reuse the bounded production batch pump so queued status callbacks
         # can drain promptly, while yielding between batches for Safety and
         # orchestration threads. Validation and receipt-age limits stay fixed.
+        started_ns = time.monotonic_ns()
+        started_thread_cpu_ns = time.thread_time_ns()
+        diagnostics = {'wait_calls':0, 'wait_wall_ns':0, 'wait_max_wall_ns':0,
+            'callback_wall_ns':0, 'callback_max_wall_ns':0,
+            'last_entity_type':None, 'last_entity_topic':None, 'last_node_name':None}
         spin_ready_callback_batch(executor, wait_timeout_s=float(wait_timeout_s),
-            budget_ns=budget_ns, max_callbacks=max_callbacks)
+            budget_ns=budget_ns, max_callbacks=max_callbacks, diagnostics=diagnostics)
+        completed_ns = time.monotonic_ns()
+        completed_thread_cpu_ns = time.thread_time_ns()
+        diagnostic = safety_executor_cycle_diagnostic(
+            previous_completed_ns=previous_completed_ns, started_ns=started_ns,
+            spin_started_ns=started_ns, spin_completed_ns=completed_ns,
+            completed_ns=completed_ns, previous_thread_cpu_ns=previous_thread_cpu_ns,
+            started_thread_cpu_ns=started_thread_cpu_ns,
+            spin_started_thread_cpu_ns=started_thread_cpu_ns,
+            spin_completed_thread_cpu_ns=completed_thread_cpu_ns,
+            completed_thread_cpu_ns=completed_thread_cpu_ns,
+            threshold_ns=diagnostic_threshold_ns)
+        if diagnostic is not None and cycle_observer is not None:
+            cycle_observer({**diagnostic,
+                'wait_calls':diagnostics['wait_calls'],
+                'wait_wall_ns':diagnostics['wait_wall_ns'],
+                'wait_max_wall_ns':diagnostics['wait_max_wall_ns'],
+                'callback_wall_ns':diagnostics['callback_wall_ns'],
+                'callback_max_wall_ns':diagnostics['callback_max_wall_ns'],
+                'last_entity_type':diagnostics['last_entity_type'],
+                'last_entity_topic':diagnostics['last_entity_topic'],
+                'last_node_name':diagnostics['last_node_name']})
+        previous_completed_ns = completed_ns
+        previous_thread_cpu_ns = completed_thread_cpu_ns
         yield_fn(0)
 
 
@@ -7806,7 +7839,9 @@ class TrainingWorkerIO:
     def _spin_backend_status_executor(self):
         try:
             spin_backend_status_executor_until_stopped(
-                self.backend_status_executor, self.backend_status_executor_stop)
+                self.backend_status_executor, self.backend_status_executor_stop,
+                cycle_observer=lambda facts:self.emit(
+                    'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE', facts))
         except BaseException as error:
             if not self.backend_status_executor_stop.is_set():
                 self.backend_status_executor_error = error

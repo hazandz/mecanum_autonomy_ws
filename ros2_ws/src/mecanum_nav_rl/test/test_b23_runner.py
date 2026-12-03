@@ -7161,12 +7161,18 @@ def test_backend_status_executor_drains_ready_application_rows_in_bounded_batche
             if self.ready: return self.ready.pop(0), None, None
             raise TimeoutException()
 
+    slow_cycles=[]
     spin_backend_status_executor_until_stopped(FakeExecutor(), stop,
         wait_timeout_s=0.002, budget_ns=2_000_000,
-        max_callbacks=64, yield_fn=lambda duration: yields.append(duration))
+        max_callbacks=64, yield_fn=lambda duration: yields.append(duration),
+        cycle_observer=slow_cycles.append, diagnostic_threshold_ns=1)
     assert callbacks == [1, 2, 3]
     assert waits == [0.002, 0.002, 0.002, 0.002]
     assert yields == [0]
+    assert len(slow_cycles) == 1
+    assert slow_cycles[0]['wait_calls'] == 4
+    assert slow_cycles[0]['last_entity_type'] == 'NoneType'
+    assert slow_cycles[0]['spin_once']['wall_ns'] > 0
 
 
 def test_ready_callback_batch_drains_until_empty_or_monotonic_budget():
