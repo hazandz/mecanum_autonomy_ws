@@ -10064,34 +10064,30 @@ class TrainingWorkerIO:
                             raise RuntimeError('R08 closed Safety output is not the bound zero')
 
                         def latest_zero_native_ingress():
-                            publication = self.final.publication_for_source_sequence(
-                                source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
-                                sequence=output.sequence)
-                            if (publication is None
-                                    or publication.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
-                                    or publication.source_instance_id != output.source_instance_id
-                                    or publication.final_publisher_instance_id != self.final.publisher_instance_id
-                                    or any((publication.final_command.linear.x,
-                                        publication.final_command.linear.y,
-                                        publication.final_command.angular.z))
-                                    or lifecycle_identity(publication) != lifecycle_identity(life)):
-                                return None
-                            # The ROS receipt callback can trail the native
-                            # admission record by multiple physics ticks. The
-                            # producer ledger plus the direct native ingress
-                            # identity are sufficient to fence the last
-                            # pre-bind zero; the actual ROS receipt is still
-                            # required and validated before application or
-                            # admission is allowed below.
+                            # FinalPublicationView is fed by a ROS callback
+                            # which can lag native receipt by multiple physics
+                            # ticks. Fence the stable Safety output directly
+                            # against native ingress so that this observer
+                            # cannot consume the 100 ms watchdog budget. The
+                            # actual ROS receipt and backend application remain
+                            # mandatory below before admission is allowed.
                             from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
                             self.read_native_input_watermark()
-                            publish_stamp_ns = stamp_ns(publication.header.stamp)
-                            native_key = (str(publication.final_publisher_instance_id),
-                                str(publication.final_publish_sequence),
-                                str(publication.sequence), str(publish_stamp_ns))
-                            native = getattr(self, '_native_safe_stop_ingress', {}).get(native_key)
-                            if native is None:
+                            publish_stamp_ns = stamp_ns(output.header.stamp)
+                            publisher_id = str(self.final.publisher_instance_id)
+                            source_sequence = str(output.sequence)
+                            matching = []
+                            for native_key, native in getattr(
+                                    self, '_native_safe_stop_ingress', {}).items():
+                                if (native_key[0] == publisher_id
+                                        and native_key[2] == source_sequence
+                                        and native_key[3] == str(publish_stamp_ns)):
+                                    matching.append((int(native_key[1]), native_key, native))
+                            if not matching:
                                 return None
+                            _, native_key, native = max(matching, key=lambda row: row[0])
+                            if native.get('kind') != 'B23_SAFE_STOP_RECEIPT_INGRESS':
+                                raise RuntimeError('R08 native zero ingress record has wrong kind')
                             native_fields = native.get('fields', {})
                             if (native_fields.get('publisher') != native_key[0]
                                     or native_fields.get('key') != native_key[1]
@@ -10105,9 +10101,12 @@ class TrainingWorkerIO:
                             if received_ns <= 0 or not native_zero_ingress_is_fresh(
                                     self.now(), received_ns, max_age_ns=100_000_000):
                                 return None
-                            return {'publication':publication, 'native_key':native_key,
+                            return {'native_key':native_key,
                                 'native_ingress':native,
-                                'native_receive_ns':received_ns}
+                                'native_receive_ns':received_ns,
+                                'final_publish_sequence':int(native_key[1]),
+                                'source_sequence':output.sequence,
+                                'publish_stamp_ns':publish_stamp_ns}
 
                         latest_zero = await self.until(latest_zero_native_ingress,
                             deadline_ns=deadline,
@@ -10141,7 +10140,7 @@ class TrainingWorkerIO:
                             'selected_zero_publish_sequence':selected.final_publish_sequence,
                             'selected_zero_native_receive_ns':aligned['native_receive_ns'],
                             'closed_output_source_sequence':output.sequence,
-                            'closed_output_publish_sequence':latest_zero['publication'].final_publish_sequence,
+                            'closed_output_publish_sequence':latest_zero['final_publish_sequence'],
                             'closed_output_native_receive_ns':latest_zero['native_receive_ns'],
                             'watchdog_budget_remaining_ns':100_000_000 - (
                                 started - latest_zero['native_receive_ns']),
@@ -10157,16 +10156,15 @@ class TrainingWorkerIO:
                         # transaction with the status join; it does not create a
                         # POLICY receipt, infer application, or relax Safety.
                         receipt = await self.until(lambda:self.ingress.receipt_for_publication_sequence(
-                                latest_zero['publication'].final_publish_sequence),
+                                latest_zero['final_publish_sequence']),
                             deadline_ns=deadline,
                             phase='R08 final SAFE_STOP ROS receipt after native fence',
                             poll_interval_s=0.0005)
                         if (receipt.source is not ReceiptSource.SAFE_STOP
                                 or receipt.final_publisher_instance_id
-                                    != latest_zero['publication'].final_publisher_instance_id
-                                or receipt.source_sequence != latest_zero['publication'].sequence
-                                or receipt.final_publish_sequence
-                                    != latest_zero['publication'].final_publish_sequence
+                                    != self.final.publisher_instance_id
+                                or receipt.source_sequence != latest_zero['source_sequence']
+                                or receipt.final_publish_sequence != latest_zero['final_publish_sequence']
                                 or str(receipt.publish_stamp_ns)
                                     != latest_zero['native_ingress']['fields'].get('stamp_ns')
                                 or receipt.lifecycle != lifecycle_identity(life)

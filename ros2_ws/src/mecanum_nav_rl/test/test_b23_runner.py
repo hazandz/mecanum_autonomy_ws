@@ -13551,7 +13551,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     output = NS(source=CommandEnvelope.SOURCE_SAFE_STOP,
         SOURCE_SAFE_STOP=CommandEnvelope.SOURCE_SAFE_STOP,
         source_instance_id=77, sequence=7, episode_generation=1,
-        reset_epoch=2, runtime_generation=3, header=NS(),
+        reset_epoch=2, runtime_generation=3,
+        header=NS(stamp=Time(sec=1,nanosec=10_000_000)),
         twist=NS(linear=NS(x=0.,y=0.,z=0.),angular=NS(x=0.,y=0.,z=0.)))
     value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
         last_output=output, set_stream_enabled=lambda _enabled: None))
@@ -13581,7 +13582,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     value.ingress.receipt_for_publication_sequence = lambda _sequence: receipt
     value.read_native_input_watermark = lambda: 1
     value._native_safe_stop_ingress = {
-        ('88','30','7','1010000000'):{'fields':{
+        ('88','30','7','1010000000'):{'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','fields':{
             'publisher':'88','key':'30','source_sequence':'7',
             'stamp_ns':'1010000000','receive_ns':'950'}}}
     value.now=lambda:1_000
