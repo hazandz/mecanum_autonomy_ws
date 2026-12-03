@@ -13913,6 +13913,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
             observed['control_operation']=operation
             observed['control_fields']=fields
             events.append(('CONTROL_BIND_STARTED',fields))
+            events.append(('CONTROL_BIND_ACK_RETURNED', {'operation':operation}))
             return NS(request=NS(operation=operation),
                 response=NS(pending_admission_token=b'pending-token',
                     applied_sim_stamp=Time(sec=1,nanosec=0)),
@@ -13970,6 +13971,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert names.index('POLICY_PUBLISHER_SENT') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')
+    assert names.index('CONTROL_BIND_ACK_RETURNED') \
+        < names.index('POLICY_PUBLISHER_SENT')
     assert names.index('POLICY_PUBLISHER_SENT') < names.index('B1_ISSUANCE')
     assert names.index('B1_ISSUANCE') \
         < names.index('R08_POLICY_CANDIDATE_PUBLISHED_BEFORE_ADMISSION_READY')

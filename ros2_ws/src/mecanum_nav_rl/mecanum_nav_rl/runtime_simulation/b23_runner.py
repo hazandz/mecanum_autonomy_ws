@@ -10580,6 +10580,11 @@ class TrainingWorkerIO:
                         await asyncio.sleep(0)
                         admission_task = asyncio.create_task(
                             prepare_admission_while_zero_application_joins())
+                        # B1 accepts an issuance only after the exact native
+                        # pending-step ACK is bound to this transition and
+                        # action barrier. Wait for that ACK while its
+                        # post-ACK admission preparation continues in parallel.
+                        await bind_task
                         # Publish the one real POLICY candidate while bind,
                         # exact-zero application and post-ACK admission are
                         # progressing. Safety is still held and the final
