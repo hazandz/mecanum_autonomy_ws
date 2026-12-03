@@ -5532,6 +5532,28 @@ class TrainingWorkerIO:
                 'message_info':{key:value for key,value in info.items() if type(value) is int}})
             try:
                 message = deserialize_message(wire,message_type)
+                if (topic == '/mecanum/local_training/backend_state'
+                        and getattr(message, 'applied_receipt_valid', False)):
+                    source_system_ns = info.get('source_timestamp')
+                    received_system_ns = info.get('received_timestamp')
+                    callback_system_ns = time.time_ns()
+                    self.emit('R08_APPLIED_STATUS_CLOCK_JOIN', {
+                        'publish_sequence':int(message.applied_final_publish_sequence),
+                        'physics_iteration':int(message.applied_physics_iteration),
+                        'status_sequence':int(message.status_sequence),
+                        'sim_stamp_ns':stamp_ns(message.header.stamp),
+                        'source_system_ns':source_system_ns,
+                        'dds_received_system_ns':received_system_ns,
+                        'callback_system_ns':callback_system_ns,
+                        'callback_steady_ns':received_ns,
+                        'dds_to_callback_system_ns':(
+                            callback_system_ns-received_system_ns
+                            if type(received_system_ns) is int else None),
+                        'source_to_dds_system_ns':(
+                            received_system_ns-source_system_ns
+                            if type(received_system_ns) is int
+                            and type(source_system_ns) is int else None),
+                    })
                 if quarantine_r07c_restart_epoch(message, wire, received_ns):
                     return None
                 rollback_active = (

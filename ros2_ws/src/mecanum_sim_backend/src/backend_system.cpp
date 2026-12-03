@@ -249,6 +249,11 @@ std::int64_t NowSteadyNs()
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
       SteadyClock::now().time_since_epoch()).count();
 }
+std::int64_t NowSystemNs()
+{
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+}
 std::string TraceClockFingerprint()
 {
   std::ifstream boot_file("/proc/sys/kernel/random/boot_id");
@@ -4388,6 +4393,7 @@ private:
       if (trace_before_elapsed_ns)
         *trace_before_elapsed_ns = steady_clock_now_() - trace_before_started_ns;
       const auto ros_publish_started_ns = steady_clock_now_();
+      const auto ros_publish_started_system_ns = NowSystemNs();
       try
       {
         state_pub_->publish(msg);
@@ -4403,6 +4409,7 @@ private:
       if (msg.applied_receipt_valid)
       {
         const auto publish_return_ns = steady_clock_now_();
+        const auto publish_return_system_ns = NowSystemNs();
         EmitStructuredDiagnostic([&]() {
           gzmsg << "B23_APPLIED_STATUS_PUBLISH_TIMING"
               << " publisher_instance=" << msg.applied_final_publisher_instance_id
@@ -4413,6 +4420,8 @@ private:
               << " publish_begin_ns=" << ros_publish_started_ns
               << " publish_return_ns=" << publish_return_ns
               << " publish_duration_ns=" << publish_return_ns - ros_publish_started_ns
+              << " publish_begin_system_ns=" << ros_publish_started_system_ns
+              << " publish_return_system_ns=" << publish_return_system_ns
               << std::endl;
           std::fflush(stdout);
         });
