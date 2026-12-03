@@ -13726,25 +13726,27 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         'max_age':100_000_000, 'forced_tick':(20_000_000, 30_000_000),
         'early_bind_hook':True}
     names=[name for name,_ in events]
-    assert names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS') \
-        < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')
-    assert names.index('CONTROL_BIND_STARTED') \
+    assert names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED') \
         < names.index('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES') \
-        < names.index('R08_LATEST_EXACT_ZERO_APPLICATION_REUSED_DURING_BIND')
+        < names.index('STREAM_ENABLED') \
+        < names.index('R08_LATEST_EXACT_ZERO_APPLICATION_CLOSED_BEFORE_BIND') \
+        < names.index('CONTROL_BIND_STARTED')
     assert names.index('CONTROL_BIND_STARTED') \
         < names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')
-    assert names.index('STREAM_ENABLED') < names.index('CONTROL_BIND_STARTED')
+    assert names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED') \
+        < names.index('CONTROL_BIND_STARTED')
     assert next(f for n,f in events if n=='STREAM_ENABLED')['enabled'] is False
     assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP
     assert observed['control_fields']['pending_step_index']==1
     assert next(f for n,f in events if n=='R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')[
-        'prior_exact_applied_zero_publish_sequence'] is None
+        'prior_exact_applied_zero_publish_sequence'] == 28
     import inspect
     from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
     source=inspect.getsource(TrainingWorkerIO.policy_step)
-    assert source.index('adapter.set_stream_enabled(False)') \
+    assert source.index('await self.await_exact_r08_zero_application(') \
+        < source.index('adapter.set_stream_enabled(False)') \
         < source.index('Control.Request.OP_BIND_PENDING_STEP')
     bind_submit=source.index('bind_task = asyncio.create_task(self.control.transact(')
     bind_yield=source.index('await asyncio.sleep(0)',bind_submit)
