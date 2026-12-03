@@ -13043,21 +13043,22 @@ def test_r08_late_scan_bind_window_keeps_post_cutoff_retry_inside_watchdog(
 
 
 @pytest.mark.parametrize(('remaining_ns','ready'), [
-    (4_999_999, False), (5_000_000, True), (10_000_000, True),
-    (15_000_000, True), (15_000_001, False),
+    (24_999_999, False), (25_000_000, True), (30_000_000, True),
+    (35_000_000, True), (35_000_001, False),
 ])
 def test_r08_822_bind_phase_places_measured_policy_tick_inside_next_scan_window(
         remaining_ns, ready):
     from mecanum_nav_rl.runtime_simulation.b23_runner import R08_POLICY_BIND_WINDOW_NS
 
-    assert R08_POLICY_BIND_WINDOW_NS == (5_000_000, 15_000_000)
+    assert R08_POLICY_BIND_WINDOW_NS == (25_000_000, 35_000_000)
     assert policy_bind_launch_window_ready(
         remaining_ns, window_ns=R08_POLICY_BIND_WINDOW_NS) is ready
     if ready:
-        # Measured post-bind admission + Safety delivery is 50-55 ms;
-        # the publisher stamps on the next 10 ms physics step. Every allowed
-        # bind phase therefore leaves >10 ms before the following cutoff.
-        bind_phase_ns = 100_000_000 - remaining_ns
+        # The exact SAFE_STOP application join adds about 20 ms before bind;
+        # post-bind admission + Safety delivery is 50-55 ms, then publication
+        # uses the next 10 ms physics step. Every endpoint leaves >10 ms before
+        # the following cutoff, including the measured join latency.
+        bind_phase_ns = (100_000_000 - remaining_ns + 20_000_000) % 100_000_000
         for pipeline_ns in (50_000_000, 55_000_000):
             policy_phase_ns = (bind_phase_ns + pipeline_ns) % 100_000_000
             publisher_phase_ns = policy_phase_ns + 10_000_000
@@ -13863,9 +13864,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     with pytest.raises(AlignmentReached):
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
     assert {k:observed[k] for k in ('launch','receipt','force','max_age',
-            'forced_tick','early_bind_hook')} == {'launch':(5_000_000, 15_000_000),
-        'receipt':(5_000_000, 15_000_000), 'force':True,
-        'max_age':100_000_000, 'forced_tick':(5_000_000, 15_000_000),
+            'forced_tick','early_bind_hook')} == {'launch':(25_000_000, 35_000_000),
+        'receipt':(25_000_000, 35_000_000), 'force':True,
+        'max_age':100_000_000, 'forced_tick':(25_000_000, 35_000_000),
         'early_bind_hook':True}
     names=[name for name,_ in events]
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT') \
