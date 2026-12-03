@@ -10076,26 +10076,37 @@ class TrainingWorkerIO:
                                         publication.final_command.angular.z))
                                     or lifecycle_identity(publication) != lifecycle_identity(life)):
                                 return None
-                            receipt = self.ingress.receipt_for_publication_sequence(
-                                publication.final_publish_sequence)
-                            if (receipt is None
-                                    or receipt.source is not ReceiptSource.SAFE_STOP
-                                    or receipt.final_publisher_instance_id != self.final.publisher_instance_id
-                                    or receipt.source_sequence != output.sequence
-                                    or receipt.lifecycle != lifecycle_identity(life)
-                                    or not is_zero_final_receipt_command(receipt)):
-                                return None
-                            native = self.native_safe_stop_ingress_for_receipt(receipt)
+                            # The ROS receipt callback can trail the native
+                            # admission record by multiple physics ticks. The
+                            # producer ledger plus the direct native ingress
+                            # identity are sufficient to fence the last
+                            # pre-bind zero; the actual ROS receipt is still
+                            # required and validated before application or
+                            # admission is allowed below.
+                            from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
+                            self.read_native_input_watermark()
+                            publish_stamp_ns = stamp_ns(publication.header.stamp)
+                            native_key = (str(publication.final_publisher_instance_id),
+                                str(publication.final_publish_sequence),
+                                str(publication.sequence), str(publish_stamp_ns))
+                            native = getattr(self, '_native_safe_stop_ingress', {}).get(native_key)
                             if native is None:
                                 return None
+                            native_fields = native.get('fields', {})
+                            if (native_fields.get('publisher') != native_key[0]
+                                    or native_fields.get('key') != native_key[1]
+                                    or native_fields.get('source_sequence') != native_key[2]
+                                    or native_fields.get('stamp_ns') != native_key[3]):
+                                raise RuntimeError('R08 direct native zero ingress identity mismatch')
                             try:
-                                received_ns = int(native['fields']['receive_ns'])
+                                received_ns = int(native_fields['receive_ns'])
                             except (KeyError, TypeError, ValueError):
                                 raise RuntimeError('R08 latest zero native ingress record is invalid') from None
                             if received_ns <= 0 or not native_zero_ingress_is_fresh(
                                     self.now(), received_ns, max_age_ns=100_000_000):
                                 return None
-                            return {'receipt':receipt, 'native_ingress':native,
+                            return {'publication':publication, 'native_key':native_key,
+                                'native_ingress':native,
                                 'native_receive_ns':received_ns}
 
                         latest_zero = await self.until(latest_zero_native_ingress,
@@ -10130,7 +10141,7 @@ class TrainingWorkerIO:
                             'selected_zero_publish_sequence':selected.final_publish_sequence,
                             'selected_zero_native_receive_ns':aligned['native_receive_ns'],
                             'closed_output_source_sequence':output.sequence,
-                            'closed_output_publish_sequence':latest_zero['receipt'].final_publish_sequence,
+                            'closed_output_publish_sequence':latest_zero['publication'].final_publish_sequence,
                             'closed_output_native_receive_ns':latest_zero['native_receive_ns'],
                             'watchdog_budget_remaining_ns':100_000_000 - (
                                 started - latest_zero['native_receive_ns']),
@@ -10145,12 +10156,28 @@ class TrainingWorkerIO:
                         # an application record. This overlaps only the native
                         # transaction with the status join; it does not create a
                         # POLICY receipt, infer application, or relax Safety.
+                        receipt = await self.until(lambda:self.ingress.receipt_for_publication_sequence(
+                                latest_zero['publication'].final_publish_sequence),
+                            deadline_ns=deadline,
+                            phase='R08 final SAFE_STOP ROS receipt after native fence',
+                            poll_interval_s=0.0005)
+                        if (receipt.source is not ReceiptSource.SAFE_STOP
+                                or receipt.final_publisher_instance_id
+                                    != latest_zero['publication'].final_publisher_instance_id
+                                or receipt.source_sequence != latest_zero['publication'].sequence
+                                or receipt.final_publish_sequence
+                                    != latest_zero['publication'].final_publish_sequence
+                                or str(receipt.publish_stamp_ns)
+                                    != latest_zero['native_ingress']['fields'].get('stamp_ns')
+                                or receipt.lifecycle != lifecycle_identity(life)
+                                or not is_zero_final_receipt_command(receipt)):
+                            raise RuntimeError('R08 fenced native zero lacks its exact ROS receipt')
                         zero_witness = await self.await_exact_r08_zero_application(
-                            latest_zero['receipt'], deadline_ns=deadline)
+                            receipt, deadline_ns=deadline)
                         if zero_witness.get('freshness_expired'):
                             self.emit('R08_FINAL_ZERO_APPLICATION_EXPIRED_DURING_BIND', {
-                                'source_sequence':latest_zero['receipt'].source_sequence,
-                                'final_publish_sequence':latest_zero['receipt'].final_publish_sequence,
+                                'source_sequence':receipt.source_sequence,
+                                'final_publish_sequence':receipt.final_publish_sequence,
                                 'native_receive_ns':zero_witness['native_receive_ns'],
                                 'native_age_ns':zero_witness['native_age_ns'],
                                 'deadline_ns':deadline,'steady_ns':self.now(),

@@ -13570,6 +13570,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         source_instance_id=77, sequence=7, final_publisher_instance_id=88,
         final_publish_sequence=30, episode_generation=1, reset_epoch=2,
         runtime_generation=3,
+        header=NS(stamp=Time(sec=1,nanosec=10_000_000)),
         final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)))
     receipt = NS(source=ReceiptSource.SAFE_STOP,
         final_publisher_instance_id=88, source_sequence=7,
@@ -13578,6 +13579,11 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     value.final = NS(publisher_instance_id=88,
         publication_for_source_sequence=lambda *,source,sequence: publication)
     value.ingress.receipt_for_publication_sequence = lambda _sequence: receipt
+    value.read_native_input_watermark = lambda: 1
+    value._native_safe_stop_ingress = {
+        ('88','30','7','1010000000'):{'fields':{
+            'publisher':'88','key':'30','source_sequence':'7',
+            'stamp_ns':'1010000000','receive_ns':'950'}}}
     value.now=lambda:1_000
     native = {'fields':{'receive_ns':'950'}}
     value.native_safe_stop_ingress_for_receipt = lambda _receipt: native
