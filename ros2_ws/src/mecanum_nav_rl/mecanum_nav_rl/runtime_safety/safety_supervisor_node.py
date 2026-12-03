@@ -10,12 +10,69 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from sensor_msgs.msg import LaserScan
 import threading
 import time
+import sys
 from tf2_ros import Buffer, TransformListener
 from mecanum_nav_rl_interfaces.msg import CommandEnvelope, SafetyLifecycleState, SafetyState
 
 from mecanum_nav_rl.runtime_safety.safety_contract import (
     BarrierState, SafetyInputs, SafetyLifecycleCore, SafetyPolicy, SafetySupervisorCore,
 )
+
+
+SAFETY_CALLBACK_QUEUE_SNAPSHOT_THRESHOLD_NS = 50_000_000
+
+
+def reserve_safety_callback_queue_snapshot(owner, *, delay_ns, limit=3,
+        threshold_ns=SAFETY_CALLBACK_QUEUE_SNAPSHOT_THRESHOLD_NS):
+    """Bound thread snapshots for unusually delayed Safety-critical inputs."""
+    if type(delay_ns) is not int or delay_ns < 0:
+        return False
+    if type(threshold_ns) is not int or threshold_ns < 0:
+        raise ValueError('Safety callback snapshot threshold must be nonnegative')
+    if type(limit) is not int or limit < 0:
+        raise ValueError('Safety callback snapshot limit must be nonnegative')
+    if delay_ns < threshold_ns:
+        return False
+    count = getattr(owner, '_safety_callback_queue_snapshots', 0)
+    if type(count) is not int or count < 0:
+        raise ValueError('Safety callback snapshot count is invalid')
+    if count >= limit:
+        return False
+    owner._safety_callback_queue_snapshots = count + 1
+    return True
+
+
+def safety_thread_snapshot():
+    """Capture bounded scheduler, CPU and Python-stack facts for live threads."""
+    frames = sys._current_frames()
+    threads = []
+    for thread in sorted(threading.enumerate(),
+            key=lambda item: (item.native_id or 0, item.name)):
+        record = {'native_id':thread.native_id, 'ident':thread.ident,
+            'name':thread.name, 'daemon':thread.daemon,
+            'thread_cpu_ns':None, 'thread_cpu_error':None, 'python_stack':[]}
+        try:
+            if thread.ident is not None:
+                record['thread_cpu_ns'] = time.clock_gettime_ns(
+                    time.pthread_getcpuclockid(thread.ident))
+        except (OSError, ValueError) as error:
+            record['thread_cpu_error'] = repr(error)
+        frame = frames.get(thread.ident)
+        while frame is not None:
+            record['python_stack'].append({'file':frame.f_code.co_filename,
+                'function':frame.f_code.co_name, 'line':frame.f_lineno})
+            frame = frame.f_back
+        threads.append(record)
+    scheduler = {}
+    for name, path in (('process_schedstat','/proc/self/schedstat'),
+            ('cpu_pressure','/proc/pressure/cpu')):
+        try:
+            scheduler[name] = Path(path).read_text().strip()
+        except OSError as error:
+            scheduler[name] = {'error':repr(error)}
+    return {'captured_steady_ns':time.monotonic_ns(),
+        'captured_system_ns':time.time_ns(), 'scheduler':scheduler,
+        'threads':threads}
 
 
 def scan_values_valid(msg: LaserScan) -> bool:
@@ -346,6 +403,27 @@ class SafetySupervisorNode(Node):
                     value = getattr(message, field, None)
                     if type(value) is int:
                         facts[field] = value
+                if (topic == '/mecanum/local_training/safety_input'
+                        and reserve_safety_callback_queue_snapshot(
+                            self, delay_ns=queue_delay_ns)):
+                    try:
+                        self.local_training.emit(
+                            'SAFETY_CALLBACK_QUEUE_DELAY_SNAPSHOT', {
+                                'topic':topic,
+                                'queue_delay_ns':queue_delay_ns,
+                                'callback_started_steady_ns':started_ns,
+                                'callback_started_system_ns':callback_system_ns,
+                                'rmw_received_system_ns':received_system_ns,
+                                'rmw_source_system_ns':source_system_ns,
+                                'publication_sequence_number':publication_sequence,
+                                'sample_sequence':getattr(message, 'sample_sequence', None),
+                                'callback_thread_name':threading.current_thread().name,
+                                'callback_thread_native_id':threading.get_native_id(),
+                                **safety_thread_snapshot(),
+                            })
+                    except BaseException:
+                        # Queue diagnosis must not replace Safety validation.
+                        pass
                 try:
                     self.local_training.emit('SAFETY_CRITICAL_CALLBACK_INGRESS', facts)
                 except BaseException:

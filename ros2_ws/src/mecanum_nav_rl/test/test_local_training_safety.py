@@ -216,6 +216,42 @@ def test_safety_critical_callback_records_rmw_queue_timing(monkeypatch):
     assert facts['sample_sequence'] == 227
 
 
+def test_safety_callback_queue_snapshot_is_bounded_and_preserves_callback(monkeypatch):
+    import mecanum_nav_rl.runtime_safety.safety_supervisor_node as module
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import (
+        SafetySupervisorNode, reserve_safety_callback_queue_snapshot,
+    )
+
+    owner = NS()
+    assert not reserve_safety_callback_queue_snapshot(owner, delay_ns=49_999_999)
+    assert [reserve_safety_callback_queue_snapshot(owner, delay_ns=50_000_000)
+        for _ in range(4)] == [True, True, True, False]
+
+    events = []
+    node = object.__new__(SafetySupervisorNode)
+    node.local_training = NS(emit=lambda event, facts: events.append((event, facts)))
+    monkeypatch.setattr(module.time, 'monotonic_ns', lambda: 1234)
+    monkeypatch.setattr(module.time, 'thread_time_ns', lambda: 5678)
+    monkeypatch.setattr(module.time, 'time_ns', lambda: 9_000_000_000)
+    monkeypatch.setattr(module, 'safety_thread_snapshot', lambda: {
+        'captured_steady_ns':1235, 'scheduler':{'cpu_pressure':'some'},
+        'threads':[{'name':'b23-safety-steady-executor'}]})
+    message = NS(sample_sequence=228)
+    info = {'received_timestamp':8_900_000_000,
+            'source_timestamp':8_899_000_000,
+            'publication_sequence_number':8}
+    callback = node._profile_local_training_callback(
+        '/mecanum/local_training/safety_input', lambda msg: msg)
+
+    assert callback(message, info) is message
+    snapshot_event, snapshot = events[0]
+    assert snapshot_event == 'SAFETY_CALLBACK_QUEUE_DELAY_SNAPSHOT'
+    assert snapshot['queue_delay_ns'] == 100_000_000
+    assert snapshot['sample_sequence'] == 228
+    assert snapshot['scheduler']['cpu_pressure'] == 'some'
+    assert events[1][0] == 'SAFETY_CRITICAL_CALLBACK_INGRESS'
+
+
 def test_safety_subscription_profiler_aggregates_bounded_callback_work(monkeypatch):
     import threading
     import mecanum_nav_rl.runtime_safety.safety_supervisor_node as module
