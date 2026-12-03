@@ -10019,15 +10019,13 @@ class TrainingWorkerIO:
                         r08_bind_alignment = True
 
                     async def begin_r08_bind_after_native_zero_ingress(aligned):
-                        """Overlap OP_BIND with the already-enqueued zero application join.
+                        """Overlap OP_BIND with the exact SAFE_STOP application join.
 
                         The native queue has proven the selected SAFE_STOP ingress.
-                        Stop the producer, verify the currently applied exact zero,
-                        and fence the final output's latest native ingress before
-                        binding. ReceiptGate explicitly preserves pre-bind queued
-                        SAFE_STOP receipts. The alignment caller still waits for
-                        the selected receipt's exact backend application before
-                        allowing this step to publish POLICY.
+                        Quiesce the producer and fence its last native zero before
+                        starting the pending bind. The bind ACK does not publish
+                        admission; the alignment caller still requires the exact
+                        fenced output's application before POLICY can be issued.
                         """
                         from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
                         from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
@@ -10041,25 +10039,21 @@ class TrainingWorkerIO:
                                 or not is_zero_final_receipt_command(selected)):
                             raise RuntimeError('R08 early bind lacks the exact queued SAFE_STOP receipt')
 
-                        # The selected native queue item is not proof of
-                        # application. Keep the producer running until its exact
-                        # backend status joins, then close the Safety timer under
-                        # its selector lock and revalidate the current zero.
-                        zero_witness = await self.await_exact_r08_zero_application(
-                            selected, deadline_ns=deadline)
-                        if zero_witness.get('freshness_expired'):
-                            self.emit('R08_BIND_REALIGN_AFTER_SELECTED_RECEIPT_EXPIRED', {
-                                'source_sequence':selected.source_sequence,
-                                'final_publish_sequence':selected.final_publish_sequence,
-                                'native_receive_ns':zero_witness['native_receive_ns'],
-                                'native_age_ns':zero_witness['native_age_ns'],
-                                'deadline_ns':deadline,'steady_ns':self.now(),
-                            })
-                            return {'retry_alignment':True,
-                                'expired_selected_receipt':selected}
-                        zero_witness = self.reuse_exact_zero_before_pending_bind(
-                            zero_witness=zero_witness)
                         adapter = self.safety.local_training
+                        # Quiesce the real zero producer as soon as its selected
+                        # SAFE_STOP receipt has reached native ingress. The
+                        # adapter selector lock fences a callback already in
+                        # flight; the exact last output is joined below before
+                        # BIND. Waiting for its backend status first can consume
+                        # most of the unchanged 100 ms watchdog while the
+                        # dedicated status executor catches up.
+                        adapter.set_stream_enabled(False)
+                        self.emit('R08_ZERO_STREAM_QUIESCED_AFTER_NATIVE_INGRESS', {
+                            'selected_source_sequence':selected.source_sequence,
+                            'selected_publish_sequence':selected.final_publish_sequence,
+                            'selected_native_receive_ns':aligned.get('native_receive_ns'),
+                            'steady_ns':self.now(),
+                        })
                         output = adapter.last_output
                         life = self.ingress.lifecycle
                         if (output is None or life is None
@@ -10104,70 +10098,10 @@ class TrainingWorkerIO:
                             return {'receipt':receipt, 'native_ingress':native,
                                 'native_receive_ns':received_ns}
 
-                        if r08_closed_output_matches_zero_witness(output,
-                                expected_lifecycle=lifecycle_identity(life),
-                                final_publisher_instance_id=self.final.publisher_instance_id,
-                                witness=zero_witness):
-                            # reuse_exact_zero_before_pending_bind already read
-                            # and validated this exact output's native ingress,
-                            # backend application, publisher identity and
-                            # lifecycle after closing the selector. Avoid
-                            # polling and replaying the same file/ledger joins
-                            # in the scarce 100 ms watchdog interval.
-                            receipt = zero_witness['receipt']
-                            native = self.native_safe_stop_ingress_for_receipt(receipt)
-                            try:
-                                native_receive_ns = int(native['fields']['receive_ns'])
-                            except (TypeError, KeyError, ValueError):
-                                raise RuntimeError(
-                                    'R08 reused exact zero witness lost native ingress') from None
-                            if (native_receive_ns != zero_witness['native_receive_ns']
-                                    or not native_zero_ingress_is_fresh(
-                                        self.now(), native_receive_ns,
-                                        max_age_ns=100_000_000)):
-                                raise RuntimeError(
-                                    'R08 reused exact zero witness exceeded watchdog freshness')
-                            latest_zero = {'receipt':receipt, 'native_ingress':native,
-                                'native_receive_ns':native_receive_ns}
-                            self.emit('R08_CLOSED_OUTPUT_REUSED_EXACT_ZERO_WITNESS', {
-                                'source_sequence':receipt.source_sequence,
-                                'final_publish_sequence':receipt.final_publish_sequence,
-                                'native_receive_ns':native_receive_ns,
-                                'application_received_ns':zero_witness['received_ns'],
-                                'steady_ns':self.now(),
-                            })
-                        else:
-                            latest_zero = await self.until(latest_zero_native_ingress,
-                                deadline_ns=deadline,
-                                phase='R08 closed final SAFE_STOP output native ingress',
-                                poll_interval_s=0.0005)
-                        # Recheck the already joined exact application after the
-                        # final native-ingress fence. It remains a valid witness
-                        # while it is within the unchanged 100 ms contract. If
-                        # that wait consumed its freshness, join the closed
-                        # output's own exact application instead; ingress alone
-                        # never substitutes for application. This avoids waiting
-                        # for a second status when the first proof is still fresh,
-                        # without binding from stale evidence or extending a
-                        # deadline.
-                        witness_freshness = r08_application_freshness(
-                            self.now(), zero_witness.get('native_receive_ns'),
-                            zero_witness.get('received_ns'), max_age_ns=100_000_000)
-                        if witness_freshness['valid']:
-                            self.emit('R08_PENDING_BIND_PRIOR_ZERO_WITNESS_STILL_FRESH', {
-                                'applied_publish_sequence':zero_witness['receipt'].final_publish_sequence,
-                                'closed_output_publish_sequence':latest_zero['receipt'].final_publish_sequence,
-                                'native_receive_ns':zero_witness['native_receive_ns'],
-                                'application_received_ns':zero_witness['received_ns'],
-                                'native_age_ns':witness_freshness['native_age_ns'],
-                                'application_age_ns':witness_freshness['application_age_ns'],
-                                'steady_ns':self.now(),
-                            })
-                        else:
-                            zero_witness = await self.await_exact_r08_zero_application(
-                                latest_zero['receipt'], deadline_ns=deadline)
-                            zero_witness = self.reuse_exact_zero_before_pending_bind(
-                                zero_witness=zero_witness)
+                        latest_zero = await self.until(latest_zero_native_ingress,
+                            deadline_ns=deadline,
+                            phase='R08 closed final SAFE_STOP output native ingress',
+                            poll_interval_s=0.0005)
                         token = b1.begin_step()
                         barrier = self.ros_now()
                         if barrier <= stamp_ns(self.ingress.lifecycle.barrier_stamp):
@@ -10200,9 +10134,30 @@ class TrainingWorkerIO:
                             'closed_output_native_receive_ns':latest_zero['native_receive_ns'],
                             'watchdog_budget_remaining_ns':100_000_000 - (
                                 started - latest_zero['native_receive_ns']),
-                            'prior_exact_applied_zero_publish_sequence':zero_witness['receipt'].final_publish_sequence,
+                            'prior_exact_applied_zero_publish_sequence':(
+                                zero_witness.get('receipt').final_publish_sequence
+                                if isinstance(zero_witness, dict)
+                                and zero_witness.get('receipt') is not None else None),
                             'steady_ns':started,'ros_ns':barrier,
                         })
+                        # BIND is now in flight, but admission publication
+                        # remains disabled until this exact final SAFE_STOP has
+                        # an application record. This overlaps only the native
+                        # transaction with the status join; it does not create a
+                        # POLICY receipt, infer application, or relax Safety.
+                        zero_witness = await self.await_exact_r08_zero_application(
+                            latest_zero['receipt'], deadline_ns=deadline)
+                        if zero_witness.get('freshness_expired'):
+                            self.emit('R08_FINAL_ZERO_APPLICATION_EXPIRED_DURING_BIND', {
+                                'source_sequence':latest_zero['receipt'].source_sequence,
+                                'final_publish_sequence':latest_zero['receipt'].final_publish_sequence,
+                                'native_receive_ns':zero_witness['native_receive_ns'],
+                                'native_age_ns':zero_witness['native_age_ns'],
+                                'deadline_ns':deadline,'steady_ns':self.now(),
+                            })
+                            raise TimeoutError('R08 final SAFE_STOP application expired during bind')
+                        zero_witness = self.reuse_exact_zero_before_pending_bind(
+                            zero_witness=zero_witness)
                         return {'selected_receipt':selected,
                             'applied_zero_witness':zero_witness}
                     try:

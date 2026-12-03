@@ -13561,6 +13561,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     async def await_selected_application(receipt, *, deadline_ns):
         events.append(('SELECTED_SAFE_STOP_APPLICATION_WAIT', {
             'source_sequence':receipt.source_sequence,'deadline_ns':deadline_ns}))
+        await asyncio.sleep(0)
+        events.append(('SELECTED_SAFE_STOP_APPLICATION_JOINED', {
+            'source_sequence':receipt.source_sequence}))
         return {'receipt':receipt,'state':NS(applied_physics_iteration=31)}
     value.await_exact_r08_zero_application = await_selected_application
     publication = NS(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
@@ -13634,14 +13637,18 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         'max_age':100_000_000, 'forced_tick':(70_000_000, 90_000_000),
         'early_bind_hook':True}
     names=[name for name,_ in events]
-    assert names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT') \
+    assert names.index('R08_ZERO_STREAM_QUIESCED_AFTER_NATIVE_INGRESS') \
         < names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')
+    assert names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS') \
+        < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')
+    assert names.index('CONTROL_BIND_STARTED') \
+        < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS') \
         < names.index('CONTROL_BIND_STARTED')
     assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP
     assert observed['control_fields']['pending_step_index']==1
     assert next(f for n,f in events if n=='R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')[
-        'prior_exact_applied_zero_publish_sequence']==28
+        'prior_exact_applied_zero_publish_sequence'] is None
 
 
 def test_r08_current_safe_stop_freshness_uses_latest_exact_application():
