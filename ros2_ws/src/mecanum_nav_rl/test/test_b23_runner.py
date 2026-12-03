@@ -7066,6 +7066,28 @@ def worker():
     return value, clock
 
 
+def test_pending_policy_is_held_synchronously_after_safety_stop_revokes_admission():
+    value, _clock = worker()
+    holds = []
+    events = []
+    output = NS(source=4, sequence=199)
+    value.safety = NS(local_training=NS(last_output=output,
+        set_policy_hold=lambda hold: holds.append(hold)))
+    value.ingress.pending_ack = object()
+    value.events = []
+    value._accepted_policy_event_keys = set()
+    value._event_sink = lambda name, facts: events.append((name, dict(facts)))
+
+    facts = {'source':4, 'sequence':199, 'candidate_source':1,
+        'candidate_sequence':6, 'reasons':['NOISY_STALE_OR_FUTURE']}
+    TrainingWorkerIO._emit(value, 'SAFETY_REJECTED', facts)
+
+    assert holds == [True]
+    assert facts['pending_policy_held_after_safe_stop'] is True
+    assert events == [('SAFETY_REJECTED', facts)]
+    assert value.events == [('SAFETY_REJECTED', facts)]
+
+
 def test_worker_orchestration_pump_does_not_own_ros_executor_spin():
     value, _clock = worker()
     value.executor = NS(wait_for_ready_callbacks=lambda **_kwargs: pytest.fail(

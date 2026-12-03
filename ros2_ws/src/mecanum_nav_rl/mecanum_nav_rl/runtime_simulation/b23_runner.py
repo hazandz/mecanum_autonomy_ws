@@ -5551,6 +5551,22 @@ class TrainingWorkerIO:
             raise
 
     def _emit(self, name, facts):
+        # A native SAFE_STOP receipt revokes the currently open POLICY
+        # admission. Keep the local selector from re-issuing that cached
+        # candidate on the next tick if the noisy input recovers before the
+        # B1 cutoff join completes. The Safety stop remains selected until a
+        # later step explicitly opens a new admission and releases this hold.
+        if (name == 'SAFETY_REJECTED'
+                and facts.get('candidate_source') == 1
+                and facts.get('source') == 4
+                and getattr(getattr(self, 'ingress', None), 'pending_ack', None) is not None):
+            adapter = getattr(getattr(self, 'safety', None), 'local_training', None)
+            output = getattr(adapter, 'last_output', None)
+            if (adapter is not None and output is not None
+                    and output.source == facts.get('source')
+                    and output.sequence == facts.get('sequence')):
+                adapter.set_policy_hold(True)
+                facts['pending_policy_held_after_safe_stop'] = True
         lock = getattr(self, '_emit_lock', None)
         if lock is None:
             lock = self._emit_lock = threading.RLock()
