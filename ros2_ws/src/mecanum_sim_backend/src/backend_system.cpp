@@ -2645,29 +2645,56 @@ private:
       const ControlRequest &request, ControlResponse &response)
   {
     const auto ingress_steady_ns = steady_clock_now_();
+    const bool trace_pending_bind =
+        request.operation == ControlRequest::OP_BIND_PENDING_STEP;
     const bool trace_contact_query =
         request.operation == ControlRequest::OP_VERIFY_CONTACT_CAPABILITY &&
         request.probe_action == ControlRequest::PROBE_ACTION_QUERY;
     std::int64_t callback_mutex_acquired_ns = 0;
     auto trace_contact_query_done = [&, ingress_steady_ns](void *) {
-      if (!trace_contact_query) return;
+      if (!trace_contact_query && !trace_pending_bind) return;
       const auto completed_ns = steady_clock_now_();
       const auto elapsed_ns = completed_ns - ingress_steady_ns;
-      if (elapsed_ns < 10'000'000) return;
-      gzmsg << "B23_CONTACT_QUERY_CALLBACK_SLOW request="
-            << request.request_sequence << " result=" << response.result
-            << " reason=" << response.reason_code
-            << " capability=" << response.contact_capability_state
-            << " lock_wait_ns="
-            << (callback_mutex_acquired_ns == 0 ? -1 :
-                callback_mutex_acquired_ns - ingress_steady_ns)
-            << " callback_ns=" << elapsed_ns
-            << " completed_ns=" << completed_ns << std::endl;
+      if (trace_pending_bind)
+      {
+        gzmsg << "B23_BIND_CALLBACK_COMPLETE request="
+              << request.request_sequence << " step="
+              << request.pending_step_index << " result=" << response.result
+              << " reason=" << response.reason_code
+              << " lock_wait_ns="
+              << (callback_mutex_acquired_ns == 0 ? -1 :
+                  callback_mutex_acquired_ns - ingress_steady_ns)
+              << " callback_ns=" << elapsed_ns
+              << " completed_ns=" << completed_ns << std::endl;
+        std::fflush(stdout);
+        return;
+      }
+      if (elapsed_ns >= 10'000'000)
+      {
+        gzmsg << "B23_CONTACT_QUERY_CALLBACK_SLOW request="
+              << request.request_sequence << " result=" << response.result
+              << " reason=" << response.reason_code
+              << " capability=" << response.contact_capability_state
+              << " lock_wait_ns="
+              << (callback_mutex_acquired_ns == 0 ? -1 :
+                  callback_mutex_acquired_ns - ingress_steady_ns)
+              << " callback_ns=" << elapsed_ns
+              << " completed_ns=" << completed_ns << std::endl;
+        std::fflush(stdout);
+      }
     };
     std::unique_ptr<void, decltype(trace_contact_query_done)>
         trace_contact_query_guard(
-            trace_contact_query ? reinterpret_cast<void *>(1) : nullptr,
+            (trace_contact_query || trace_pending_bind) ?
+                reinterpret_cast<void *>(1) : nullptr,
             trace_contact_query_done);
+    if (trace_pending_bind)
+    {
+      gzmsg << "B23_BIND_CALLBACK_ENTRY request=" << request.request_sequence
+            << " step=" << request.pending_step_index
+            << " ingress_ns=" << ingress_steady_ns << std::endl;
+      std::fflush(stdout);
+    }
     response = NewControlResponse(request.request_sequence);
     if (shutdown_started_.load())
     {
