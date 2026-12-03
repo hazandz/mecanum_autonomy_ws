@@ -8783,6 +8783,104 @@ class TrainingWorkerIO:
         })
         return refreshed
 
+    def reuse_exact_zero_before_pending_bind(self, *, zero_witness):
+        """Close Safety on the already applied R08 zero without waiting a tick.
+
+        R08's campaign bind path can consume most of the 100 ms native
+        watchdog between a fresh SAFE_STOP application and the next POLICY
+        publication. Reusing this witness does not refresh that watchdog: the
+        exact native ingress age is rechecked and the stream is closed before
+        OP_BIND_PENDING_STEP. A newer current application is used only when
+        its SAFE_STOP receipt, application and native ingress all match.
+        """
+        from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
+        from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+        from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
+
+        if not isinstance(zero_witness, dict):
+            raise RuntimeError('R08 pending bind requires the exact aligned SAFE_STOP witness')
+        adapter = self.safety.local_training
+        aligned_receipt = zero_witness.get('receipt')
+        if aligned_receipt is None:
+            raise RuntimeError('R08 aligned zero witness has no receipt')
+        life = self.ingress.lifecycle
+        if life is None:
+            raise RuntimeError('R08 aligned zero witness has no lifecycle')
+        expected_lifecycle = lifecycle_identity(life)
+
+        # Stop future periodic SAFE_STOP publications first; any tick already
+        # inside the selector lock completes before this returns.
+        adapter.set_stream_enabled(False)
+        state = self.ingress.backend_state
+        if (state is None or state.fault_flags != 0 or state.paused
+                or state.local_zero_override
+                or state.session_id != self.descriptor['session_id']
+                or state.config_hash != self.descriptor['config_hash']
+                or state.backend_instance_id != self.descriptor['backend_instance_id']
+                or lifecycle_identity(state) != expected_lifecycle
+                or not state.applied_receipt_valid):
+            raise RuntimeError('R08 latest backend state is not a healthy applied zero')
+        receipt = self.ingress.receipt_for_publication_sequence(
+            state.applied_final_publish_sequence)
+        if (receipt is None or receipt.source is not ReceiptSource.SAFE_STOP
+                or receipt.final_publisher_instance_id != self.final.publisher_instance_id
+                or receipt.lifecycle != expected_lifecycle
+                or receipt.session_id != self.descriptor['session_id']
+                or receipt.ingress_config_hash != self.descriptor['config_hash']
+                or receipt.frame_id != 'base_link' or not receipt.admission_valid
+                or any(receipt.final_command)):
+            raise RuntimeError('R08 latest applied receipt is not its exact SAFE_STOP zero')
+        publication = self.final.publication_for_source_sequence(
+            source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=receipt.source_sequence)
+        if (publication is None
+                or publication.final_publisher_instance_id != receipt.final_publisher_instance_id
+                or publication.final_publish_sequence != receipt.final_publish_sequence
+                or publication.source != CommandEnvelope.SOURCE_SAFE_STOP
+                or any((publication.final_command.linear.x,
+                    publication.final_command.linear.y, publication.final_command.angular.z))):
+            raise RuntimeError('R08 latest SAFE_STOP publication is not exact')
+        application = self.ingress.application_for_receipt(receipt)
+        if not isinstance(application, dict):
+            raise RuntimeError('R08 latest SAFE_STOP has no exact application record')
+        applied = application.get('state')
+        received_ns = application.get('received_ns')
+        if (applied is None or type(received_ns) is not int
+                or applied.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
+                or applied.applied_final_publish_sequence != receipt.final_publish_sequence
+                or applied.fault_flags != 0 or applied.paused or applied.local_zero_override
+                or applied.backend_instance_id != self.descriptor['backend_instance_id']
+                or applied.session_id != self.descriptor['session_id']
+                or applied.config_hash != self.descriptor['config_hash']
+                or lifecycle_identity(applied) != expected_lifecycle):
+            raise RuntimeError('R08 exact SAFE_STOP application identity/state mismatch')
+        self.read_native_input_watermark()
+        key = (str(receipt.final_publisher_instance_id),
+            str(receipt.final_publish_sequence), str(receipt.source_sequence),
+            str(receipt.publish_stamp_ns))
+        native = getattr(self, '_native_safe_stop_ingress', {}).get(key)
+        try:
+            native_receive_ns = int(native['fields']['receive_ns'])
+        except (TypeError, KeyError, ValueError):
+            raise RuntimeError('R08 latest SAFE_STOP lacks exact native ingress evidence') from None
+        observed_ns = self.now()
+        native_age_ns = observed_ns - native_receive_ns
+        application_age_ns = observed_ns - received_ns
+        if (native_age_ns < 0 or native_age_ns > 100_000_000
+                or application_age_ns < 0 or application_age_ns > 100_000_000):
+            raise RuntimeError('R08 exact SAFE_STOP witness exceeds unchanged 100 ms freshness')
+        self.emit('POLICY_STEP_BIND_ZERO_WITNESS_REUSED_BEFORE_OP_BIND', {
+            'aligned_publish_sequence':aligned_receipt.final_publish_sequence,
+            'publish_sequence':receipt.final_publish_sequence,
+            'source_sequence':receipt.source_sequence,
+            'native_receive_ns':native_receive_ns,
+            'native_age_ns':native_age_ns,
+            'application_received_ns':received_ns,
+            'application_age_ns':application_age_ns,
+            'steady_ns':observed_ns})
+        return {'receipt':receipt, 'publication':publication,
+            'application':application, 'state':applied, 'received_ns':received_ns,
+            'native_receive_ns':native_receive_ns, 'native_age_ns':native_age_ns}
+
     def _refresh_final_policy_deferral_events(self):
         """Read only newly appended final-publisher records for this run."""
         path = Path(self.descriptor['run_root'])/'final-events.jsonl'
@@ -9151,6 +9249,7 @@ class TrainingWorkerIO:
         preparation_started_ns = self.now()
         deadline = min(self.deadline_ns, preparation_started_ns + 2_000_000_000)
         held_prebind = None
+        r08_bind_alignment = False
         previous_pending_ack = None
         if prebind_admission:
             if self.ingress.pending_ack is None or self.ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN:
@@ -9219,7 +9318,6 @@ class TrainingWorkerIO:
                     aligned_zero_max_native_age_ns = (
                         100_000_000 if normal_step else 20_000_000)
                     descriptor = getattr(self, 'descriptor', {})
-                    r08_bind_alignment = False
                     if (normal_step and str(descriptor.get('run_id', '')).startswith('B23_R08_')):
                         packet_path = descriptor.get('packet_path')
                         if not packet_path:
@@ -9327,8 +9425,12 @@ class TrainingWorkerIO:
             # preparation. Re-anchor it at the last point before creating the
             # B1 slot and binding native admission, then close the stream so a
             # post-bind SAFE_STOP cannot revoke that admission.
-            zero_witness = await self.refresh_zero_before_pending_bind(
-                deadline_ns=deadline)
+            if r08_bind_alignment:
+                zero_witness = self.reuse_exact_zero_before_pending_bind(
+                    zero_witness=zero_witness)
+            else:
+                zero_witness = await self.refresh_zero_before_pending_bind(
+                    deadline_ns=deadline)
             self.emit('POLICY_STEP_BIND_ZERO_REANCHORED_BEFORE_OP_BIND', {
                 'steady_ns': self.now(),
                 'native_application_received_ns': zero_witness.get('received_ns')

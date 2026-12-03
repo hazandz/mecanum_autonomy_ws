@@ -1584,6 +1584,50 @@ def test_r08_forced_zero_tick_is_once_in_early_post_cutoff_window():
         window_ns=window) is None
 
 
+def test_r08_reuses_exact_applied_zero_without_refreshing_watchdog():
+    from mecanum_nav_rl.core.issued_command_cutoff import (
+        IssuedCommandReceiptView, ReceiptSource,
+    )
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
+
+    worker=object.__new__(TrainingWorkerIO)
+    life=EpisodeLifecycleIdentity(1,2,3)
+    receipt=IssuedCommandReceiptView(5_020_000_000,77,2,ReceiptSource.SAFE_STOP,
+        88,2,0,'',life,'session','a'*64,(0.,0.,0.),2,'base_link',True)
+    state=NS(fault_flags=0,paused=False,local_zero_override=False,
+        applied_receipt_valid=True,applied_final_publisher_instance_id=77,
+        applied_final_publish_sequence=2,backend_instance_id=99,
+        session_id='session',config_hash='a'*64,episode_generation=1,
+        reset_epoch=2,runtime_generation=3)
+    worker.safety=NS(local_training=NS(set_stream_enabled=lambda enabled:
+        setattr(worker.safety.local_training,'stream_enabled',enabled),stream_enabled=True))
+    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+        'backend_instance_id':99}
+    worker.ingress=NS(lifecycle=life,backend_state=state,
+        receipt_for_publication_sequence=lambda sequence:receipt if sequence==2 else None,
+        application_for_receipt=lambda _receipt:{'state':state,'received_ns':90})
+    publication=NS(final_publisher_instance_id=77,final_publish_sequence=2,
+        source=CommandEnvelope.SOURCE_SAFE_STOP,
+        final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)))
+    worker.final=NS(publisher_instance_id=77,
+        publication_for_source_sequence=lambda **_kwargs:publication)
+    worker._native_safe_stop_ingress={('77','2','2','5020000000'):
+        {'fields':{'receive_ns':'80'}}}
+    worker.read_native_input_watermark=lambda:None
+    worker.now=lambda:100
+    events=[]; worker.emit=lambda name,facts:events.append((name,facts))
+
+    result=worker.reuse_exact_zero_before_pending_bind(
+        zero_witness={'receipt':receipt,'state':state,'received_ns':90})
+    assert result['receipt'] is receipt
+    assert worker.safety.local_training.stream_enabled is False
+    assert events[-1][0]=='POLICY_STEP_BIND_ZERO_WITNESS_REUSED_BEFORE_OP_BIND'
+    assert events[-1][1]['native_age_ns']==20
+    assert events[-1][1]['application_age_ns']==10
+
+
 def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_path):
     """Select receipt early enough that its exact application remains in the bind window."""
     from mecanum_nav_rl.core.issued_command_cutoff import (
