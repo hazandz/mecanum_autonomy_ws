@@ -842,6 +842,41 @@ def test_local_safety_rejection_records_candidate_and_selected_zero_identity(loc
     assert 'POLICY_HELD' in event['reasons']
 
 
+def test_r08_pipelined_policy_candidate_stays_held_until_post_ack_admission(local_adapter):
+    """An early real candidate cannot produce output before its exact admission opens."""
+    import copy
+    f = local_adapter; adapter = f.adapter
+    from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput
+
+    adapter.set_policy_hold(True)
+    assert adapter.tick().source == f.candidate.SOURCE_SAFE_STOP
+    adapter.set_stream_enabled(False)
+    f.noisy.sample_sequence += 1
+    held_input = copy.deepcopy(f.noisy)
+    held_input.admission_state = LocalTrainingSafetyInput.ADMISSION_INHIBITED
+    held_input.admission_token = [0] * len(held_input.admission_token)
+    adapter.on_safety_input(held_input)
+    adapter.on_command(f.candidate)
+    published_before_admission = len(f.published)
+    assert adapter.tick() is None
+    assert len(f.published) == published_before_admission
+    assert adapter.policy_hold is True and adapter.stream_enabled is False
+
+    f.advance(20_000_000)
+    f.noisy.header.stamp = f.stamp(f.clock.ros)
+    f.noisy.sample_sequence += 1
+    f.noisy.admission_state = LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
+    f.noisy.admission_token = [2] * 16
+    adapter.on_safety_input(f.noisy)
+    adapter.set_policy_hold(False)
+    adapter.set_stream_enabled(True)
+    selected = adapter.tick()
+    assert selected is not None and selected.source == selected.SOURCE_POLICY, \
+        f.state[-1].intervention_reasons
+    assert selected.sequence == f.candidate.sequence
+    assert len(f.published) == published_before_admission + 1
+
+
 def test_local_safety_defers_next_identity_input_until_lifecycle_callback(local_adapter):
     """DDS callbacks may deliver the already-bound sample before its lifecycle callback."""
     f = local_adapter

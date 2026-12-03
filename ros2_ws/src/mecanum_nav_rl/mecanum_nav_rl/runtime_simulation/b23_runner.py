@@ -10580,6 +10580,51 @@ class TrainingWorkerIO:
                         await asyncio.sleep(0)
                         admission_task = asyncio.create_task(
                             prepare_admission_while_zero_application_joins())
+                        # Publish the one real POLICY candidate while bind,
+                        # exact-zero application and post-ACK admission are
+                        # progressing. Safety is still held and the final
+                        # stream is disabled, so this cannot create a final
+                        # command or native receipt before admission. The old
+                        # order waited for admission and then waited again for
+                        # /cmd_policy delivery; under R08 load that second
+                        # callback arrived after the unchanged 100 ms native
+                        # watchdog. Keep the same candidate identity and let
+                        # the ordinary Safety tick select it only after the
+                        # exact admission is present.
+                        from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+                        candidate_envelope = CommandEnvelope()
+                        candidate_envelope.header.frame_id = 'base_link'
+                        issue_stamp_ns = await self.until(
+                            lambda: self.ros_now()
+                            if self.ros_now() > barrier else None,
+                            deadline_ns=step_deadline,
+                            phase='R08 POLICY candidate stamp after action barrier')
+                        candidate_envelope.header.stamp = self._time_msg(issue_stamp_ns)
+                        candidate_envelope.source = candidate_envelope.SOURCE_POLICY
+                        candidate_envelope.source_instance_id = self.policy_source_id
+                        candidate_envelope.sequence = token.step_index
+                        candidate_envelope.episode_generation = life.episode_generation
+                        candidate_envelope.reset_epoch = life.reset_epoch
+                        candidate_envelope.runtime_generation = life.runtime_generation
+                        scales = self.document['training']['local_training']
+                        candidate_envelope.twist.linear.x = float(action[0]) * scales['max_vx_mps']
+                        candidate_envelope.twist.linear.y = float(action[1]) * scales['max_vy_mps']
+                        candidate_envelope.twist.angular.z = float(action[2]) * scales['max_wz_radps']
+                        self.policy_publisher.publish(candidate_envelope)
+                        b1.record_issuance(candidate_envelope, action_barrier_ns=barrier)
+                        r08_early_bind.update(policy_envelope=candidate_envelope,
+                            policy_candidate_published=True)
+                        self.emit('R08_POLICY_CANDIDATE_PUBLISHED_BEFORE_ADMISSION_READY', {
+                            'step_index':token.step_index,
+                            'transition_id':token.transition_id,
+                            'command_sequence':candidate_envelope.sequence,
+                            'source_instance_id':candidate_envelope.source_instance_id,
+                            'issue_stamp_ns':issue_stamp_ns,
+                            'barrier_stamp_ns':barrier,
+                            'selector_held':bool(adapter.policy_hold),
+                            'final_stream_enabled':bool(adapter.stream_enabled),
+                            'steady_ns':self.now(),
+                        })
                         r08_early_bind.update(token=token, barrier=barrier,
                             started=started, deadline=step_deadline, task=bind_task,
                             admission_task=admission_task)
@@ -10941,16 +10986,20 @@ class TrainingWorkerIO:
         # cutoff; FinalTwistPublisher then correctly rejects it after the edge
         # while the pending slot prevents SAFE_STOP watchdog refresh.
         life = self.ingress.lifecycle
-        envelope = CommandEnvelope()
-        envelope.header.frame_id, envelope.header.stamp = 'base_link', self._time_msg(self.ros_now())
-        envelope.source, envelope.source_instance_id, envelope.sequence = (
-            envelope.SOURCE_POLICY, self.policy_source_id, token.step_index)
-        envelope.episode_generation, envelope.reset_epoch, envelope.runtime_generation = (
-            life.episode_generation, life.reset_epoch, life.runtime_generation)
-        scales = self.document['training']['local_training']
-        envelope.twist.linear.x = float(action[0]) * scales['max_vx_mps']
-        envelope.twist.linear.y = float(action[1]) * scales['max_vy_mps']
-        envelope.twist.angular.z = float(action[2]) * scales['max_wz_radps']
+        envelope = r08_early_bind.get('policy_envelope')
+        policy_candidate_published = bool(
+            r08_early_bind.get('policy_candidate_published', False))
+        if envelope is None:
+            envelope = CommandEnvelope()
+            envelope.header.frame_id, envelope.header.stamp = 'base_link', self._time_msg(self.ros_now())
+            envelope.source, envelope.source_instance_id, envelope.sequence = (
+                envelope.SOURCE_POLICY, self.policy_source_id, token.step_index)
+            envelope.episode_generation, envelope.reset_epoch, envelope.runtime_generation = (
+                life.episode_generation, life.reset_epoch, life.runtime_generation)
+            scales = self.document['training']['local_training']
+            envelope.twist.linear.x = float(action[0]) * scales['max_vx_mps']
+            envelope.twist.linear.y = float(action[1]) * scales['max_vy_mps']
+            envelope.twist.angular.z = float(action[2]) * scales['max_wz_radps']
         async def publish_policy_candidate(*, refresh_stamp):
             if refresh_stamp:
                 issue_stamp_ns = self.ros_now()
@@ -11007,7 +11056,7 @@ class TrainingWorkerIO:
                 'admission_ready_steady_ns': self.now()})
             self.ingress.pause_admission_publication()
         held_sample_sequence = None
-        policy_candidate_published = False
+        policy_candidate_published = bool(policy_candidate_published)
         active_hooks = tuple(getattr(self, 'fault_hooks', ()))
         if held_prebind is not None:
             held_sample_sequence = held_prebind.sample_sequence
@@ -11055,6 +11104,25 @@ class TrainingWorkerIO:
             except Exception:
                 pass
             raise
+        if r08_early_bind.get('policy_envelope') is not None:
+            early_candidate = r08_early_bind['policy_envelope']
+            try:
+                await self.until_policy_input(lambda: self.safety.local_training.command
+                    if self.safety.local_training.command is not None
+                    and self.safety.local_training.command.sequence == token.step_index
+                    and self.safety.local_training.command.source_instance_id == self.policy_source_id
+                    else None, deadline_ns=deadline,
+                    phase='R08 pipelined POLICY candidate delivered under selector hold')
+            except Exception as error:
+                self.emit('R08_EARLY_POLICY_CANDIDATE_DELIVERY_FAILED', {
+                    'step_index':token.step_index,
+                    'transition_id':token.transition_id,
+                    'command_sequence':early_candidate.sequence,
+                    'issue_stamp_ns':stamp_ns(early_candidate.header.stamp),
+                    'error':repr(error),
+                    'steady_ns':self.now(),
+                })
+                raise
         self.emit('POLICY_INPUT_DELIVERY_TIMING', {
             'step_index': token.step_index,
             'sample_sequence': target_sample_sequence,

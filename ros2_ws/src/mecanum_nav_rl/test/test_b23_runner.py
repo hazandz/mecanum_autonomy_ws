@@ -13824,14 +13824,16 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     stream_enabled = {'value':True}
     def set_stream_enabled(enabled):
         stream_enabled['value'] = enabled
+        value.safety.local_training.stream_enabled = enabled
         events.append(('STREAM_ENABLED', {'enabled':enabled}))
     policy_hold = {'value':False}
     def set_policy_hold(enabled):
         policy_hold['value'] = enabled
+        value.safety.local_training.policy_hold = enabled
         events.append(('POLICY_HOLD', {'enabled':enabled}))
     value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
         last_output=output, set_stream_enabled=set_stream_enabled,
-        set_policy_hold=set_policy_hold))
+        set_policy_hold=set_policy_hold, stream_enabled=True, policy_hold=False))
     selected_application_count = 0
     applied_receipt = NS(final_publish_sequence=28)
     def reuse_latest_zero(*,zero_witness,stop_stream=True,event_name=None):
@@ -13876,7 +13878,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     value.now=lambda:1_000
     native = {'fields':{'receive_ns':'950'}}
     value.native_safe_stop_ingress_for_receipt = lambda _receipt: native
-    value.ros_now = lambda:1_020_000_000
+    ros_values=iter((1_020_000_000,1_030_000_000,1_030_000_000))
+    value.ros_now = lambda:next(ros_values,1_030_000_000)
     observed = {}
     events=[]
     value.emit=lambda name,facts:events.append((name,facts))
@@ -13888,6 +13891,13 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     value.until=return_if_ready
     value.ingress.last_published_sample_sequence = 10
     value.ingress.last_published_admission_state = 0
+    value.document = {'training':{'local_training':{
+        'max_vx_mps':0.5,'max_vy_mps':0.4,'max_wz_radps':1.0}}}
+    value.policy_source_id = 1234
+    value.policy_publisher = NS(publish=lambda envelope:events.append(
+        ('POLICY_PUBLISHER_SENT', {'sequence':envelope.sequence,
+            'stamp_ns':envelope.header.stamp.sec*1_000_000_000
+                + envelope.header.stamp.nanosec})))
     def arm_pending(ack, publish_admission):
         assert publish_admission is True
         value.ingress.last_published_sample_sequence = 11
@@ -13936,6 +13946,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         def begin_step(self):
             events.append(('B1_BEGIN',{}))
             return NS(step_index=1,transition_id='transition-1')
+        def record_issuance(self, envelope, *, action_barrier_ns):
+            events.append(('B1_ISSUANCE', {'sequence':envelope.sequence,
+                'action_barrier_ns':action_barrier_ns}))
 
     with pytest.raises(AlignmentReached):
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
@@ -13955,6 +13968,11 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         < names.index('R08_PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION')
     assert names.index('ADMISSION_ARMED') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
+    assert names.index('POLICY_PUBLISHER_SENT') \
+        < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')
+    assert names.index('POLICY_PUBLISHER_SENT') < names.index('B1_ISSUANCE')
+    assert names.index('B1_ISSUANCE') \
+        < names.index('R08_POLICY_CANDIDATE_PUBLISHED_BEFORE_ADMISSION_READY')
     assert next(f for n,f in events if n=='STREAM_ENABLED')['enabled'] is False
     assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP
     assert observed['control_fields']['pending_step_index']==1
