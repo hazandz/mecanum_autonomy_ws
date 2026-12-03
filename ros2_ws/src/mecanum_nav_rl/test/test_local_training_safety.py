@@ -607,6 +607,24 @@ def test_measured_adapter_lock_reports_slow_wait_without_changing_exclusion():
     assert facts['thread_name'] == 'test-lock-waiter'
 
 
+def test_measured_adapter_lock_reports_slow_owner_hold_after_release():
+    import threading
+    import time
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import _MeasuredAdapterRLock
+
+    events = []
+    lock = _MeasuredAdapterRLock(threading.RLock(), emit=lambda *item: events.append(item))
+    with lock:
+        time.sleep(0.01)
+
+    assert len(events) == 1
+    event, facts = events[0]
+    assert event == 'SAFETY_ADAPTER_LOCK_HOLD'
+    assert facts['caller'] == 'test_measured_adapter_lock_reports_slow_owner_hold_after_release'
+    assert facts['hold_ns'] >= 5_000_000
+    assert facts['thread_name'] == threading.current_thread().name
+
+
 def test_safety_timer_liveness_monitor_records_executor_stacks_once():
     import threading
     import time

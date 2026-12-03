@@ -14,7 +14,7 @@ import math
 import threading
 import time
 
-from rclpy.serialization import serialize_message
+from rclpy.serialization import deserialize_message, serialize_message
 from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput, SafetyLifecycleState, SimulationContactState, FinalIssuedCommandReceipt
 from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
 from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity, policy_transition_identity
@@ -604,6 +604,27 @@ class LocalTrainingIngress:
                 self.emit('BACKEND_OLD_CONTEXT', {'status_sequence': msg.status_sequence, 'steady_ns': received})
                 return
             if stamp in self._states:
+                previous_raw, previous_received = self._states[stamp]
+                previous = deserialize_message(previous_raw, SimulationContactState)
+                deferred_events.append(('PHYSICS_STATUS_DUPLICATE', {
+                    'status_sequence':int(msg.status_sequence),
+                    'physics_iteration':int(msg.physics_iteration),
+                    'stamp_ns':int(stamp),
+                    'received_steady_ns':int(received),
+                    'status_sequence_previous':int(previous.status_sequence),
+                    'physics_iteration_previous':int(previous.physics_iteration),
+                    'stamp_ns_previous':int(stamp_ns(previous.header.stamp)),
+                    'received_steady_ns_previous':int(previous_received),
+                    'identity':[int(msg.episode_generation),int(msg.reset_epoch),int(msg.runtime_generation)],
+                    'fault_flags':int(msg.fault_flags),
+                    'local_zero_override':bool(msg.local_zero_override),
+                    'actuator_inhibited':bool(msg.actuator_inhibited),
+                    'applied_receipt_valid':bool(msg.applied_receipt_valid),
+                    'applied_final_publish_sequence':int(msg.applied_final_publish_sequence),
+                    'status_sha256':hashlib.sha256(raw).hexdigest(),
+                    'status_sha256_previous':hashlib.sha256(previous_raw).hexdigest(),
+                    'disposition':'fail_closed_exact_physics_join_duplicate',
+                }))
                 self._fail('unpaused status duplicate physics stamp')
             self._put(self._states, stamp, (raw, received), 'backend', deferred_events)
             joined = self._join_physics(stamp)

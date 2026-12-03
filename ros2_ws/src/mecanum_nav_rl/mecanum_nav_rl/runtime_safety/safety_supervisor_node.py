@@ -117,12 +117,19 @@ def scan_values_valid(msg: LaserScan) -> bool:
 
 
 class _MeasuredAdapterRLock:
-    """Record only slow lock acquisition wait; diagnostics never alter locking."""
+    """Record slow lock acquisition and ownership time without changing locking."""
 
     def __init__(self, lock, *, emit, threshold_ns=5_000_000):
         self._lock = lock
         self._emit = emit
         self._threshold_ns = threshold_ns
+        self._owner_lock = threading.Lock()
+        self._owner = None
+        self._owner_started_ns = None
+        self._owner_caller = None
+        self._owner_thread_name = None
+        self._owner_native_id = None
+        self._local = threading.local()
 
     def __enter__(self):
         started_ns = time.monotonic_ns()
@@ -130,9 +137,17 @@ class _MeasuredAdapterRLock:
         self._lock.acquire()
         completed_ns = time.monotonic_ns()
         wait_ns = completed_ns - started_ns
+        depth = getattr(self._local, 'depth', 0)
+        if depth == 0:
+            with self._owner_lock:
+                self._owner = threading.get_ident()
+                self._owner_started_ns = completed_ns
+                self._owner_caller = sys._getframe(1).f_code.co_name
+                self._owner_thread_name = threading.current_thread().name
+                self._owner_native_id = threading.get_native_id()
+        self._local.depth = depth + 1
         if wait_ns >= self._threshold_ns:
             try:
-                import sys
                 caller = sys._getframe(1).f_code.co_name
                 self._emit('SAFETY_ADAPTER_LOCK_WAIT', {
                     'caller': caller, 'started_ns': started_ns,
@@ -147,7 +162,31 @@ class _MeasuredAdapterRLock:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
+        depth = getattr(self._local, 'depth', 1) - 1
+        self._local.depth = depth
+        hold = None
+        if depth == 0:
+            completed_ns = time.monotonic_ns()
+            with self._owner_lock:
+                if self._owner != threading.get_ident():
+                    self._lock.release()
+                    raise RuntimeError('SAFETY_ADAPTER_LOCK_OWNER_MISMATCH')
+                hold = {
+                    'caller': self._owner_caller,
+                    'started_ns': self._owner_started_ns,
+                    'completed_ns': completed_ns,
+                    'hold_ns': completed_ns - self._owner_started_ns,
+                    'thread_name': self._owner_thread_name,
+                    'thread_native_id': self._owner_native_id,
+                }
+                self._owner = self._owner_started_ns = self._owner_caller = None
+                self._owner_thread_name = self._owner_native_id = None
         self._lock.release()
+        if hold is not None and hold['hold_ns'] >= self._threshold_ns:
+            try:
+                self._emit('SAFETY_ADAPTER_LOCK_HOLD', hold)
+            except BaseException:
+                pass
         return False
 
 

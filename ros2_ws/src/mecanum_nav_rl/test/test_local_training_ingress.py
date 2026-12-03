@@ -113,6 +113,31 @@ def test_noisy_output_has_no_ground_truth_reference_and_keeps_source_stamp(sourc
         f.ingress.on_ground_truth(modified)
 
 
+def test_duplicate_unpaused_backend_stamp_keeps_both_status_identities(source):
+    f = source
+    first = f.backend(iteration=283, sequence=1975)
+    second = f.backend(iteration=283, sequence=1976)
+    second.fault_flags = second.FAULT_CONTEXT
+    second.local_zero_override = True
+    second.actuator_inhibited = True
+
+    f.ingress.on_backend(first)
+    with pytest.raises(ValueError, match='unpaused status duplicate physics stamp'):
+        f.ingress.on_backend(second)
+
+    event = next(data for name, data in f.events if name == 'PHYSICS_STATUS_DUPLICATE')
+    assert event['status_sequence'] == 1976
+    assert event['physics_iteration'] == 283
+    assert event['stamp_ns'] == f.clock.ros
+    assert event['received_steady_ns'] == f.clock.steady
+    assert event['status_sequence_previous'] == 1975
+    assert event['physics_iteration_previous'] == 283
+    assert event['stamp_ns_previous'] == f.clock.ros
+    assert event['fault_flags'] == second.FAULT_CONTEXT
+    assert event['local_zero_override'] is True
+    assert event['actuator_inhibited'] is True
+
+
 def test_ground_truth_event_sink_does_not_hold_backend_ingress_lock(source):
     """A slow evidence sink cannot block the independent physics-status reader."""
     f = source

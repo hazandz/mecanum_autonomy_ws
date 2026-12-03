@@ -3452,6 +3452,9 @@ private:
           EmitStructuredDiagnostic([&]() {
             gzmsg << "B23_PAUSE_INTENT_ARMED request=" << request.request_sequence
                 << " fence=" << fence << " iteration=" << update_iteration
+                << " pending_ingress_ns=" << pending.ingress_steady_ns
+                << " pause_enter_budget_ms=" << request.pause_enter_budget_ms
+                << " watchdog_deadline_ns=" << gate_->LastAcceptedSteadyNs() + ReceiptGate::kWatchdogNs
                 << " steady_ns=" << steady_now_ns << " enter_deadline_ns=" << enter_deadline << std::endl;
             std::fflush(stdout);
           });
@@ -3521,16 +3524,16 @@ private:
   void FailPauseLocked(std::uint16_t reason, const std::string &detail)
   {
     const bool first_failure = !reset_pause_failed_;
+    const auto failed_request_sequence = pause_intent_ ? pause_intent_->request_sequence : 0;
     if (first_failure)
     {
-      const auto request_sequence = pause_intent_ ? pause_intent_->request_sequence : 0;
       const auto dispatched_ns = pause_intent_ ? pause_intent_->dispatched_ns : 0;
       const auto edge_ns = pause_intent_ ? pause_intent_->edge_ns : 0;
       const auto intent_revision = pause_intent_ ? pause_intent_->revision : 0;
       const auto enter_deadline_ns = pause_intent_ ? pause_intent_->enter_deadline_ns : 0;
       const auto mutation_deadline_ns = pause_intent_ ? pause_intent_->mutation_deadline_ns : 0;
       gzerr << "B23_PAUSE_FAILURE detail=" << detail
-          << " reason=" << reason << " request=" << request_sequence
+          << " reason=" << reason << " request=" << failed_request_sequence
           << " dispatched_ns=" << dispatched_ns << " edge_ns=" << edge_ns
           << " intent_revision=" << intent_revision
           << " binding_revision=" << control_binding_revision_
@@ -3569,7 +3572,8 @@ private:
           << " steady_ns=" << steady_clock_now_() << std::endl;
       std::fflush(stderr);
     }
-    const auto status_timing = PublishPauseFaultStatusLocked();
+    const auto status_timing = PublishPauseFaultStatusLocked(
+        detail, reason, failed_request_sequence);
     constexpr std::int64_t kSlowPauseFaultStatusNs = 20'000'000;
     if (status_timing.mutex_wait_ns >= kSlowPauseFaultStatusNs ||
         status_timing.publish_ns >= kSlowPauseFaultStatusNs)
@@ -3587,7 +3591,9 @@ private:
   // PostUpdate will publish the newly latched fault. Publish the last measured
   // status as a fault/inhibit update without inventing a physics iteration,
   // timestamp, receipt application, or sensor measurement.
-  StatusPublishTiming PublishPauseFaultStatusLocked()
+  StatusPublishTiming PublishPauseFaultStatusLocked(
+      const std::string &failure_detail, std::uint16_t failure_reason,
+      std::uint64_t failed_request_sequence)
   {
     StatusPublishTiming timing;
     const auto lock_wait_started_ns = steady_clock_now_();
@@ -3607,11 +3613,32 @@ private:
     msg.applied_sim_stamp.sec = 0;
     msg.applied_sim_stamp.nanosec = 0;
 
+    const auto emit_pause_status = [&]() {
+      const auto stamp_ns = TimeNs(msg.header.stamp);
+      EmitStructuredDiagnostic([&]() {
+        gzmsg << "B23_PAUSE_FAULT_STATUS_PUBLISHED"
+            << " request=" << failed_request_sequence
+            << " detail=" << failure_detail
+            << " reason=" << failure_reason
+            << " status_sequence=" << msg.status_sequence
+            << " physics_iteration=" << msg.physics_iteration
+            << " sim_stamp_ns=" << stamp_ns
+            << " paused=" << (msg.paused ? 1 : 0)
+            << " fault_flags=" << msg.fault_flags
+            << " local_zero_override=" << (msg.local_zero_override ? 1 : 0)
+            << " actuator_inhibited=" << (msg.actuator_inhibited ? 1 : 0)
+            << " applied_receipt_valid=" << (msg.applied_receipt_valid ? 1 : 0)
+            << " steady_ns=" << steady_clock_now_() << std::endl;
+        std::fflush(stdout);
+      });
+    };
+
     if (backend_state_sink_)
     {
       const auto publish_started_ns = steady_clock_now_();
       backend_state_sink_(msg);
       timing.publish_ns = steady_clock_now_() - publish_started_ns;
+      emit_pause_status();
       last_backend_state_ = msg;
       last_backend_state_publish_steady_ns_ = steady_clock_now_();
       last_backend_state_publish_paused_ = msg.paused;
@@ -3632,6 +3659,7 @@ private:
       throw;
     }
     timing.publish_ns = steady_clock_now_() - publish_started_ns;
+    emit_pause_status();
     if (heartbeat_trace_writer_)
       RecordHeartbeatTrace(2, msg.status_sequence);
     last_backend_state_ = msg;
