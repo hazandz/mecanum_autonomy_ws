@@ -13547,6 +13547,37 @@ def test_r08_current_safe_stop_freshness_uses_latest_exact_application():
         max_age_ns=100_000_000)['valid']
 
 
+def test_r08_closed_output_reuses_only_matching_applied_zero_native_witness():
+    from types import SimpleNamespace
+    from mecanum_nav_rl.runtime_simulation.b23_runner import (
+        r08_closed_output_matches_zero_witness,
+    )
+
+    lifecycle = (3, 4, 5)
+    zero = SimpleNamespace(linear=SimpleNamespace(x=0., y=0., z=0.),
+        angular=SimpleNamespace(x=0., y=0., z=0.))
+    receipt = SimpleNamespace(source=SimpleNamespace(name='SAFE_STOP'),
+        source_sequence=92, source_instance_id=17, final_publisher_instance_id=19,
+        final_publish_sequence=111, lifecycle=lifecycle, final_command=(0., 0., 0.))
+    publication = SimpleNamespace(source=4, sequence=92, source_instance_id=17,
+        final_publisher_instance_id=19, final_publish_sequence=111, final_command=zero)
+    output = SimpleNamespace(source=4, SOURCE_SAFE_STOP=4, sequence=92,
+        source_instance_id=17, twist=zero)
+    witness = {'receipt':receipt, 'publication':publication,
+        'native_receive_ns':100, 'received_ns':110}
+
+    assert r08_closed_output_matches_zero_witness(output,
+        expected_lifecycle=lifecycle, final_publisher_instance_id=19,
+        witness=witness) is True
+    assert r08_closed_output_matches_zero_witness(output,
+        expected_lifecycle=(3, 4, 6), final_publisher_instance_id=19,
+        witness=witness) is False
+    output.sequence = 93
+    assert r08_closed_output_matches_zero_witness(output,
+        expected_lifecycle=lifecycle, final_publisher_instance_id=19,
+        witness=witness) is False
+
+
 def test_policy_delivery_failure_snapshot_reports_input_binding_without_token_bytes():
     io = object.__new__(TrainingWorkerIO)
     captured = []

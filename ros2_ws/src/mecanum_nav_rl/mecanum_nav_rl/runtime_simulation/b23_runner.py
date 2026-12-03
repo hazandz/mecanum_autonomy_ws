@@ -1027,6 +1027,41 @@ def r08_application_freshness(now_ns, native_received_ns, application_received_n
     }
 
 
+def r08_closed_output_matches_zero_witness(output, *, expected_lifecycle,
+        final_publisher_instance_id, witness):
+    """Reuse an already joined exact witness only when it fences the closed output."""
+    if not isinstance(witness, dict):
+        return False
+    receipt = witness.get('receipt')
+    publication = witness.get('publication')
+    native_receive_ns = witness.get('native_receive_ns')
+    if (receipt is None or publication is None
+            or type(native_receive_ns) is not int or native_receive_ns <= 0):
+        return False
+    if (getattr(output, 'source', None) != getattr(output, 'SOURCE_SAFE_STOP', None)
+            or getattr(output, 'sequence', None) != getattr(receipt, 'source_sequence', None)
+            or getattr(output, 'source_instance_id', None)
+                != getattr(receipt, 'source_instance_id', None)
+            or getattr(getattr(receipt, 'source', None), 'name', None) != 'SAFE_STOP'
+            or getattr(receipt, 'final_publisher_instance_id', None)
+                != final_publisher_instance_id
+            or getattr(receipt, 'lifecycle', None) != expected_lifecycle
+            or getattr(publication, 'source', None) != getattr(output, 'SOURCE_SAFE_STOP', None)
+            or getattr(publication, 'source_sequence',
+                getattr(publication, 'sequence', None)) != output.sequence
+            or getattr(publication, 'source_instance_id', None) != output.source_instance_id
+            or getattr(publication, 'final_publisher_instance_id', None)
+                != final_publisher_instance_id
+            or getattr(publication, 'final_publish_sequence', None)
+                != getattr(receipt, 'final_publish_sequence', None)
+            or any((output.twist.linear.x, output.twist.linear.y, output.twist.angular.z))
+            or any(getattr(receipt, 'final_command', ()))
+            or any((publication.final_command.linear.x,
+                publication.final_command.linear.y, publication.final_command.angular.z))):
+        return False
+    return True
+
+
 def commit_b1_with_bounded_thread_handoff(b1, cutoff):
     """Giới hạn thời gian nhường thread chỉ trong B1 commit, rồi khôi phục."""
     import sys
@@ -9932,10 +9967,43 @@ class TrainingWorkerIO:
                             return {'receipt':receipt, 'native_ingress':native,
                                 'native_receive_ns':received_ns}
 
-                        latest_zero = await self.until(latest_zero_native_ingress,
-                            deadline_ns=deadline,
-                            phase='R08 closed final SAFE_STOP output native ingress',
-                            poll_interval_s=0.0005)
+                        if r08_closed_output_matches_zero_witness(output,
+                                expected_lifecycle=lifecycle_identity(life),
+                                final_publisher_instance_id=self.final.publisher_instance_id,
+                                witness=zero_witness):
+                            # reuse_exact_zero_before_pending_bind already read
+                            # and validated this exact output's native ingress,
+                            # backend application, publisher identity and
+                            # lifecycle after closing the selector. Avoid
+                            # polling and replaying the same file/ledger joins
+                            # in the scarce 100 ms watchdog interval.
+                            receipt = zero_witness['receipt']
+                            native = self.native_safe_stop_ingress_for_receipt(receipt)
+                            try:
+                                native_receive_ns = int(native['fields']['receive_ns'])
+                            except (TypeError, KeyError, ValueError):
+                                raise RuntimeError(
+                                    'R08 reused exact zero witness lost native ingress') from None
+                            if (native_receive_ns != zero_witness['native_receive_ns']
+                                    or not native_zero_ingress_is_fresh(
+                                        self.now(), native_receive_ns,
+                                        max_age_ns=100_000_000)):
+                                raise RuntimeError(
+                                    'R08 reused exact zero witness exceeded watchdog freshness')
+                            latest_zero = {'receipt':receipt, 'native_ingress':native,
+                                'native_receive_ns':native_receive_ns}
+                            self.emit('R08_CLOSED_OUTPUT_REUSED_EXACT_ZERO_WITNESS', {
+                                'source_sequence':receipt.source_sequence,
+                                'final_publish_sequence':receipt.final_publish_sequence,
+                                'native_receive_ns':native_receive_ns,
+                                'application_received_ns':zero_witness['received_ns'],
+                                'steady_ns':self.now(),
+                            })
+                        else:
+                            latest_zero = await self.until(latest_zero_native_ingress,
+                                deadline_ns=deadline,
+                                phase='R08 closed final SAFE_STOP output native ingress',
+                                poll_interval_s=0.0005)
                         # Recheck the already joined exact application after the
                         # final native-ingress fence. It remains a valid witness
                         # while it is within the unchanged 100 ms contract. If
