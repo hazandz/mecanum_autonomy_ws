@@ -10563,10 +10563,17 @@ class TrainingWorkerIO:
                             pending_transition_id=token.transition_id,
                             action_barrier_stamp=self._time_msg(barrier)))
 
-                        async def prepare_admission_while_zero_application_joins():
+                        async def bind_and_arm_pending_admission():
                             ack = await bind_task
-                            post_ack_floor = self.ingress.last_published_sample_sequence
                             arm_pending_policy_admission(ack)
+                            return ack
+
+                        bind_ack_armed_task = asyncio.create_task(
+                            bind_and_arm_pending_admission())
+
+                        async def prepare_admission_while_zero_application_joins():
+                            ack = await bind_ack_armed_task
+                            post_ack_floor = self.ingress.last_published_sample_sequence
                             await self.until(lambda: self.ingress.last_published_sample_sequence
                                 if (self.ingress.last_published_sample_sequence > post_ack_floor
                                     and self.ingress.last_published_admission_state
@@ -10581,11 +10588,11 @@ class TrainingWorkerIO:
                         admission_task = asyncio.create_task(
                             prepare_admission_while_zero_application_joins())
                         # B1 accepts an issuance only after the exact native
-                        # pending-step ACK is bound to this transition and
-                        # action barrier. Wait for that ACK while its
-                        # post-ACK admission preparation continues in parallel.
-                        await bind_task
-                        # Publish the one real POLICY candidate while bind,
+                        # pending-step ACK is installed in ingress for this
+                        # transition and action barrier. Admission sample
+                        # preparation continues in parallel.
+                        await bind_ack_armed_task
+                        # Publish the one real POLICY candidate while the
                         # exact-zero application and post-ACK admission are
                         # progressing. Safety is still held and the final
                         # stream is disabled, so this cannot create a final
@@ -10655,9 +10662,12 @@ class TrainingWorkerIO:
                         except BaseException:
                             if not bind_task.done():
                                 bind_task.cancel()
+                            if not bind_ack_armed_task.done():
+                                bind_ack_armed_task.cancel()
                             if not admission_task.done():
                                 admission_task.cancel()
-                            await asyncio.gather(bind_task, admission_task,
+                            await asyncio.gather(bind_task, bind_ack_armed_task,
+                                admission_task,
                                 return_exceptions=True)
                             raise
                         zero_witness = self.reuse_exact_zero_before_pending_bind(

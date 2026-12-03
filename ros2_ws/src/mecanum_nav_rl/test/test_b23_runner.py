@@ -13885,6 +13885,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     value.emit=lambda name,facts:events.append((name,facts))
 
     async def return_if_ready(predicate, *, deadline_ns, phase, poll_interval_s=0.002):
+        if phase == 'R08 post-bind admission prepared during exact zero application':
+            value.ingress.last_published_sample_sequence = 11
         result=predicate()
         assert result is not None, phase
         return result
@@ -13900,7 +13902,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
                 + envelope.header.stamp.nanosec})))
     def arm_pending(ack, publish_admission):
         assert publish_admission is True
-        value.ingress.last_published_sample_sequence = 11
+        value.ingress.pending_ack = ack
         value.ingress.last_published_admission_state = 2
         events.append(('ADMISSION_ARMED', {'publish_admission':publish_admission}))
     value.ingress.arm_pending = arm_pending
@@ -13914,7 +13916,10 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
             observed['control_fields']=fields
             events.append(('CONTROL_BIND_STARTED',fields))
             events.append(('CONTROL_BIND_ACK_RETURNED', {'operation':operation}))
-            return NS(request=NS(operation=operation),
+            return NS(request=NS(operation=operation,
+                    pending_step_index=fields['pending_step_index'],
+                    pending_transition_id=fields['pending_transition_id'],
+                    action_barrier_stamp=fields['action_barrier_stamp']),
                 response=NS(pending_admission_token=b'pending-token',
                     applied_sim_stamp=Time(sec=1,nanosec=0)),
                 observed_steady_ns=980)
@@ -13948,6 +13953,10 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
             events.append(('B1_BEGIN',{}))
             return NS(step_index=1,transition_id='transition-1')
         def record_issuance(self, envelope, *, action_barrier_ns):
+            assert value.ingress.pending_ack is not None
+            assert value.ingress.pending_ack.request.pending_transition_id == 'transition-1'
+            assert (value.ingress.pending_ack.request.action_barrier_stamp.sec * 1_000_000_000
+                + value.ingress.pending_ack.request.action_barrier_stamp.nanosec) == action_barrier_ns
             events.append(('B1_ISSUANCE', {'sequence':envelope.sequence,
                 'action_barrier_ns':action_barrier_ns}))
 
@@ -13971,6 +13980,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert names.index('POLICY_PUBLISHER_SENT') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')
+    assert names.index('CONTROL_BIND_ACK_RETURNED') \
+        < names.index('ADMISSION_ARMED') < names.index('POLICY_PUBLISHER_SENT')
     assert names.index('CONTROL_BIND_ACK_RETURNED') \
         < names.index('POLICY_PUBLISHER_SENT')
     assert names.index('POLICY_PUBLISHER_SENT') < names.index('B1_ISSUANCE')
