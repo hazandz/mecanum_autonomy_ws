@@ -9976,6 +9976,8 @@ class TrainingWorkerIO:
                             'closed_output_source_sequence':output.sequence,
                             'closed_output_publish_sequence':latest_zero['receipt'].final_publish_sequence,
                             'closed_output_native_receive_ns':latest_zero['native_receive_ns'],
+                            'watchdog_budget_remaining_ns':100_000_000 - (
+                                started - latest_zero['native_receive_ns']),
                             'prior_exact_applied_zero_publish_sequence':zero_witness['receipt'].final_publish_sequence,
                             'steady_ns':started,'ros_ns':barrier,
                         })
@@ -9988,22 +9990,22 @@ class TrainingWorkerIO:
                                 begin_r08_bind_after_native_zero_ingress)
                         zero_witness = await self.align_policy_step_launch_window(
                             deadline_ns=deadline, zero_witness=zero_witness,
-                            # Run 479 showed that binding near the cutoff still
-                            # left the post-ACK sample and publisher callback on
-                            # the far side of the next cutoff: the 18.08 s tick
-                            # was correctly deferred and the first eligible tick
-                            # at 18.12 s missed the unchanged watchdog by 10 ms.
-                            # Select and bind from the middle of the scan window
-                            # so that same post-cutoff POLICY tick remains inside
-                            # the 100 ms receipt window. No freshness, cutoff,
-                            # admission, or watchdog condition is relaxed.
-                            launch_window_ns=((40_000_000, 70_000_000)
+                            # Runs 479 and 481 showed that binding earlier in
+                            # the scan window leaves the post-ACK admission near
+                            # the next cutoff; the publisher then correctly
+                            # defers POLICY and waits another Safety phase. Bind
+                            # in the final 10-40 ms window so the measured
+                            # ACK/admission path lands just after that cutoff,
+                            # allowing the same production selector to publish
+                            # on its first eligible tick within the unchanged
+                            # watchdog. All freshness and cutoff guards remain.
+                            launch_window_ns=((10_000_000, 40_000_000)
                                 if r08_bind_alignment else (50_000_000, 90_000_000)),
-                            receipt_window_ns=((40_000_000, 70_000_000)
+                            receipt_window_ns=((10_000_000, 40_000_000)
                                 if r08_bind_alignment else (50_000_000, 99_000_000)),
                             force_alignment=True,
                             max_native_age_ns=aligned_zero_max_native_age_ns,
-                            force_safe_stop_tick_window_ns=(40_000_000, 70_000_000)
+                            force_safe_stop_tick_window_ns=(10_000_000, 40_000_000)
                                 if r08_bind_alignment else None,
                             **alignment_kwargs)
                     except BaseException:
