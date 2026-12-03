@@ -570,6 +570,32 @@ def test_backend_status_subscription_uses_dedicated_executor_node():
         for node in ast.walk(initializer))
 
 
+def test_ground_truth_subscription_uses_dedicated_executor_node():
+    source = Path(runner_module.__file__).read_text()
+    tree = ast.parse(source)
+    worker = next(node for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == 'TrainingWorkerIO')
+    initializer = next(node for node in worker.body
+        if isinstance(node, ast.FunctionDef) and node.name == '__init__')
+    subscriptions = [node for node in ast.walk(initializer)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == 'create_subscription'
+        and isinstance(node.func.value, ast.Attribute)
+        and node.func.value.attr == 'oracle_executor_node']
+    assert len(subscriptions) == 2  # message-lost callback support, with fallback
+    for subscription in subscriptions:
+        node_arg = subscription.func.value
+        assert (isinstance(node_arg, ast.Attribute)
+            and isinstance(node_arg.value, ast.Name)
+            and node_arg.value.id == 'self'
+            and node_arg.attr == 'oracle_executor_node')
+    assert any(isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name) and node.value.id == 'self'
+        and node.attr == 'oracle_executor_thread'
+        for node in ast.walk(initializer))
+
+
 def test_worker_executor_does_not_take_nodes_owned_by_dedicated_executors():
     source = Path(runner_module.__file__).read_text()
     tree = ast.parse(source)
@@ -593,15 +619,17 @@ def test_worker_executor_does_not_take_nodes_owned_by_dedicated_executors():
     assert any(any(isinstance(part, ast.Name)
         and part.id == 'node_is_owned_by_worker_executor'
         for part in ast.walk(guard.test)) for guard in guards)
-    dedicated_nodes = [object() for _ in range(4)]
+    dedicated_nodes = [object() for _ in range(5)]
     for owner in dedicated_nodes:
         assert not node_is_owned_by_worker_executor(owner,
             safety_node=dedicated_nodes[0],
             backend_status_node=dedicated_nodes[1],
-            receipt_node=dedicated_nodes[2], control_node=dedicated_nodes[3])
+            receipt_node=dedicated_nodes[2], control_node=dedicated_nodes[3],
+            oracle_node=dedicated_nodes[4])
     assert node_is_owned_by_worker_executor(object(),
         safety_node=dedicated_nodes[0], backend_status_node=dedicated_nodes[1],
-        receipt_node=dedicated_nodes[2], control_node=dedicated_nodes[3])
+        receipt_node=dedicated_nodes[2], control_node=dedicated_nodes[3],
+        oracle_node=dedicated_nodes[4])
 
 
 def test_worker_thread_identity_snapshot_maps_native_ids_to_python_threads(monkeypatch):
@@ -7387,6 +7415,47 @@ def test_receipt_executor_cleanup_joins_before_destroying_its_node():
     assert not worker.receipt_executor_thread.is_alive()
     assert order[0] == ('shutdown', 1.0)
     assert order[1:] == [('remove', node), ('destroy', node)]
+
+
+def test_oracle_executor_cleanup_joins_before_destroying_its_node():
+    import threading
+
+    order = []
+    stop = threading.Event()
+
+    class Executor:
+        def shutdown(self, timeout_sec):
+            order.append(('shutdown', timeout_sec))
+            return True
+
+        def remove_node(self, node):
+            order.append(('remove', node))
+
+    class Node:
+        def destroy_node(self):
+            order.append(('destroy', self))
+
+    node = Node()
+    executor = Executor()
+    worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    worker.oracle_executor_stop = stop
+    worker.oracle_executor = executor
+    worker.oracle_executor_node = node
+    worker.oracle_executor_thread = threading.Thread(
+        target=stop.wait, daemon=False)
+    worker.oracle_executor_thread.start()
+    worker.safety_executor = None
+    worker.safety_thread = None
+    worker.executor = None
+    worker.context = NS(ok=lambda: False)
+    worker.nodes = [node]
+    worker.safety = None
+    worker.emit = lambda *_args, **_kwargs: None
+
+    errors = worker.close_context()
+    assert errors == [], errors
+    assert not worker.oracle_executor_thread.is_alive()
+    assert order == [('shutdown', 1.0), ('remove', node), ('destroy', node)]
 
 
 def test_receipt_subscription_isolated_without_changing_approved_qos():

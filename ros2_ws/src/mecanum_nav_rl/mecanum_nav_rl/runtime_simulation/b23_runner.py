@@ -5462,10 +5462,10 @@ def spin_backend_status_executor_until_stopped(executor, stop_event, *,
 
 
 def node_is_owned_by_worker_executor(node, *, safety_node, backend_status_node,
-        receipt_node, control_node):
+        receipt_node, control_node, oracle_node=None):
     """Keep nodes with dedicated executors out of the worker executor."""
     return all(node is not owner for owner in (
-        safety_node, backend_status_node, receipt_node, control_node))
+        safety_node, backend_status_node, receipt_node, control_node, oracle_node))
 
 
 class TrainingWorkerIO:
@@ -5532,6 +5532,11 @@ class TrainingWorkerIO:
         self.backend_status_executor_thread = None
         self.backend_status_executor_stop = threading.Event()
         self.backend_status_executor_error = None
+        self.oracle_executor = None
+        self.oracle_executor_node = None
+        self.oracle_executor_thread = None
+        self.oracle_executor_stop = threading.Event()
+        self.oracle_executor_error = None
         self.safety_executor = None
         self.safety_thread = None
         self.safety_executor_error = None
@@ -5631,29 +5636,45 @@ class TrainingWorkerIO:
                 emit=self.emit, now_ros_ns=self.ros_now)
             self.final.ingress = self.ingress
             for message, topic, callback, qos in (
-                (Odometry, '/mecanum/internal/ground_truth/odom', self.ingress.on_ground_truth, backend_qos),
                 (LaserScan, '/scan', self.ingress.on_scan, sensor_qos),
                 (SafetyLifecycleState, '/mecanum/safety_lifecycle_state', self.ingress.bind_lifecycle, reliable),
                 (SafetyState, '/mecanum/safety_state', self.ingress.on_safety_state, reliable),
             ):
                 observed = self.observed_callback(message, topic, callback)
-                if topic == '/mecanum/internal/ground_truth/odom':
-                    ground_truth_callbacks = SubscriptionEventCallbacks(
-                        message_lost=make_message_lost_callback(
-                            topic, self.emit, self.now))
-                    try:
-                        subscription = self.node.create_subscription(message, topic,
-                            observed, qos, raw=True,
-                            event_callbacks=ground_truth_callbacks)
-                    except UnsupportedEventTypeError as error:
-                        self.emit('RMW_MESSAGE_LOST_EVENT_UNSUPPORTED', {
-                            'topic': topic, 'error': repr(error), 'steady_ns': self.now()})
-                        subscription = self.node.create_subscription(message, topic,
-                            observed, qos, raw=True)
-                else:
-                    subscription = self.node.create_subscription(message, topic,
-                        observed, qos, raw=True)
+                subscription = self.node.create_subscription(message, topic,
+                    observed, qos, raw=True)
                 self.subscriptions.append(subscription)
+            # GroundTruth drives the exact 100 Hz oracle/backend join and the
+            # post-bind admission sample. Keep its raw callback off the worker
+            # executor that services /clock, scan, lifecycle and RPC-related
+            # ingress. The same ingress callback, lock, QoS and sample contract
+            # remain in force; only ROS callback scheduling ownership changes.
+            ground_truth_topic = '/mecanum/internal/ground_truth/odom'
+            self.oracle_executor_node = Node(
+                'b23_oracle_ingress', context=self.context,
+                parameter_overrides=base_params)
+            self.nodes.append(self.oracle_executor_node)
+            ground_truth_observed = self.observed_callback(
+                Odometry, ground_truth_topic, self.ingress.on_ground_truth)
+            ground_truth_callbacks = SubscriptionEventCallbacks(
+                message_lost=make_message_lost_callback(
+                    ground_truth_topic, self.emit, self.now))
+            try:
+                self.ground_truth_subscription = self.oracle_executor_node.create_subscription(
+                    Odometry, ground_truth_topic, ground_truth_observed,
+                    backend_qos, raw=True, event_callbacks=ground_truth_callbacks)
+            except UnsupportedEventTypeError as error:
+                self.emit('RMW_MESSAGE_LOST_EVENT_UNSUPPORTED', {
+                    'topic':ground_truth_topic,'error':repr(error),'steady_ns':self.now()})
+                self.ground_truth_subscription = self.oracle_executor_node.create_subscription(
+                    Odometry, ground_truth_topic, ground_truth_observed,
+                    backend_qos, raw=True)
+            self.oracle_executor = SingleThreadedExecutor(context=self.context)
+            self.oracle_executor.add_node(self.oracle_executor_node)
+            self.oracle_executor_thread = threading.Thread(
+                target=self._spin_oracle_executor,
+                name='b23-oracle-ingress', daemon=False)
+            self.oracle_executor_thread.start()
             # Backend application/status is the join that proves a final
             # receipt reached physics. Keep its raw callback out of the
             # single-thread clock/scan/lifecycle ingress executor: a queued
@@ -5765,7 +5786,8 @@ class TrainingWorkerIO:
                         safety_node=self.safety,
                         backend_status_node=self.backend_status_executor_node,
                         receipt_node=self.receipt_executor_node,
-                        control_node=self.control_executor_node):
+                        control_node=self.control_executor_node,
+                        oracle_node=self.oracle_executor_node):
                     self.executor.add_node(node)
             self.emit('WORKER_SOURCES', {'policy_source_instance_id': self.policy_source_id,
                 'safe_stop_source_instance_id': self.safe_stop_source_id,
@@ -6570,6 +6592,8 @@ class TrainingWorkerIO:
                     raise RuntimeError('LOCAL_TRAINING control executor failed') from self.control_executor_error
                 if getattr(self, 'backend_status_executor_error', None) is not None:
                     raise RuntimeError('LOCAL_TRAINING backend-status executor failed') from self.backend_status_executor_error
+                if getattr(self, 'oracle_executor_error', None) is not None:
+                    raise RuntimeError('LOCAL_TRAINING oracle executor failed') from self.oracle_executor_error
                 self._deliver_future_receipts_after_clock()
                 self._deliver_r04d_ingress_lifecycle_if_due()
                 pause_started_ns = time.monotonic_ns()
@@ -8034,6 +8058,9 @@ class TrainingWorkerIO:
         backend_status_executor_stop = getattr(self, 'backend_status_executor_stop', None)
         if backend_status_executor_stop is not None:
             backend_status_executor_stop.set()
+        oracle_executor_stop = getattr(self, 'oracle_executor_stop', None)
+        if oracle_executor_stop is not None:
+            oracle_executor_stop.set()
         receipt_executor = getattr(self, 'receipt_executor', None)
         if receipt_executor is not None:
             try:
@@ -8055,6 +8082,13 @@ class TrainingWorkerIO:
                     errors.append('backend_status_executor_shutdown_not_joined')
             except BaseException as error:
                 errors.append('backend_status_executor_shutdown:' + repr(error))
+        oracle_executor = getattr(self, 'oracle_executor', None)
+        if oracle_executor is not None:
+            try:
+                if not oracle_executor.shutdown(timeout_sec=1.0):
+                    errors.append('oracle_executor_shutdown_not_joined')
+            except BaseException as error:
+                errors.append('oracle_executor_shutdown:' + repr(error))
         receipt_executor_thread = getattr(self, 'receipt_executor_thread', None)
         if receipt_executor_thread is not None:
             receipt_executor_thread.join(timeout=1.0)
@@ -8070,6 +8104,11 @@ class TrainingWorkerIO:
             backend_status_executor_thread.join(timeout=1.0)
             if backend_status_executor_thread.is_alive():
                 errors.append('backend_status_executor_thread_not_joined')
+        oracle_executor_thread = getattr(self, 'oracle_executor_thread', None)
+        if oracle_executor_thread is not None:
+            oracle_executor_thread.join(timeout=1.0)
+            if oracle_executor_thread.is_alive():
+                errors.append('oracle_executor_thread_not_joined')
         if self.safety_executor is not None:
             try:
                 if not self.safety_executor.shutdown(timeout_sec=1.0):
@@ -8101,7 +8140,8 @@ class TrainingWorkerIO:
             and (worker_executor_thread is None or not worker_executor_thread.is_alive())
             and (receipt_executor_thread is None or not receipt_executor_thread.is_alive())
             and (control_executor_thread is None or not control_executor_thread.is_alive())
-            and (backend_status_executor_thread is None or not backend_status_executor_thread.is_alive()))
+            and (backend_status_executor_thread is None or not backend_status_executor_thread.is_alive())
+            and (oracle_executor_thread is None or not oracle_executor_thread.is_alive()))
         if owned_threads_joined:
             for node in reversed(self.nodes):
                 try:
@@ -8109,6 +8149,7 @@ class TrainingWorkerIO:
                         self.receipt_executor if node is getattr(self, 'receipt_executor_node', None) else
                         self.control_executor if node is getattr(self, 'control_executor_node', None)
                         else self.backend_status_executor if node is getattr(self, 'backend_status_executor_node', None)
+                        else self.oracle_executor if node is getattr(self, 'oracle_executor_node', None)
                         else self.executor)
                     if owner is not None: owner.remove_node(node)
                     node.destroy_node()
@@ -8146,6 +8187,14 @@ class TrainingWorkerIO:
         except BaseException as error:
             if not self.backend_status_executor_stop.is_set():
                 self.backend_status_executor_error = error
+
+    def _spin_oracle_executor(self):
+        try:
+            spin_worker_executor_until_stopped(
+                self.oracle_executor, self.oracle_executor_stop)
+        except BaseException as error:
+            if not self.oracle_executor_stop.is_set():
+                self.oracle_executor_error = error
 
     async def startup(self):
         from rclpy.lifecycle import TransitionCallbackReturn
