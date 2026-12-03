@@ -9008,7 +9008,9 @@ def test_reset_path_does_not_drain_when_latest_output_is_already_safe_stop():
 
 
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
-def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_source):
+@pytest.mark.parametrize('stable_policy_output', [False, True])
+def test_freeze_step_streams_quiesces_policy_before_exact_application_join(
+        last_source, stable_policy_output):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
     value, clock = worker()
     calls, events = [], []
@@ -9102,8 +9104,10 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_
             if clock.ns < policy_application_ready_ns[0]:
                 return None
             if receipt.final_publish_sequence == 20:
-                adapter.last_output.header.stamp = NS(sec=3, nanosec=50_000_000)
-                calls.append(('policy_application_ready', 20, clock.ns))
+                if not stable_policy_output:
+                    adapter.last_output.header.stamp = NS(sec=3, nanosec=50_000_000)
+                calls.append(('policy_application_ready', 20, clock.ns,
+                    stable_policy_output))
                 return {'state':state, 'received_ns':clock.ns}
             if receipt.final_publish_sequence == 22:
                 state.applied_final_publish_sequence = 22
@@ -9171,6 +9175,11 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(last_
         assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED' in names
         assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED' in names
         assert any(call[0] == 'writer_ack' for call in calls)
+        if stable_policy_output:
+            assert sum(call[0] == 'writer_ack' for call in calls) == 1
+            assert 'QUIESCED_POLICY_APPLICATION_READY_FOR_SAFE_STOP' in names
+        else:
+            assert sum(call[0] == 'writer_ack' for call in calls) >= 2
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') < names.index('INHIBITED_SAFETY_INPUT_DRAINED')
         inhibited = next(facts for name, facts in events if name == 'INHIBITED_SAFETY_INPUT_DRAINED')
         assert inhibited['sample_sequence'] == 10

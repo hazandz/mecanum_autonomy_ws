@@ -3991,6 +3991,27 @@ async def drain_final_publication_before_close(
                         or state.applied_final_publish_sequence
                             != current_receipt.final_publish_sequence):
                     raise RuntimeError('latest Safety output lacks exact clean native application')
+            if (quiesced_policy_output and current_application is not None
+                    and output_identity(current_output) == output_identity(output)
+                    and current_receipt.final_publish_sequence
+                        == receipt.final_publish_sequence):
+                # The selector lock was already closed before the first writer
+                # ACK above. Its exact final receipt has now reached native and
+                # has a clean application, so no later POLICY tick can exist.
+                # A second ACK here adds latency after the receipt watchdog's
+                # clock has already started without strengthening that proof.
+                # Hand the exact application to the caller, which still emits
+                # and joins the ordinary SAFE_STOP before the next bind.
+                output, receipt, application = (
+                    current_output, current_receipt, current_application)
+                io.emit('QUIESCED_POLICY_APPLICATION_READY_FOR_SAFE_STOP', {
+                    'source_sequence':receipt.sequence,
+                    'final_publish_sequence':receipt.final_publish_sequence,
+                    'selector_quiesced_before_writer_fence':True,
+                    'writer_fences_before_application':1,
+                    'application_received_ns':application.get('received_ns'),
+                    'steady_ns':io.now()})
+                break
             if current_application is None:
                 if quiesced_policy_output:
                     # The output was already published before the selector
