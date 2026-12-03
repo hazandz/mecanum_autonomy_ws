@@ -1006,6 +1006,46 @@ def native_zero_ingress_is_fresh(now_ns, received_ns, *, max_age_ns):
             and 0 <= now_ns - received_ns <= max_age_ns)
 
 
+def r08_native_safe_stop_ingress_for_output(records, *, publisher_id, source_sequence):
+    """Join a stable Safety SAFE_STOP output to its native ingress key.
+
+    The source stamp and final publication stamp differ in the producer path.
+    Join on publisher instance and Safety source sequence, retaining the exact
+    native final sequence, publication stamp and receive time. The actual ROS
+    receipt remains mandatory before application/admission.
+    """
+    publisher_id, source_sequence = str(publisher_id), str(source_sequence)
+    matching = []
+    for key, row in records.items():
+        if (not isinstance(key, tuple) or len(key) != 4
+                or key[0] != publisher_id or key[2] != source_sequence):
+            continue
+        if (not isinstance(key[1], str) or not key[1].isdigit()
+                or not isinstance(key[3], str) or not key[3].isdigit()):
+            raise RuntimeError('R08 native SAFE_STOP key is invalid')
+        fields = row.get('fields', {}) if isinstance(row, dict) else {}
+        if (not isinstance(row, dict)
+                or row.get('kind') != 'B23_SAFE_STOP_RECEIPT_INGRESS'
+                or fields.get('publisher') != key[0]
+                or fields.get('key') != key[1]
+                or fields.get('source_sequence') != key[2]
+                or fields.get('stamp_ns') != key[3]):
+            raise RuntimeError('R08 native zero ingress identity mismatch')
+        receive_ns = fields.get('receive_ns')
+        if (not isinstance(receive_ns, str) or not receive_ns.isdigit()
+                or int(receive_ns) <= 0 or int(key[3]) <= 0
+                or int(key[1]) <= 0):
+            raise RuntimeError('R08 native SAFE_STOP ingress record is invalid')
+        matching.append((int(key[1]), key, row, int(receive_ns), int(key[3])))
+    if not matching:
+        return None
+    sequence, key, row, receive_ns, publish_stamp_ns = max(
+        matching, key=lambda item:item[0])
+    return {'native_key':key, 'native_ingress':row,
+        'final_publish_sequence':sequence, 'source_sequence':int(source_sequence),
+        'native_receive_ns':receive_ns, 'publish_stamp_ns':publish_stamp_ns}
+
+
 def r08_application_freshness(now_ns, native_received_ns, application_received_ns,
                               *, max_age_ns):
     """Đo tuổi ingress, tuổi application và độ trễ cho một cặp receipt exact."""
@@ -8546,6 +8586,45 @@ class TrainingWorkerIO:
             current_window = current_ros_ns // period_ns
             current_remaining_ns = policy_bind_launch_window_remaining_ns(
                 current_ros_ns, period_ns)
+            if after_native_ingress is not None:
+                # R08 must not wait for the worker's ROS receipt callback to
+                # notice a receipt that the native receiver has already
+                # queued. Match the current real Safety output to direct
+                # native ingress first; the callback below starts BIND, then
+                # joins the actual ROS receipt and application before POLICY.
+                output = getattr(adapter, 'last_output', None)
+                if (output is not None
+                        and output.source == output.SOURCE_SAFE_STOP
+                        and not any((output.twist.linear.x, output.twist.linear.y,
+                            output.twist.angular.z))
+                        and lifecycle_identity(output) == expected_lifecycle
+                        and policy_bind_launch_window_ready(
+                            current_remaining_ns, window_ns=launch_window_ns)):
+                    self.read_native_input_watermark()
+                    direct = r08_native_safe_stop_ingress_for_output(
+                        getattr(self, '_native_safe_stop_ingress', {}),
+                        publisher_id=self.final.publisher_instance_id,
+                        source_sequence=output.sequence)
+                    if direct is not None:
+                        publish_stamp_ns = direct['publish_stamp_ns']
+                        stamp_remaining_ns = policy_bind_launch_window_remaining_ns(
+                            publish_stamp_ns, period_ns)
+                        if (publish_stamp_ns > target_cutoff_ns
+                                and publish_stamp_ns // period_ns == current_window
+                                and policy_bind_launch_window_ready(
+                                    stamp_remaining_ns, window_ns=receipt_window_ns)
+                                and native_zero_ingress_is_fresh(
+                                    self.now(), direct['native_receive_ns'],
+                                    max_age_ns=max_native_age_ns)):
+                            return {'receipt':None, 'publication':None,
+                                'native_ingress':direct['native_ingress'],
+                                'native_receive_ns':direct['native_receive_ns'],
+                                'remaining_to_cutoff_ns':current_remaining_ns,
+                                'native_direct_output':True,
+                                'native_key':direct['native_key'],
+                                'source_sequence':direct['source_sequence'],
+                                'final_publish_sequence':direct['final_publish_sequence'],
+                                'publish_stamp_ns':publish_stamp_ns}
             for receipt in reversed(ingress_receipt_snapshot(self.ingress)):
                 if receipt.final_publish_sequence <= baseline:
                     continue
@@ -10033,11 +10112,14 @@ class TrainingWorkerIO:
 
                         nonlocal zero_witness
                         selected = aligned.get('receipt') if isinstance(aligned, dict) else None
-                        if (selected is None
-                                or selected.source is not ReceiptSource.SAFE_STOP
-                                or selected.final_publisher_instance_id != self.final.publisher_instance_id
+                        if selected is not None and (
+                                selected.source is not ReceiptSource.SAFE_STOP
+                                or selected.final_publisher_instance_id
+                                    != self.final.publisher_instance_id
                                 or not is_zero_final_receipt_command(selected)):
-                            raise RuntimeError('R08 early bind lacks the exact queued SAFE_STOP receipt')
+                            raise RuntimeError('R08 early bind selected a non-zero/non-SAFE_STOP receipt')
+                        if (selected is None and not aligned.get('native_direct_output')):
+                            raise RuntimeError('R08 early bind lacks direct native SAFE_STOP evidence')
 
                         adapter = self.safety.local_training
                         # Quiesce the real zero producer as soon as its selected
@@ -10049,8 +10131,10 @@ class TrainingWorkerIO:
                         # dedicated status executor catches up.
                         adapter.set_stream_enabled(False)
                         self.emit('R08_ZERO_STREAM_QUIESCED_AFTER_NATIVE_INGRESS', {
-                            'selected_source_sequence':selected.source_sequence,
-                            'selected_publish_sequence':selected.final_publish_sequence,
+                            'selected_source_sequence':(selected.source_sequence if selected
+                                is not None else aligned.get('source_sequence')),
+                            'selected_publish_sequence':(selected.final_publish_sequence if selected
+                                is not None else aligned.get('final_publish_sequence')),
                             'selected_native_receive_ns':aligned.get('native_receive_ns'),
                             'steady_ns':self.now(),
                         })
@@ -10072,38 +10156,17 @@ class TrainingWorkerIO:
                             # actual ROS receipt and backend application remain
                             # mandatory below before admission is allowed.
                             self.read_native_input_watermark()
-                            publisher_id = str(self.final.publisher_instance_id)
-                            source_sequence = str(output.sequence)
-                            matching = []
-                            for native_key, native in getattr(
-                                    self, '_native_safe_stop_ingress', {}).items():
-                                if (native_key[0] == publisher_id
-                                        and native_key[2] == source_sequence):
-                                    matching.append((int(native_key[1]), native_key, native))
-                            if not matching:
+                            direct = r08_native_safe_stop_ingress_for_output(
+                                getattr(self, '_native_safe_stop_ingress', {}),
+                                publisher_id=self.final.publisher_instance_id,
+                                source_sequence=output.sequence)
+                            if direct is None:
                                 return None
-                            _, native_key, native = max(matching, key=lambda row: row[0])
-                            if native.get('kind') != 'B23_SAFE_STOP_RECEIPT_INGRESS':
-                                raise RuntimeError('R08 native zero ingress record has wrong kind')
-                            native_fields = native.get('fields', {})
-                            if (native_fields.get('publisher') != native_key[0]
-                                    or native_fields.get('key') != native_key[1]
-                                    or native_fields.get('source_sequence') != native_key[2]
-                                    or native_fields.get('stamp_ns') != native_key[3]):
-                                raise RuntimeError('R08 direct native zero ingress identity mismatch')
-                            try:
-                                received_ns = int(native_fields['receive_ns'])
-                            except (KeyError, TypeError, ValueError):
-                                raise RuntimeError('R08 latest zero native ingress record is invalid') from None
-                            if received_ns <= 0 or not native_zero_ingress_is_fresh(
-                                    self.now(), received_ns, max_age_ns=100_000_000):
+                            if not native_zero_ingress_is_fresh(
+                                    self.now(), direct['native_receive_ns'],
+                                    max_age_ns=100_000_000):
                                 return None
-                            return {'native_key':native_key,
-                                'native_ingress':native,
-                                'native_receive_ns':received_ns,
-                                'final_publish_sequence':int(native_key[1]),
-                                'source_sequence':output.sequence,
-                                'publish_stamp_ns':int(native_key[3])}
+                            return direct
 
                         latest_zero = await self.until(latest_zero_native_ingress,
                             deadline_ns=deadline,
@@ -10134,7 +10197,7 @@ class TrainingWorkerIO:
                         r08_early_bind.update(token=token, barrier=barrier,
                             started=started, deadline=step_deadline, task=bind_task)
                         self.emit('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS', {
-                            'selected_zero_publish_sequence':selected.final_publish_sequence,
+                            'selected_zero_publish_sequence':latest_zero['final_publish_sequence'],
                             'selected_zero_native_receive_ns':aligned['native_receive_ns'],
                             'closed_output_source_sequence':output.sequence,
                             'closed_output_publish_sequence':latest_zero['final_publish_sequence'],
@@ -10168,6 +10231,12 @@ class TrainingWorkerIO:
                                 or receipt.lifecycle != lifecycle_identity(life)
                                 or not is_zero_final_receipt_command(receipt)):
                             raise RuntimeError('R08 fenced native zero lacks its exact ROS receipt')
+                        # This is the real subscriber receipt that arrived
+                        # after BIND began from direct native ingress. Keeping
+                        # this mutation lets the ordinary alignment/application
+                        # validation below consume the exact receipt without
+                        # constructing a substitute.
+                        aligned['receipt'] = receipt
                         zero_witness = await self.await_exact_r08_zero_application(
                             receipt, deadline_ns=deadline)
                         if zero_witness.get('freshness_expired'):
@@ -10181,7 +10250,7 @@ class TrainingWorkerIO:
                             raise TimeoutError('R08 final SAFE_STOP application expired during bind')
                         zero_witness = self.reuse_exact_zero_before_pending_bind(
                             zero_witness=zero_witness)
-                        return {'selected_receipt':selected,
+                        return {'selected_receipt':receipt,
                             'applied_zero_witness':zero_witness}
                     try:
                         alignment_kwargs = {}

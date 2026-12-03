@@ -365,6 +365,40 @@ def test_native_zero_selection_enforces_original_age_bound(now_ns, received_ns, 
         now_ns, received_ns, max_age_ns=20) is expected
 
 
+def test_r08_native_ingress_join_uses_publisher_source_sequence_not_source_stamp():
+    records = {
+        ('88','30','7','1010000000'):{
+            'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','fields':{
+                'publisher':'88','key':'30','source_sequence':'7',
+                'stamp_ns':'1010000000','receive_ns':'950'}},
+        ('88','31','7','1020000000'):{
+            'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','fields':{
+                'publisher':'88','key':'31','source_sequence':'7',
+                'stamp_ns':'1020000000','receive_ns':'970'}},
+        ('88','32','8','1030000000'):{
+            'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','fields':{
+                'publisher':'88','key':'32','source_sequence':'8',
+                'stamp_ns':'1030000000','receive_ns':'980'}},
+    }
+    joined = runner_module.r08_native_safe_stop_ingress_for_output(
+        records, publisher_id=88, source_sequence=7)
+    assert joined['native_key'] == ('88','31','7','1020000000')
+    assert joined['final_publish_sequence'] == 31
+    assert joined['source_sequence'] == 7
+    assert joined['publish_stamp_ns'] == 1_020_000_000
+    assert joined['native_receive_ns'] == 970
+
+
+def test_r08_native_ingress_join_rejects_conflicting_identity_fields():
+    records = {('88','30','7','1010000000'):{
+        'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','fields':{
+            'publisher':'88','key':'30','source_sequence':'7',
+            'stamp_ns':'1000000000','receive_ns':'950'}}}
+    with pytest.raises(RuntimeError, match='identity mismatch'):
+        runner_module.r08_native_safe_stop_ingress_for_output(
+            records, publisher_id=88, source_sequence=7)
+
+
 def test_worker_async_task_snapshot_captures_suspended_production_task():
     async def blocked_worker():
         release = asyncio.Event()
