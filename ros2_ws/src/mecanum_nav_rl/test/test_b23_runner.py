@@ -13660,12 +13660,15 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         events.append(('STREAM_ENABLED', {'enabled':enabled}))
     value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
         last_output=output, set_stream_enabled=set_stream_enabled))
+    selected_application_count = 0
     applied_receipt = NS(final_publish_sequence=28)
     def reuse_latest_zero(*,zero_witness,stop_stream=True,event_name=None):
         events.append((event_name, {'stop_stream':stop_stream}))
         return {'receipt':applied_receipt,'native_receive_ns':950,'received_ns':980}
     value.reuse_exact_zero_before_pending_bind = reuse_latest_zero
     async def await_selected_application(receipt, *, deadline_ns, close_stream=True):
+        nonlocal selected_application_count
+        selected_application_count += 1
         assert close_stream is False
         events.append(('SELECTED_SAFE_STOP_APPLICATION_WAIT', {
             'source_sequence':receipt.source_sequence,'deadline_ns':deadline_ns}))
@@ -13674,8 +13677,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
             'source_sequence':receipt.source_sequence}))
         events.append(('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES', {
             'source_sequence':receipt.source_sequence}))
+        native_age_ns = 35_638_689 if selected_application_count == 1 else 10_000_000
         return {'receipt':receipt,'state':NS(applied_physics_iteration=31),
-            'native_receive_ns':950,'native_age_ns':10_000_000,
+            'native_receive_ns':950,'native_age_ns':native_age_ns,
             'received_ns':980}
     value.await_exact_r08_zero_application = await_selected_application
     publication = NS(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
@@ -13757,6 +13761,12 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     names=[name for name,_ in events]
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
+    headroom_retry = next(f for n,f in events
+        if n == 'R08_LIVE_ZERO_APPLICATION_RESELECTED')
+    assert headroom_retry['native_age_ns'] == 35_638_689
+    assert headroom_retry['watchdog_budget_remaining_ns'] == 64_361_311
+    assert headroom_retry['headroom_sufficient'] is False
+    assert selected_application_count == 2
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED') \
         < names.index('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES') \
         < names.index('STREAM_ENABLED') \
