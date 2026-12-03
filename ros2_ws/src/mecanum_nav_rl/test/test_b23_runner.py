@@ -1724,6 +1724,13 @@ def test_r08_reuses_exact_applied_zero_without_refreshing_watchdog():
     assert events[-1][0]=='POLICY_STEP_BIND_ZERO_WITNESS_REUSED_BEFORE_OP_BIND'
     assert events[-1][1]['native_age_ns']==20
     assert events[-1][1]['application_age_ns']==10
+    worker.safety.local_training.stream_enabled=True
+    result=worker.reuse_exact_zero_before_pending_bind(
+        zero_witness={'receipt':receipt,'state':state,'received_ns':90},
+        stop_stream=False,event_name='R08_LATEST_EXACT_ZERO_APPLICATION_REUSED_DURING_BIND')
+    assert result['receipt'] is receipt
+    assert worker.safety.local_training.stream_enabled is True
+    assert events[-1][0]=='R08_LATEST_EXACT_ZERO_APPLICATION_REUSED_DURING_BIND'
 
 
 def test_r08_rejects_local_zero_override_and_records_current_state_snapshot():
@@ -13593,13 +13600,18 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
         last_output=output, set_stream_enabled=lambda _enabled: None))
     applied_receipt = NS(final_publish_sequence=28)
-    value.reuse_exact_zero_before_pending_bind = lambda *,zero_witness: {
-        'receipt':applied_receipt}
-    async def await_selected_application(receipt, *, deadline_ns):
+    def reuse_latest_zero(*,zero_witness,stop_stream=True,event_name=None):
+        events.append((event_name, {'stop_stream':stop_stream}))
+        return {'receipt':applied_receipt,'native_receive_ns':950,'received_ns':980}
+    value.reuse_exact_zero_before_pending_bind = reuse_latest_zero
+    async def await_selected_application(receipt, *, deadline_ns, close_stream=True):
+        assert close_stream is False
         events.append(('SELECTED_SAFE_STOP_APPLICATION_WAIT', {
             'source_sequence':receipt.source_sequence,'deadline_ns':deadline_ns}))
         await asyncio.sleep(0)
         events.append(('SELECTED_SAFE_STOP_APPLICATION_JOINED', {
+            'source_sequence':receipt.source_sequence}))
+        events.append(('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES', {
             'source_sequence':receipt.source_sequence}))
         return {'receipt':receipt,'state':NS(applied_physics_iteration=31),
             'native_receive_ns':950,'received_ns':980}
@@ -13686,7 +13698,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     assert names.index('CONTROL_BIND_STARTED') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED') \
-        < names.index('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES')
+        < names.index('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES') \
+        < names.index('R08_LATEST_EXACT_ZERO_APPLICATION_REUSED_DURING_BIND')
     assert names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS') \
         < names.index('CONTROL_BIND_STARTED')
     assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP

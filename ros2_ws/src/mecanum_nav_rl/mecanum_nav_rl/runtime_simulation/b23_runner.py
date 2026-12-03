@@ -9290,7 +9290,8 @@ class TrainingWorkerIO:
         })
         return refreshed
 
-    async def await_exact_r08_zero_application(self, receipt, *, deadline_ns):
+    async def await_exact_r08_zero_application(self, receipt, *, deadline_ns,
+            close_stream=True):
         """Wait for the selected SAFE_STOP receipt's exact native application.
 
         A successful native enqueue is not an application fact. In particular,
@@ -9360,11 +9361,13 @@ class TrainingWorkerIO:
                 # close/fence path. The caller will select a newer SAFE_STOP.
                 selected_application_needs_realign = True
                 return
-            # Stop future timer output on the exact backend application callback.
-            # The adapter lock joins a timer callback already in progress; the
-            # caller still fences that callback's final native ingress before bind.
-            self.safety.local_training.set_stream_enabled(False)
-            self.emit('R08_ZERO_STREAM_CLOSED_AT_EXACT_APPLICATION', {
+            if close_stream:
+                # Stop future timer output on the exact backend application
+                # callback. The adapter lock joins a timer callback already in
+                # progress; the caller still fences that output's native ingress.
+                self.safety.local_training.set_stream_enabled(False)
+            self.emit(('R08_ZERO_STREAM_CLOSED_AT_EXACT_APPLICATION' if close_stream
+                else 'R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES'), {
                 'source_sequence':receipt.source_sequence,
                 'final_publish_sequence':receipt.final_publish_sequence,
                 'native_receive_ns':native_receive_ns,
@@ -9540,7 +9543,9 @@ class TrainingWorkerIO:
         })
         return witness
 
-    def reuse_exact_zero_before_pending_bind(self, *, zero_witness):
+    def reuse_exact_zero_before_pending_bind(self, *, zero_witness,
+            stop_stream=True,
+            event_name='POLICY_STEP_BIND_ZERO_WITNESS_REUSED_BEFORE_OP_BIND'):
         """Close Safety on the already applied R08 zero without waiting a tick.
 
         R08's campaign bind path can consume most of the 100 ms native
@@ -9565,9 +9570,10 @@ class TrainingWorkerIO:
             raise RuntimeError('R08 aligned zero witness has no lifecycle')
         expected_lifecycle = lifecycle_identity(life)
 
-        # Stop future periodic SAFE_STOP publications first; any tick already
-        # inside the selector lock completes before this returns.
-        adapter.set_stream_enabled(False)
+        # Stop future periodic SAFE_STOP publications only at the requested
+        # boundary; the R08 post-bind path keeps them live through admission.
+        if stop_stream:
+            adapter.set_stream_enabled(False)
         state = self.ingress.backend_state
         state_lifecycle = None if state is None else lifecycle_identity(state)
         state_rejection = {
@@ -9660,7 +9666,7 @@ class TrainingWorkerIO:
         if (native_age_ns < 0 or native_age_ns > 100_000_000
                 or application_age_ns < 0 or application_age_ns > 100_000_000):
             raise RuntimeError('R08 exact SAFE_STOP witness exceeds unchanged 100 ms freshness')
-        self.emit('POLICY_STEP_BIND_ZERO_WITNESS_REUSED_BEFORE_OP_BIND', {
+        self.emit(event_name, {
             'aligned_publish_sequence':aligned_receipt.final_publish_sequence,
             'publish_sequence':receipt.final_publish_sequence,
             'source_sequence':receipt.source_sequence,
@@ -10254,7 +10260,7 @@ class TrainingWorkerIO:
                         # constructing a substitute.
                         aligned['receipt'] = receipt
                         zero_witness = await self.await_exact_r08_zero_application(
-                            receipt, deadline_ns=deadline)
+                            receipt, deadline_ns=deadline, close_stream=False)
                         if zero_witness.get('freshness_expired'):
                             self.emit('R08_FINAL_ZERO_APPLICATION_EXPIRED_DURING_BIND', {
                                 'source_sequence':receipt.source_sequence,
@@ -10263,20 +10269,9 @@ class TrainingWorkerIO:
                                 'native_age_ns':zero_witness['native_age_ns'],
                                 'deadline_ns':deadline,'steady_ns':self.now(),
                             })
-                            raise TimeoutError('R08 final SAFE_STOP application expired during bind')
-                        # Keep the producer live through the post-bind admission
-                        # join as well. The exact SAFE_STOP application is proven,
-                        # but the native watchdog watermark must remain current
-                        # until Safety has consumed the token-bound admission.
-                        self.emit('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES', {
-                            'selected_source_sequence':receipt.source_sequence,
-                            'selected_publish_sequence':receipt.final_publish_sequence,
-                            'selected_native_receive_ns':zero_witness['native_receive_ns'],
-                            'application_received_ns':zero_witness['received_ns'],
-                            'steady_ns':self.now(),
-                        })
                         zero_witness = self.reuse_exact_zero_before_pending_bind(
-                            zero_witness=zero_witness)
+                            zero_witness=zero_witness, stop_stream=False,
+                            event_name='R08_LATEST_EXACT_ZERO_APPLICATION_REUSED_DURING_BIND')
                         return {'selected_receipt':receipt,
                             'applied_zero_witness':zero_witness}
                     try:
