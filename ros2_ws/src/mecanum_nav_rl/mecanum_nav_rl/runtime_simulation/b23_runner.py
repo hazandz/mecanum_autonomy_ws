@@ -3223,6 +3223,27 @@ async def drain_final_publication_before_close(
         # path; the production FinalPublicationView always provides the
         # latest-key lookup used for this close barrier.
         latest_receipt = io.final.publication_for_output
+    notified_w1_receipt_key = None
+
+    def notify_w1_receipt_ready(receipt):
+        nonlocal notified_w1_receipt_key
+        if on_receipt_ready is None or receipt is None:
+            return
+        from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+        if receipt.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP:
+            return
+        key = (receipt.final_publisher_instance_id, receipt.final_publish_sequence,
+            receipt.sequence)
+        if notified_w1_receipt_key is None:
+            notified_w1_receipt_key = key
+            io.emit('W1_PAUSE_TRIGGER_RECEIPT', {
+                'source_sequence':receipt.sequence,
+                'final_publish_sequence':receipt.final_publish_sequence,
+                'publish_stamp_ns':stamp_ns(receipt.header.stamp),
+                'steady_ns':io.now()})
+            on_receipt_ready(receipt)
+        elif key != notified_w1_receipt_key:
+            raise RuntimeError('W1 frozen output acquired a different SAFE_STOP publication')
 
     def latest_published_policy_sequence(value):
         """Find producer-ledger publications matching one exact POLICY output.
@@ -3386,6 +3407,12 @@ async def drain_final_publication_before_close(
         return ingress_receipt, application, target_sequence
 
     initial_output = copy.deepcopy(adapter.last_output)
+    if output_frozen and initial_output is not None:
+        # The selector lock is already closed by freeze_zero. Start the native
+        # pause task from its exact observed receipt before the potentially
+        # slow DDS writer fence; the fence and exact application join still
+        # run to completion and still determine whether this W1 is admissible.
+        notify_w1_receipt_ready(latest_receipt(initial_output))
     quiesced_policy_output = ((quiesce_policy_stream or output_frozen)
         and maintain_output_until_applied
         and initial_output is not None
@@ -3801,12 +3828,11 @@ async def drain_final_publication_before_close(
                 phase='published POLICY receipt native ingress before close')
         if receipt is zero_stream:
             return None
-        if (receipt.source == CommandEnvelope.SOURCE_SAFE_STOP
-                and on_receipt_ready is not None):
+        if receipt.source == CommandEnvelope.SOURCE_SAFE_STOP:
             # A W1 pause must start from the exact latest native receipt while
             # its 100 ms enter budget is still available. Continue the exact
             # application join below before the caller accepts the zero fact.
-            on_receipt_ready(receipt)
+            notify_w1_receipt_ready(receipt)
         # A reliable writer ACK confirms transport to the reader, not completion
         # of its callback. Yield the worker/event loop briefly so its bounded
         # callback pump can observe queued receipts, then rejoin the newest

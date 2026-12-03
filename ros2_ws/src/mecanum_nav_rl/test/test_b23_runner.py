@@ -8318,6 +8318,58 @@ def test_final_output_drain_resnapshots_same_sequence_after_writer_ack():
     assert selected == [260_000_000, 260_000_000, 260_000_000]
 
 
+def test_w1_pause_dispatch_notifier_runs_before_slow_writer_fence():
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+
+    output = NS(source=CommandEnvelope.SOURCE_SAFE_STOP, source_instance_id=44,
+        sequence=7, episode_generation=1, reset_epoch=2, runtime_generation=3,
+        header=NS(frame_id='base_link', stamp=NS(sec=1, nanosec=260_000_000)),
+        twist=NS(linear=NS(x=0., y=0., z=0.),
+            angular=NS(x=0., y=0., z=0.)))
+    receipt = FinalIssuedCommandReceipt()
+    receipt.header.frame_id = 'base_link'
+    receipt.header.stamp.sec = 1
+    receipt.header.stamp.nanosec = 260_000_000
+    receipt.source = FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+    receipt.source_instance_id = 44
+    receipt.sequence = 7
+    receipt.final_publisher_instance_id = 55
+    receipt.final_publish_sequence = 20
+    receipt.final_command.linear.x = 0.
+    receipt.final_command.linear.y = 0.
+    receipt.final_command.angular.z = 0.
+    notified, ack_order, events = [], [], []
+    application = {'state':NS(applied_receipt_valid=True, local_zero_override=False,
+        fault_flags=0, applied_final_publisher_instance_id=55,
+        applied_final_publish_sequence=20, applied_physics_iteration=11,
+        physics_iteration=11, applied_sim_stamp=NS(sec=1, nanosec=270_000_000),
+        header=NS(stamp=NS(sec=1, nanosec=270_000_000))), 'received_ns':123}
+    def writer_ack(_timeout):
+        ack_order.append(bool(notified))
+        return True
+    adapter = NS(last_output=output, set_stream_enabled=lambda _enabled: None,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=writer_ack)))
+    io = NS(now=lambda:100, final=NS(publisher_instance_id=55,
+        latest_publication_for_output=lambda _output:receipt),
+        ingress=NS(application_for_receipt=lambda _receipt:application),
+        emit=lambda event, facts:events.append((event,facts)),
+        until=lambda *args, **kwargs:None)
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        value = predicate()
+        if value is None:
+            raise AssertionError(f'unexpected wait in {phase}')
+        return value
+    io.until = until
+    io.pause = asyncio.sleep
+    result = asyncio.run(drain_final_publication_before_close(
+        io, adapter, deadline_ns=1_000_000_000,
+        maintain_output_until_applied=True, output_frozen=True,
+        on_receipt_ready=notified.append))
+    assert result.final_publish_sequence == 20
+    assert notified == [receipt]
+    assert ack_order and all(ack_order), 'W1 callback must start before publisher fence waits'
+
+
 def test_final_output_drain_keeps_policy_stream_live_until_exact_application():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
 
