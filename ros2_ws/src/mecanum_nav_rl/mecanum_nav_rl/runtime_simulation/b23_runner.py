@@ -3828,13 +3828,14 @@ async def drain_final_publication_before_close(
             receipt = newest
         if (use_exact_receipt_barrier
                 and receipt.source == CommandEnvelope.SOURCE_POLICY):
-            # Join the exact POLICY receipt/application, then atomically stop
-            # the Safety timer before handing off. Another publication can be
-            # in flight while this application is joined; leaving the timer
-            # live lets it reach native just before SAFE_STOP and be cancelled.
-            # The stream toggle shares the complete tick/publish lock, so once
-            # it returns the selected output and producer ledger are stable.
-            adapter.set_stream_enabled(False)
+            # Join the exact POLICY receipt/application, then hold POLICY while
+            # keeping the steady SAFE_STOP stream alive through the caller's
+            # close/inhibit transaction. Disabling the whole stream here left
+            # the native receipt watchdog with no heartbeat during caller
+            # handoff. The shared selector lock makes the hold atomic with an
+            # in-flight Safety tick; subsequent ticks can publish only the
+            # contract-valid zero SAFE_STOP.
+            adapter.set_policy_hold(True)
             frozen_output = copy.deepcopy(adapter.last_output)
             frozen_receipt = latest_receipt(frozen_output)
             producer_latest = (latest_published_policy_receipt_for_key(frozen_output)
@@ -3868,17 +3869,21 @@ async def drain_final_publication_before_close(
                     or frozen_state.applied_final_publish_sequence
                         != frozen_receipt.final_publish_sequence):
                 raise RuntimeError('frozen POLICY lacks exact clean native application')
-            io.emit('LIVE_POLICY_SELECTOR_QUIESCED_AFTER_APPLICATION', {
+            io.emit('LIVE_POLICY_SELECTOR_HELD_AFTER_APPLICATION', {
                 'source_sequence':getattr(frozen_output, 'sequence', None),
                 'snapshot_receipt_publish_sequence':frozen_receipt.final_publish_sequence,
                 'producer_publication_sequence':producer_sequence,
                 'application_received_ns':frozen_application.get('received_ns'),
+                'policy_hold':True,
+                'safe_stop_stream_maintained':True,
                 'steady_ns':io.now()})
             io.emit('LIVE_POLICY_APPLICATION_JOINED_HANDOFF_TO_CALLER', {
                 'source_sequence':frozen_receipt.sequence,
                 'final_publish_sequence':frozen_receipt.final_publish_sequence,
                 'application_received_ns':frozen_application.get('received_ns'),
-                'selector_quiesced':True,
+                'selector_quiesced':False,
+                'policy_hold':True,
+                'safe_stop_stream_maintained':True,
                 'caller_safe_stop_application_required':True,
                 'steady_ns':io.now()})
             io.emit(event_name, {
