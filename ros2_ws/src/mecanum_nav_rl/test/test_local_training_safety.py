@@ -236,6 +236,13 @@ def test_safety_callback_queue_snapshot_is_bounded_and_preserves_callback(monkey
     monkeypatch.setattr(module, 'safety_thread_snapshot', lambda: {
         'captured_steady_ns':1235, 'scheduler':{'cpu_pressure':'some'},
         'threads':[{'name':'b23-safety-steady-executor'}]})
+    pending = []
+    class DeferredThread:
+        def __init__(self, *, target, **_kwargs):
+            self.target = target
+        def start(self):
+            pending.append(self)
+    monkeypatch.setattr(module.threading, 'Thread', DeferredThread)
     message = NS(sample_sequence=228)
     info = {'received_timestamp':8_900_000_000,
             'source_timestamp':8_899_000_000,
@@ -244,12 +251,17 @@ def test_safety_callback_queue_snapshot_is_bounded_and_preserves_callback(monkey
         '/mecanum/local_training/safety_input', lambda msg: msg)
 
     assert callback(message, info) is message
-    snapshot_event, snapshot = events[0]
+    # Safety ingress returns before thread-stack collection or snapshot
+    # evidence delivery can run on this callback's critical path.
+    assert [event for event, _facts in events] == ['SAFETY_CRITICAL_CALLBACK_INGRESS']
+    assert len(pending) == 1
+    pending[0].target()
+    snapshot_event, snapshot = events[1]
     assert snapshot_event == 'SAFETY_CALLBACK_QUEUE_DELAY_SNAPSHOT'
     assert snapshot['queue_delay_ns'] == 100_000_000
     assert snapshot['sample_sequence'] == 228
     assert snapshot['scheduler']['cpu_pressure'] == 'some'
-    assert events[1][0] == 'SAFETY_CRITICAL_CALLBACK_INGRESS'
+    assert events[0][0] == 'SAFETY_CRITICAL_CALLBACK_INGRESS'
 
 
 def test_safety_thread_snapshot_captures_live_thread_and_scheduler():

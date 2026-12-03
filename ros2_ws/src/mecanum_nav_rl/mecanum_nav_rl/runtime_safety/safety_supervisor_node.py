@@ -76,6 +76,29 @@ def safety_thread_snapshot():
         'threads':threads}
 
 
+def schedule_safety_thread_snapshot(owner, *, delay_ns, facts, emit):
+    """Capture a bounded queue-delay snapshot off the Safety callback thread."""
+    if not reserve_safety_callback_queue_snapshot(owner, delay_ns=delay_ns):
+        return False
+    trigger = dict(facts)
+
+    def capture():
+        try:
+            emit('SAFETY_CALLBACK_QUEUE_DELAY_SNAPSHOT', {
+                **trigger, **safety_thread_snapshot()})
+        except BaseException:
+            # Diagnostic delivery cannot replace Safety validation.
+            pass
+
+    try:
+        threading.Thread(target=capture,
+            name='local-training-safety-queue-snapshot', daemon=True).start()
+    except BaseException:
+        # Thread creation is diagnostic-only; the caller continues normally.
+        pass
+    return True
+
+
 def scan_values_valid(msg: LaserScan) -> bool:
     """+Inf là no-return; metadata, NaN và -Inf vẫn fail closed."""
     metadata = (msg.range_min, msg.range_max, msg.angle_min, msg.angle_increment)
@@ -404,27 +427,20 @@ class SafetySupervisorNode(Node):
                     value = getattr(message, field, None)
                     if type(value) is int:
                         facts[field] = value
-                if (topic == '/mecanum/local_training/safety_input'
-                        and reserve_safety_callback_queue_snapshot(
-                            self, delay_ns=queue_delay_ns)):
-                    try:
-                        self.local_training.emit(
-                            'SAFETY_CALLBACK_QUEUE_DELAY_SNAPSHOT', {
-                                'topic':topic,
-                                'queue_delay_ns':queue_delay_ns,
-                                'callback_started_steady_ns':started_ns,
-                                'callback_started_system_ns':callback_system_ns,
-                                'rmw_received_system_ns':received_system_ns,
-                                'rmw_source_system_ns':source_system_ns,
-                                'publication_sequence_number':publication_sequence,
-                                'sample_sequence':getattr(message, 'sample_sequence', None),
-                                'callback_thread_name':threading.current_thread().name,
-                                'callback_thread_native_id':threading.get_native_id(),
-                                **safety_thread_snapshot(),
-                            })
-                    except BaseException:
-                        # Queue diagnosis must not replace Safety validation.
-                        pass
+                if topic == '/mecanum/local_training/safety_input':
+                    schedule_safety_thread_snapshot(self,
+                        delay_ns=queue_delay_ns, facts={
+                            'topic':topic,
+                            'queue_delay_ns':queue_delay_ns,
+                            'callback_started_steady_ns':started_ns,
+                            'callback_started_system_ns':callback_system_ns,
+                            'rmw_received_system_ns':received_system_ns,
+                            'rmw_source_system_ns':source_system_ns,
+                            'publication_sequence_number':publication_sequence,
+                            'sample_sequence':getattr(message, 'sample_sequence', None),
+                            'callback_thread_name':threading.current_thread().name,
+                            'callback_thread_native_id':threading.get_native_id(),
+                        }, emit=self.local_training.emit)
                 try:
                     self.local_training.emit('SAFETY_CRITICAL_CALLBACK_INGRESS', facts)
                 except BaseException:
