@@ -306,9 +306,37 @@ class SafetySupervisorNode(Node):
 
     def _profile_local_training_callback(self, topic, callback):
         """Record only slow Safety input callbacks; preserve callback result/errors."""
-        def measured(message):
+        def measured(message, message_info=None):
             started_ns = time.monotonic_ns()
             thread_started_ns = time.thread_time_ns()
+            # Preserve middleware receive/source timestamps for the two
+            # watchdog-critical inputs. This separates DDS delivery from the
+            # time the executor begins their callbacks without changing the
+            # adapter validation or scheduling policy.
+            if topic in ('/mecanum/local_training/safety_input', '/mecanum/cmd_policy'):
+                callback_system_ns = time.time_ns()
+                received_system_ns = getattr(message_info, 'received_timestamp', None)
+                source_system_ns = getattr(message_info, 'source_timestamp', None)
+                queue_delay_ns = (callback_system_ns - received_system_ns
+                                  if type(received_system_ns) is int and received_system_ns > 0
+                                  else None)
+                facts = {
+                    'topic': topic,
+                    'callback_started_steady_ns': started_ns,
+                    'callback_started_system_ns': callback_system_ns,
+                    'rmw_received_system_ns': received_system_ns,
+                    'rmw_source_system_ns': source_system_ns,
+                    'rmw_to_callback_delay_ns': queue_delay_ns,
+                }
+                for field in ('sample_sequence', 'sequence'):
+                    value = getattr(message, field, None)
+                    if type(value) is int:
+                        facts[field] = value
+                try:
+                    self.local_training.emit('SAFETY_CRITICAL_CALLBACK_INGRESS', facts)
+                except BaseException:
+                    # Diagnostic delivery must not replace callback behavior.
+                    pass
             try:
                 return callback(message)
             finally:

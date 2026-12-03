@@ -72,6 +72,31 @@ def test_safety_subscription_profiler_records_slow_input_without_changing_result
     assert len(events) == 2
 
 
+def test_safety_critical_callback_records_rmw_queue_timing(monkeypatch):
+    import mecanum_nav_rl.runtime_safety.safety_supervisor_node as module
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
+
+    events = []
+    node = object.__new__(SafetySupervisorNode)
+    node.local_training = NS(emit=lambda event, facts: events.append((event, facts)))
+    monkeypatch.setattr(module.time, 'monotonic_ns', lambda: 1234)
+    monkeypatch.setattr(module.time, 'thread_time_ns', lambda: 5678)
+    monkeypatch.setattr(module.time, 'time_ns', lambda: 9_000_000_000)
+    message = NS(sample_sequence=227)
+    info = NS(received_timestamp=8_990_000_000, source_timestamp=8_989_000_000)
+    callback = node._profile_local_training_callback(
+        '/mecanum/local_training/safety_input', lambda msg: msg)
+
+    assert callback(message, info) is message
+    event, facts = events[0]
+    assert event == 'SAFETY_CRITICAL_CALLBACK_INGRESS'
+    assert facts['callback_started_steady_ns'] == 1234
+    assert facts['rmw_received_system_ns'] == 8_990_000_000
+    assert facts['rmw_source_system_ns'] == 8_989_000_000
+    assert facts['rmw_to_callback_delay_ns'] == 10_000_000
+    assert facts['sample_sequence'] == 227
+
+
 def test_safety_subscription_profiler_aggregates_bounded_callback_work(monkeypatch):
     import threading
     import mecanum_nav_rl.runtime_safety.safety_supervisor_node as module
