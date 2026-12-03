@@ -10877,8 +10877,25 @@ class TrainingWorkerIO:
             self.resume_r09b_fixture_inhibited_admission()
             await before_pending_bind(deadline, token, barrier, zero_witness)
         if before_pending_bind is not None:
-            await self.wait_r09b_restored_scan_zero_before_bind(deadline_ns=deadline)
-            await self.freeze_admission(deadline_ns=deadline)
+            # Stop the admitted-input producer now and drain its last inhibited
+            # sample while the restored scan and its exact SAFE_STOP application
+            # are being joined. Both facts are required before BIND, but the
+            # independent waits need not consume the watchdog headroom in series.
+            admission_freeze_started_ns = self.now()
+            admission_freeze_task = asyncio.create_task(
+                self.freeze_admission(deadline_ns=deadline))
+            self.emit('R09B_ADMISSION_DRAIN_OVERLAPPED_WITH_CLEAR_ZERO_JOIN', {
+                'target_sample_sequence':self.ingress.last_published_sample_sequence,
+                'started_ns':admission_freeze_started_ns,
+                'steady_ns':self.now()})
+            try:
+                await self.wait_r09b_restored_scan_zero_before_bind(deadline_ns=deadline)
+                await admission_freeze_task
+            except BaseException:
+                if not admission_freeze_task.done():
+                    admission_freeze_task.cancel()
+                await asyncio.gather(admission_freeze_task, return_exceptions=True)
+                raise
             # R09b has just joined a covered-empty scan and an exact applied
             # zero. Keep SAFE_STOP live while selecting the latest zero that
             # has reached native, then close the producer at that ingress and
