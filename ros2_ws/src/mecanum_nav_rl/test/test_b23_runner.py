@@ -12945,6 +12945,18 @@ def test_r08_late_scan_bind_window_keeps_post_cutoff_retry_inside_watchdog(
         remaining_ns, window_ns=(10_000_000, 40_000_000)) is ready
 
 
+@pytest.mark.parametrize(('remaining_ns','ready'), [
+    (39_000_000, False), (40_000_000, True), (45_000_000, True),
+    (50_000_000, True), (51_000_000, False),
+])
+def test_r08_795_measured_retry_phase_has_earlier_cutoff_headroom(remaining_ns, ready):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import R08_POLICY_BIND_WINDOW_NS
+
+    assert R08_POLICY_BIND_WINDOW_NS == (40_000_000, 50_000_000)
+    assert policy_bind_launch_window_ready(
+        remaining_ns, window_ns=R08_POLICY_BIND_WINDOW_NS) is ready
+
+
 @pytest.mark.parametrize(('ros_ns','period_ns'), [(-1, 100), (0, 0), (True, 100)])
 def test_policy_bind_scan_window_rejects_invalid_clock_inputs(ros_ns, period_ns):
     with pytest.raises(ValueError):
