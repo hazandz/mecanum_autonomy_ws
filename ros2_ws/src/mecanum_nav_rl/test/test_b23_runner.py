@@ -13014,6 +13014,46 @@ def test_policy_step_reanchors_exact_zero_immediately_before_b1_bind(hooks):
                       'refresh', ('stream', False), 'begin']
 
 
+def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
+    from builtin_interfaces.msg import Time
+
+    value, _clock = worker()
+    packet_path = tmp_path/'packet.json'
+    packet_path.write_text(json.dumps({'run_id':'B23_R08_TEST_1','case':'R08'}))
+    value.descriptor = {'run_id':'B23_R08_TEST_1', 'packet_path':str(packet_path)}
+    value.fault_hooks = ()
+    value.freeze_step_streams = lambda **_kwargs: asyncio.sleep(0,
+        result={'witness':'prior exact zero'})
+    value.ingress.lifecycle = NS(barrier_stamp=Time())
+    value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
+        set_stream_enabled=lambda _enabled: None))
+    value.ros_now = lambda:1_020_000_000
+    observed = {}
+
+    class AlignmentReached(Exception):
+        pass
+
+    async def align(*, deadline_ns, zero_witness, launch_window_ns,
+            receipt_window_ns, force_alignment, max_native_age_ns,
+            force_safe_stop_tick_window_ns):
+        observed.update(launch=launch_window_ns, receipt=receipt_window_ns,
+            force=force_alignment, max_age=max_native_age_ns,
+            forced_tick=force_safe_stop_tick_window_ns)
+        raise AlignmentReached
+
+    value.align_policy_step_launch_window = align
+
+    class B1:
+        def begin_step(self):
+            pytest.fail('alignment must stop before B1 bind in this regression')
+
+    with pytest.raises(AlignmentReached):
+        asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
+    assert observed == {'launch':(80_000_000, 99_000_000),
+        'receipt':(90_000_000, 99_000_000), 'force':True,
+        'max_age':100_000_000, 'forced_tick':(90_000_000, 99_000_000)}
+
+
 def test_policy_delivery_failure_snapshot_reports_input_binding_without_token_bytes():
     io = object.__new__(TrainingWorkerIO)
     captured = []

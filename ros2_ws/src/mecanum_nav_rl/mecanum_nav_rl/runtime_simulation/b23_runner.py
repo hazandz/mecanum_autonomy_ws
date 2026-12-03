@@ -9218,8 +9218,18 @@ class TrainingWorkerIO:
                     # mandatory, and the absolute 100 ms contract is unchanged.
                     aligned_zero_max_native_age_ns = (
                         100_000_000 if normal_step else 20_000_000)
-                    r08_bind_alignment = (normal_step
-                        and getattr(self, 'descriptor', {}).get('case') == 'R08')
+                    descriptor = getattr(self, 'descriptor', {})
+                    r08_bind_alignment = False
+                    if (normal_step and str(descriptor.get('run_id', '')).startswith('B23_R08_')):
+                        packet_path = descriptor.get('packet_path')
+                        if not packet_path:
+                            raise RuntimeError('R08 bind alignment requires its pinned campaign packet')
+                        with Path(packet_path).open(encoding='utf-8') as stream:
+                            campaign_packet = json.load(stream)
+                        if (campaign_packet.get('run_id') != descriptor.get('run_id')
+                                or campaign_packet.get('case') != 'R08'):
+                            raise RuntimeError('R08 bind alignment packet identity/case mismatch')
+                        r08_bind_alignment = True
                     zero_witness = await self.align_policy_step_launch_window(
                         deadline_ns=deadline, zero_witness=zero_witness,
                         # The runtime-403 timeline measured about 70 ms from
