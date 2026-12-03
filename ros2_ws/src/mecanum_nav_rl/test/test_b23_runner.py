@@ -13984,6 +13984,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         < names.index('ADMISSION_ARMED') < names.index('POLICY_PUBLISHER_SENT')
     assert names.index('CONTROL_BIND_ACK_RETURNED') \
         < names.index('POLICY_PUBLISHER_SENT')
+    assert names.count('POLICY_PUBLISHER_SENT') == 1
+    assert names.count('B1_ISSUANCE') == 1
     assert names.index('POLICY_PUBLISHER_SENT') < names.index('B1_ISSUANCE')
     assert names.index('B1_ISSUANCE') \
         < names.index('R08_POLICY_CANDIDATE_PUBLISHED_BEFORE_ADMISSION_READY')

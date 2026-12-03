@@ -11101,7 +11101,8 @@ class TrainingWorkerIO:
                     and held_prebind is None
                     and close_after_held_receipt is None
                     and not require_admission_before_receipt
-                    and not hold_after_adapter_issuance):
+                    and not hold_after_adapter_issuance
+                    and not policy_candidate_published):
                 await publish_policy_candidate(refresh_stamp=True)
                 policy_candidate_published = True
         try:
