@@ -72,6 +72,71 @@ def test_safety_subscription_profiler_records_slow_input_without_changing_result
     assert len(events) == 2
 
 
+def test_safety_scan_cutoff_retry_waits_for_crossing_and_reuses_selector():
+    import threading
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
+
+    boundary_ns = 2_000_000_000
+    ros_ns = [boundary_ns]
+    events = []
+
+    class Stop:
+        def is_set(self): return False
+        def wait(self, _seconds):
+            ros_ns[0] += 10_000_000
+            return False
+
+    node = object.__new__(SafetySupervisorNode)
+    node._local_training_timer_stop = Stop()
+    node._local_training_steady_now_ns = lambda:123
+    node._local_training_cutoff_retry_lock = threading.Lock()
+    node._local_training_cutoff_retry_threads = set()
+    node.local_training = NS(lock=threading.RLock(), last_tick_ros_ns=1_990_000_000,
+        emit=lambda event, facts: events.append((event, facts)))
+    node.get_clock = lambda: NS(now=lambda: NS(nanoseconds=ros_ns[0]))
+    ticks = []
+    def same_selector_tick():
+        ticks.append(ros_ns[0])
+        node.local_training.last_tick_ros_ns = ros_ns[0]
+    node._tick_local_training_steady = same_selector_tick
+
+    node._run_local_training_cutoff_retry(boundary_ns)
+
+    assert ros_ns[0] == boundary_ns + 10_000_000
+    assert ticks == [boundary_ns + 10_000_000]
+    assert events == [('SAFETY_POST_CUTOFF_RETRY', {
+        'boundary_ns':boundary_ns, 'crossed_ros_ns':boundary_ns + 10_000_000,
+        'retry_performed':True, 'retry_suppressed_by_tick':False,
+        'tick_before_retry_ros_ns':1_990_000_000,
+        'tick_after_retry_ros_ns':boundary_ns + 10_000_000, 'steady_ns':123})]
+
+
+def test_safety_scan_cutoff_retry_yields_to_periodic_tick_after_boundary():
+    import threading
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
+
+    boundary_ns = 2_000_000_000
+    events = []
+    node = object.__new__(SafetySupervisorNode)
+    node._local_training_timer_stop = NS(is_set=lambda:False)
+    node._local_training_steady_now_ns = lambda:123
+    node._local_training_cutoff_retry_lock = threading.Lock()
+    node._local_training_cutoff_retry_threads = set()
+    node.local_training = NS(lock=threading.RLock(), last_tick_ros_ns=boundary_ns + 10_000_000,
+        emit=lambda event, facts: events.append((event, facts)))
+    node.get_clock = lambda: NS(now=lambda: NS(nanoseconds=boundary_ns + 20_000_000))
+    node._tick_local_training_steady = lambda:pytest.fail(
+        'periodic post-cutoff tick already ran')
+
+    node._run_local_training_cutoff_retry(boundary_ns)
+
+    assert events == [('SAFETY_POST_CUTOFF_RETRY', {
+        'boundary_ns':boundary_ns, 'crossed_ros_ns':boundary_ns + 20_000_000,
+        'retry_performed':False, 'retry_suppressed_by_tick':True,
+        'tick_before_retry_ros_ns':boundary_ns + 10_000_000,
+        'tick_after_retry_ros_ns':boundary_ns + 10_000_000, 'steady_ns':123})]
+
+
 def test_safety_critical_callback_records_rmw_queue_timing(monkeypatch):
     import mecanum_nav_rl.runtime_safety.safety_supervisor_node as module
     from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode

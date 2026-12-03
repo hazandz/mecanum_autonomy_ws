@@ -249,6 +249,9 @@ class SafetySupervisorNode(Node):
             # check.
             self._local_training_timer_stop = threading.Event()
             self._local_training_timer_thread = None
+            self._local_training_cutoff_retry_lock = threading.Lock()
+            self._local_training_cutoff_retry_boundaries = set()
+            self._local_training_cutoff_retry_threads = set()
             self._local_training_phase_started_ns = self._local_training_steady_now_ns()
             self._local_training_phase_timer = self.create_timer(
                 period_ns / 1_000_000_000,
@@ -462,13 +465,95 @@ class SafetySupervisorNode(Node):
             remaining_ns = deadline_ns - self._local_training_steady_now_ns()
             if stop.wait(max(0, remaining_ns) / 1_000_000_000):
                 return
+            previous_deferred_boundary = getattr(
+                self.local_training, '_last_deferred_scan_cutoff_ns', None)
             self._tick_local_training_steady()
+            deferred_boundary = getattr(
+                self.local_training, '_last_deferred_scan_cutoff_ns', None)
+            if (type(deferred_boundary) is int
+                    and deferred_boundary > 0
+                    and deferred_boundary != previous_deferred_boundary):
+                self._schedule_local_training_cutoff_retry(deferred_boundary)
             now_ns = self._local_training_steady_now_ns()
             deadline_ns += period_ns
             # Do not burst missed callbacks. Record the actual gap in the
             # existing watchdog telemetry and resume one period from now.
             if deadline_ns <= now_ns:
                 deadline_ns = now_ns + period_ns
+
+    def _schedule_local_training_cutoff_retry(self, boundary_ns: int) -> bool:
+        """Queue one independent Safety tick immediately after a deferred scan edge."""
+        if type(boundary_ns) is not int or boundary_ns <= 0:
+            raise ValueError('Safety cutoff retry requires a positive boundary')
+        with self._local_training_cutoff_retry_lock:
+            if (self._local_training_timer_stop.is_set()
+                    or boundary_ns in self._local_training_cutoff_retry_boundaries):
+                return False
+            self._local_training_cutoff_retry_boundaries.add(boundary_ns)
+            thread = threading.Thread(
+                target=self._run_local_training_cutoff_retry,
+                args=(boundary_ns,),
+                name='local-training-safety-cutoff-retry', daemon=True)
+            self._local_training_cutoff_retry_threads.add(thread)
+        self.local_training.emit('SAFETY_POST_CUTOFF_RETRY_SCHEDULED', {
+            'boundary_ns':boundary_ns, 'steady_ns':self._local_training_steady_now_ns(),
+            'driver':'one_shot_steady_thread'})
+        try:
+            thread.start()
+        except BaseException as error:
+            with self._local_training_cutoff_retry_lock:
+                self._local_training_cutoff_retry_threads.discard(thread)
+            self.local_training.fail('SAFETY_POST_CUTOFF_RETRY_START')
+            self.local_training.emit('SAFETY_POST_CUTOFF_RETRY_FAILED', {
+                'boundary_ns':boundary_ns, 'stage':'thread_start',
+                'error':repr(error), 'steady_ns':self._local_training_steady_now_ns()})
+            raise
+        return True
+
+    def _run_local_training_cutoff_retry(self, boundary_ns: int) -> None:
+        """Run the ordinary Safety selector once ROS time is strictly past its cutoff."""
+        thread = threading.current_thread()
+        stop = self._local_training_timer_stop
+        started_ns = self._local_training_steady_now_ns()
+        try:
+            while not stop.is_set():
+                ros_ns = self.get_clock().now().nanoseconds
+                if ros_ns > boundary_ns:
+                    break
+                if stop.wait(0.001):
+                    return
+            if stop.is_set():
+                return
+            adapter = self.local_training
+            with adapter.lock:
+                before_ros_ns = adapter.last_tick_ros_ns
+                if before_ros_ns is not None and before_ros_ns > boundary_ns:
+                    adapter.emit('SAFETY_POST_CUTOFF_RETRY', {
+                        'boundary_ns':boundary_ns, 'crossed_ros_ns':ros_ns,
+                        'retry_performed':False, 'retry_suppressed_by_tick':True,
+                        'tick_before_retry_ros_ns':before_ros_ns,
+                        'tick_after_retry_ros_ns':before_ros_ns,
+                        'steady_ns':self._local_training_steady_now_ns()})
+                    return
+                # Keep the selector's own lock, freshness, limiter, lifecycle,
+                # cutoff and command publication checks as the only decision path.
+                self._tick_local_training_steady()
+                after_ros_ns = adapter.last_tick_ros_ns
+                adapter.emit('SAFETY_POST_CUTOFF_RETRY', {
+                    'boundary_ns':boundary_ns, 'crossed_ros_ns':ros_ns,
+                    'retry_performed':True,
+                    'retry_suppressed_by_tick':False,
+                    'tick_before_retry_ros_ns':before_ros_ns,
+                    'tick_after_retry_ros_ns':after_ros_ns,
+                    'steady_ns':self._local_training_steady_now_ns()})
+        except BaseException as error:
+            self.local_training.fail('SAFETY_POST_CUTOFF_RETRY')
+            self.local_training.emit('SAFETY_POST_CUTOFF_RETRY_FAILED', {
+                'boundary_ns':boundary_ns, 'stage':'tick', 'error':repr(error),
+                'steady_ns':self._local_training_steady_now_ns()})
+        finally:
+            with self._local_training_cutoff_retry_lock:
+                self._local_training_cutoff_retry_threads.discard(thread)
 
     def _stop_local_training_periodic_timer(self) -> None:
         stop = getattr(self, '_local_training_timer_stop', None)
@@ -477,6 +562,22 @@ class SafetySupervisorNode(Node):
         thread = getattr(self, '_local_training_timer_thread', None)
         if thread is not None:
             thread.join(0.1)
+        retry_lock = getattr(self, '_local_training_cutoff_retry_lock', None)
+        if retry_lock is not None:
+            with retry_lock:
+                retries = tuple(getattr(
+                    self, '_local_training_cutoff_retry_threads', ()))
+            deadline_ns = time.monotonic_ns() + 100_000_000
+            for retry in retries:
+                if retry is threading.current_thread():
+                    continue
+                retry.join(max(0, deadline_ns - time.monotonic_ns()) / 1_000_000_000)
+            pending = [retry.name for retry in retries if retry.is_alive()]
+            self.local_training.emit('SAFETY_CUTOFF_RETRY_THREADS_REAPED', {
+                'joined_count':len(retries) - len(pending), 'pending':pending,
+                'steady_ns':self._local_training_steady_now_ns()})
+            if pending:
+                raise RuntimeError('LOCAL_TRAINING Safety cutoff retry thread did not stop')
 
     def _start_local_training_liveness_monitor(self):
         """Capture executor stacks once if the steady timer stops progressing."""
