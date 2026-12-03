@@ -1167,12 +1167,6 @@ class LocalTrainingSafetyAdapter:
         from rclpy.serialization import serialize_message
         received_ns = self.now()
         identity = self.identity(msg)
-        # The ROS callback owns this message for the duration of the call.
-        # Serialize and snapshot it before taking the shared Safety lock so
-        # CDR/deepcopy work cannot block the steady watchdog tick or backend
-        # lifecycle callbacks.
-        raw = serialize_message(msg)
-        snapshot = copy.deepcopy(msg)
         with self.lock:
             if (msg.schema_version != msg.SCHEMA_VERSION or msg.SCHEMA_VERSION != 2
                     or msg.session_id != self.context['session_id']
@@ -1181,6 +1175,8 @@ class LocalTrainingSafetyAdapter:
                     or msg.header.frame_id != 'base_link' or msg.sample_sequence == 0
                     or any(value <= 0 for value in identity)):
                 self.fail('SAFETY_INPUT_IDENTITY'); return
+            raw = serialize_message(msg)
+            snapshot = copy.deepcopy(msg)
             current_identity = self.identity(self.life) if self.life is not None else None
             if current_identity == identity:
                 pending = self._pending_safety_input
