@@ -51,6 +51,7 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     worker_async_task_snapshot, spin_ready_callback_batch,
     spin_worker_executor_until_stopped, spin_receipt_executor_until_stopped,
     spin_backend_status_executor_until_stopped,
+    node_is_owned_by_worker_executor,
     ingress_receipt_snapshot, ingress_physics_pair_snapshot,
     instrument_executor_waits,
     r08_final_callback_diagnostic,
@@ -567,6 +568,40 @@ def test_backend_status_subscription_uses_dedicated_executor_node():
         and isinstance(node.value, ast.Name) and node.value.id == 'self'
         and node.attr == 'backend_status_executor_thread'
         for node in ast.walk(initializer))
+
+
+def test_worker_executor_does_not_take_nodes_owned_by_dedicated_executors():
+    source = Path(runner_module.__file__).read_text()
+    tree = ast.parse(source)
+    worker = next(node for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == 'TrainingWorkerIO')
+    initializer = next(node for node in worker.body
+        if isinstance(node, ast.FunctionDef) and node.name == '__init__')
+    worker_add_calls = [node for node in ast.walk(initializer)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == 'add_node'
+        and isinstance(node.func.value, ast.Attribute)
+        and isinstance(node.func.value.value, ast.Name)
+        and node.func.value.value.id == 'self'
+        and node.func.value.attr == 'executor']
+    assert len(worker_add_calls) == 1
+    add_call = worker_add_calls[0]
+    guards = [node for node in ast.walk(initializer)
+        if isinstance(node, ast.If)
+        and add_call in list(ast.walk(node))]
+    assert any(any(isinstance(part, ast.Name)
+        and part.id == 'node_is_owned_by_worker_executor'
+        for part in ast.walk(guard.test)) for guard in guards)
+    dedicated_nodes = [object() for _ in range(4)]
+    for owner in dedicated_nodes:
+        assert not node_is_owned_by_worker_executor(owner,
+            safety_node=dedicated_nodes[0],
+            backend_status_node=dedicated_nodes[1],
+            receipt_node=dedicated_nodes[2], control_node=dedicated_nodes[3])
+    assert node_is_owned_by_worker_executor(object(),
+        safety_node=dedicated_nodes[0], backend_status_node=dedicated_nodes[1],
+        receipt_node=dedicated_nodes[2], control_node=dedicated_nodes[3])
 
 
 def test_worker_thread_identity_snapshot_maps_native_ids_to_python_threads(monkeypatch):

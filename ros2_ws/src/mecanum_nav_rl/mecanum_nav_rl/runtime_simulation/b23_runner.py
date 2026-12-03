@@ -5371,6 +5371,13 @@ def spin_backend_status_executor_until_stopped(executor, stop_event, *,
         yield_fn(0)
 
 
+def node_is_owned_by_worker_executor(node, *, safety_node, backend_status_node,
+        receipt_node, control_node):
+    """Keep nodes with dedicated executors out of the worker executor."""
+    return all(node is not owner for owner in (
+        safety_node, backend_status_node, receipt_node, control_node))
+
+
 class TrainingWorkerIO:
     """ROS I/O của một worker sở hữu riêng context, nodes, executor và RPC."""
 
@@ -5661,7 +5668,11 @@ class TrainingWorkerIO:
             self.reset_client = self.node.create_client(Trigger, '/mecanum/safety/request_reset')
             self.rearm_client = self.node.create_client(Trigger, '/mecanum/safety/rearm')
             for node in self.nodes:
-                if node is not self.safety:
+                if node_is_owned_by_worker_executor(node,
+                        safety_node=self.safety,
+                        backend_status_node=self.backend_status_executor_node,
+                        receipt_node=self.receipt_executor_node,
+                        control_node=self.control_executor_node):
                     self.executor.add_node(node)
             self.emit('WORKER_SOURCES', {'policy_source_instance_id': self.policy_source_id,
                 'safe_stop_source_instance_id': self.safe_stop_source_id,
