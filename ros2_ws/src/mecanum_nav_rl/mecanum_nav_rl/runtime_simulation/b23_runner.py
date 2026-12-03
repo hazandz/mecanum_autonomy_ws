@@ -8491,14 +8491,12 @@ class TrainingWorkerIO:
                 event_name='STEP_PRE_CLOSE_OUTPUT_DRAINED',
                 maintain_output_until_applied=maintain_policy_output,
                 retry_policy_cutoff=retry_policy_cutoff,
-                # Freeze the selected POLICY producer before waiting for its
-                # exact native application. Otherwise the selector can
-                # republish the same POLICY key while the next SAFE_STOP is
-                # being selected; if both reach the native queue before one
-                # physics tick, the gate correctly cancels POLICY and faults.
-                # The exact receipt/application barrier still proves the last
-                # output before the ordinary SAFE_STOP close path proceeds.
-                quiesce_policy_stream=maintain_policy_output,
+                # Keep POLICY receipts live while the exact latest application
+                # is pending. The 100 ms native watchdog continues to advance
+                # during backend/status joins; after the exact application, the
+                # drain holds POLICY under the selector lock and hands the
+                # ordinary SAFE_STOP close a live zero path.
+                quiesce_policy_stream=False,
                 output_frozen=False,
                 receipt_barrier_for_live_policy=maintain_policy_output)
             if maintain_policy_output:

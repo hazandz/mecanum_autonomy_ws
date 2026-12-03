@@ -9037,7 +9037,7 @@ def test_reset_path_does_not_drain_when_latest_output_is_already_safe_stop():
 
 @pytest.mark.parametrize('last_source', ['safe_stop', 'policy'])
 @pytest.mark.parametrize('stable_policy_output', [False, True])
-def test_freeze_step_streams_quiesces_policy_before_exact_application_join(
+def test_freeze_step_streams_keeps_policy_receipts_live_until_exact_application_join(
         last_source, stable_policy_output):
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
     value, clock = worker()
@@ -9129,8 +9129,8 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(
     def policy_application_for_receipt(receipt):
         if last_source == 'policy':
             if receipt.final_publish_sequence == 20:
-                assert adapter.stream_enabled is False, (
-                    'quiesce POLICY before waiting for the exact native application')
+                assert adapter.stream_enabled is True, (
+                    'keep the native watchdog refreshed during exact application wait')
             calls.append(('policy_application', receipt.final_publish_sequence, clock.ns))
             if policy_application_ready_ns[0] is None:
                 policy_application_ready_ns[0] = clock.ns + 20_000_000
@@ -9183,10 +9183,7 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(
     assert ('stream', True) in calls
     assert ('inhibit', False) in calls
     if last_source == 'policy':
-        assert ('stream', False) in calls
-        assert calls.index(('stream', False)) < next(i for i, call in enumerate(calls)
-            if call[:2] == ('policy_application', 20))
-        assert calls.index(('stream', False)) < calls.index(('stream', True))
+        assert ('stream', False) not in calls
         assert not retry_stream_states
     else:
         assert ('stream', False) not in calls
@@ -9205,17 +9202,13 @@ def test_freeze_step_streams_quiesces_policy_before_exact_application_join(
         assert policy_ready_index < calls.index(('inhibit', False))
         joined = next(facts for name, facts in events
             if name == 'EXACT_POLICY_APPLICATION_JOINED_FOR_CLOSE')
-        assert joined['selector_quiesced_for_policy_join'] is True
-        assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_STARTED' in names
-        assert 'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED' in names
-        assert any(call[0] == 'writer_ack' for call in calls)
-        if stable_policy_output:
-            assert sum(call[0] == 'writer_ack' for call in calls) == 1
-            ready = next(facts for name, facts in events
-                if name == 'QUIESCED_POLICY_APPLICATION_READY_FOR_SAFE_STOP')
-            assert ready['writer_fence_joined_concurrently'] is True
-        else:
-            assert sum(call[0] == 'writer_ack' for call in calls) >= 2
+        assert joined['selector_quiesced_for_policy_join'] is False
+        assert 'LIVE_POLICY_CLOSE_USES_EXACT_RECEIPT_BARRIER' in names
+        assert not any(call[0] == 'writer_ack' for call in calls)
+        held = next(facts for name, facts in events
+            if name == 'LIVE_POLICY_SELECTOR_HELD_AFTER_APPLICATION')
+        assert held['policy_hold'] is True
+        assert held['safe_stop_stream_maintained'] is True
         assert names.index('STEP_PRE_CLOSE_OUTPUT_DRAINED') < names.index('INHIBITED_SAFETY_INPUT_DRAINED')
         inhibited = next(facts for name, facts in events if name == 'INHIBITED_SAFETY_INPUT_DRAINED')
         assert inhibited['sample_sequence'] == 10
@@ -14015,7 +14008,8 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
         assert current.policy_hold is False
         assert ('stream', False) not in calls
         assert kwargs.get('output_frozen') is False
-        assert kwargs.get('quiesce_policy_stream', False) is True
+        assert kwargs.get('quiesce_policy_stream', False) is False
+        assert kwargs.get('receipt_barrier_for_live_policy', False) is True
         raise DrainReached
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
     with pytest.raises(DrainReached):
