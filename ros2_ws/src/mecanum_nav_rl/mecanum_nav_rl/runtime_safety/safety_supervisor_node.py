@@ -315,8 +315,14 @@ class SafetySupervisorNode(Node):
             # adapter validation or scheduling policy.
             if topic in ('/mecanum/local_training/safety_input', '/mecanum/cmd_policy'):
                 callback_system_ns = time.time_ns()
-                received_system_ns = getattr(message_info, 'received_timestamp', None)
-                source_system_ns = getattr(message_info, 'source_timestamp', None)
+                if isinstance(message_info, dict):
+                    received_system_ns = message_info.get('received_timestamp')
+                    source_system_ns = message_info.get('source_timestamp')
+                    publication_sequence = message_info.get('publication_sequence_number')
+                else:
+                    received_system_ns = getattr(message_info, 'received_timestamp', None)
+                    source_system_ns = getattr(message_info, 'source_timestamp', None)
+                    publication_sequence = getattr(message_info, 'publication_sequence_number', None)
                 queue_delay_ns = (callback_system_ns - received_system_ns
                                   if type(received_system_ns) is int and received_system_ns > 0
                                   else None)
@@ -327,6 +333,7 @@ class SafetySupervisorNode(Node):
                     'rmw_received_system_ns': received_system_ns,
                     'rmw_source_system_ns': source_system_ns,
                     'rmw_to_callback_delay_ns': queue_delay_ns,
+                    'rmw_publication_sequence_number': publication_sequence,
                 }
                 for field in ('sample_sequence', 'sequence'):
                     value = getattr(message, field, None)

@@ -83,7 +83,9 @@ def test_safety_critical_callback_records_rmw_queue_timing(monkeypatch):
     monkeypatch.setattr(module.time, 'thread_time_ns', lambda: 5678)
     monkeypatch.setattr(module.time, 'time_ns', lambda: 9_000_000_000)
     message = NS(sample_sequence=227)
-    info = NS(received_timestamp=8_990_000_000, source_timestamp=8_989_000_000)
+    info = {'received_timestamp': 8_990_000_000,
+            'source_timestamp': 8_989_000_000,
+            'publication_sequence_number': 7}
     callback = node._profile_local_training_callback(
         '/mecanum/local_training/safety_input', lambda msg: msg)
 
@@ -94,6 +96,7 @@ def test_safety_critical_callback_records_rmw_queue_timing(monkeypatch):
     assert facts['rmw_received_system_ns'] == 8_990_000_000
     assert facts['rmw_source_system_ns'] == 8_989_000_000
     assert facts['rmw_to_callback_delay_ns'] == 10_000_000
+    assert facts['rmw_publication_sequence_number'] == 7
     assert facts['sample_sequence'] == 227
 
 
