@@ -13552,7 +13552,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         SOURCE_SAFE_STOP=CommandEnvelope.SOURCE_SAFE_STOP,
         source_instance_id=77, sequence=7, episode_generation=1,
         reset_epoch=2, runtime_generation=3,
-        header=NS(stamp=Time(sec=1,nanosec=10_000_000)),
+        # Final publisher applies its own publication stamp; source-output
+        # stamp is intentionally 10 ms earlier than the native ingress stamp.
+        header=NS(stamp=Time(sec=1,nanosec=0)),
         twist=NS(linear=NS(x=0.,y=0.,z=0.),angular=NS(x=0.,y=0.,z=0.)))
     value.safety = NS(local_training=NS(scan_period_ns=100_000_000,
         last_output=output, set_stream_enabled=lambda _enabled: None))
@@ -13574,7 +13576,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
         header=NS(stamp=Time(sec=1,nanosec=10_000_000)),
         final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)))
     receipt = NS(source=ReceiptSource.SAFE_STOP,
-        final_publisher_instance_id=88, source_sequence=7,
+        source_instance_id=77, final_publisher_instance_id=88, source_sequence=7,
         final_publish_sequence=30, lifecycle=identity, final_command=(0.,0.,0.),
         publish_stamp_ns=1_010_000_000)
     value.final = NS(publisher_instance_id=88,

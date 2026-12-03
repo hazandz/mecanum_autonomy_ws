@@ -10071,17 +10071,14 @@ class TrainingWorkerIO:
                             # cannot consume the 100 ms watchdog budget. The
                             # actual ROS receipt and backend application remain
                             # mandatory below before admission is allowed.
-                            from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
                             self.read_native_input_watermark()
-                            publish_stamp_ns = stamp_ns(output.header.stamp)
                             publisher_id = str(self.final.publisher_instance_id)
                             source_sequence = str(output.sequence)
                             matching = []
                             for native_key, native in getattr(
                                     self, '_native_safe_stop_ingress', {}).items():
                                 if (native_key[0] == publisher_id
-                                        and native_key[2] == source_sequence
-                                        and native_key[3] == str(publish_stamp_ns)):
+                                        and native_key[2] == source_sequence):
                                     matching.append((int(native_key[1]), native_key, native))
                             if not matching:
                                 return None
@@ -10106,7 +10103,7 @@ class TrainingWorkerIO:
                                 'native_receive_ns':received_ns,
                                 'final_publish_sequence':int(native_key[1]),
                                 'source_sequence':output.sequence,
-                                'publish_stamp_ns':publish_stamp_ns}
+                                'publish_stamp_ns':int(native_key[3])}
 
                         latest_zero = await self.until(latest_zero_native_ingress,
                             deadline_ns=deadline,
@@ -10161,6 +10158,7 @@ class TrainingWorkerIO:
                             phase='R08 final SAFE_STOP ROS receipt after native fence',
                             poll_interval_s=0.0005)
                         if (receipt.source is not ReceiptSource.SAFE_STOP
+                                or receipt.source_instance_id != output.source_instance_id
                                 or receipt.final_publisher_instance_id
                                     != self.final.publisher_instance_id
                                 or receipt.source_sequence != latest_zero['source_sequence']
