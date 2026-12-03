@@ -8555,6 +8555,15 @@ class TrainingWorkerIO:
             # receive time precedes the pending-bind time. The caller must
             # still wait for this receipt's exact application before POLICY.
             prebind_witness = await after_native_ingress(aligned)
+            if (isinstance(prebind_witness, dict)
+                    and prebind_witness.get('retry_alignment')):
+                return await self.align_policy_step_launch_window(
+                    deadline_ns=deadline_ns, zero_witness=zero_witness,
+                    launch_window_ns=launch_window_ns,
+                    receipt_window_ns=receipt_window_ns,
+                    force_alignment=True,
+                    max_native_age_ns=max_native_age_ns,
+                    after_native_ingress=after_native_ingress)
         # Join the selected post-cutoff SAFE_STOP to its exact native
         # application while the measured launch window is still open. Waiting
         # for a later periodic SAFE_STOP here can cross the next scan cutoff
@@ -9119,6 +9128,11 @@ class TrainingWorkerIO:
                 native_age_ns=native_age_ns,receipt_age_ns=receipt_age_ns)
             if (native_age_ns < 0 or native_age_ns > 100_000_000
                     or receipt_age_ns < 0 or receipt_age_ns > 100_000_000):
+                if native_age_ns > 100_000_000 or receipt_age_ns > 100_000_000:
+                    return {'freshness_expired':True,'receipt':receipt,
+                        'selected_receipt':receipt,'native_receive_ns':native_receive_ns,
+                        'native_age_ns':native_age_ns,'application':None,
+                        'application_age_ns':None,'application_latency_ns':None}
                 last_observation['rejection'] = 'native_or_receipt_freshness'
                 return None
             application = self.ingress.application_for_receipt(receipt)
@@ -9211,6 +9225,15 @@ class TrainingWorkerIO:
             raise
         finally:
             self.ingress.r08_selected_application_callback = None
+        if witness.get('freshness_expired'):
+            self.emit('R08_SELECTED_SAFE_STOP_APPLICATION_EXPIRED_BEFORE_JOIN', {
+                'source_sequence':receipt.source_sequence,
+                'final_publish_sequence':receipt.final_publish_sequence,
+                'native_receive_ns':witness['native_receive_ns'],
+                'native_age_ns':witness['native_age_ns'],
+                'deadline_ns':deadline_ns,'steady_ns':self.now(),
+            })
+            return witness
         self.emit('R08_SELECTED_SAFE_STOP_APPLICATION_OBSERVED', {
             'source_sequence':receipt.source_sequence,
             'final_publish_sequence':receipt.final_publish_sequence,
@@ -9835,6 +9858,16 @@ class TrainingWorkerIO:
                         # its selector lock and revalidate the current zero.
                         zero_witness = await self.await_exact_r08_zero_application(
                             selected, deadline_ns=deadline)
+                        if zero_witness.get('freshness_expired'):
+                            self.emit('R08_BIND_REALIGN_AFTER_SELECTED_RECEIPT_EXPIRED', {
+                                'source_sequence':selected.source_sequence,
+                                'final_publish_sequence':selected.final_publish_sequence,
+                                'native_receive_ns':zero_witness['native_receive_ns'],
+                                'native_age_ns':zero_witness['native_age_ns'],
+                                'deadline_ns':deadline,'steady_ns':self.now(),
+                            })
+                            return {'retry_alignment':True,
+                                'expired_selected_receipt':selected}
                         zero_witness = self.reuse_exact_zero_before_pending_bind(
                             zero_witness=zero_witness)
                         adapter = self.safety.local_training

@@ -1824,6 +1824,44 @@ def test_local_training_ingress_dispatches_r08_application_hook_after_state_call
         'backend_state_updated','selected_application_callback']
 
 
+def test_r08_selected_receipt_freshness_expiry_returns_for_realignment():
+    from mecanum_nav_rl.core.issued_command_cutoff import (
+        IssuedCommandReceiptView, ReceiptSource,
+    )
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+    worker=object.__new__(TrainingWorkerIO)
+    life=EpisodeLifecycleIdentity(1,2,3)
+    receipt=IssuedCommandReceiptView(5_020_000_000,77,2,ReceiptSource.SAFE_STOP,
+        88,2,0,'',life,'session','a'*64,(0.,0.,0.),95_000_000,'base_link',True)
+    publication=NS(source=CommandEnvelope.SOURCE_SAFE_STOP,source_instance_id=88,
+        final_publisher_instance_id=77,final_publish_sequence=2,sequence=2,
+        episode_generation=1,reset_epoch=2,runtime_generation=3,
+        final_command=NS(linear=NS(x=0.,y=0.,z=0.),angular=NS(x=0.,y=0.,z=0.)))
+    worker.final=NS(publisher_instance_id=77,
+        publication_for_source_sequence=lambda **_kwargs:publication)
+    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+        'backend_instance_id':99}
+    worker.ingress=NS(lifecycle=life,backend_state=None,
+        application_for_receipt=lambda _receipt:pytest.fail('stale receipt must expire before join'))
+    worker.native_safe_stop_ingress_for_receipt=lambda _receipt:{
+        'fields':{'receive_ns':'90000000'}}
+    worker.now=lambda:200_000_000
+    events=[];worker.emit=lambda name,facts:events.append((name,facts))
+    async def observe(predicate, **_kwargs):
+        return predicate()
+    worker.until=observe
+
+    result=asyncio.run(worker.await_exact_r08_zero_application(
+        receipt,deadline_ns=1_000))
+    assert result['freshness_expired'] is True
+    assert result['native_age_ns']==110_000_000
+    assert events[-1][0]=='R08_SELECTED_SAFE_STOP_APPLICATION_EXPIRED_BEFORE_JOIN'
+    assert worker.ingress.r08_selected_application_callback is None
+
+
 def test_r08_reuses_exact_witness_when_latest_status_is_inhibited_zero():
     from mecanum_nav_rl.core.issued_command_cutoff import (
         IssuedCommandReceiptView, ReceiptSource,
