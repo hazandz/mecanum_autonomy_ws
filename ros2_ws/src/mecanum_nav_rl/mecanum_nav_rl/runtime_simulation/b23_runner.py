@@ -8376,7 +8376,7 @@ class TrainingWorkerIO:
                 current_remaining_ns = policy_bind_launch_window_remaining_ns(
                     current_ros_ns, period_ns)
                 if not policy_bind_launch_window_ready(
-                        current_remaining_ns, window_ns=receipt_window_ns):
+                        current_remaining_ns, window_ns=launch_window_ns):
                     reject_alignment_candidate('current_time_outside_window', receipt,
                         current_remaining_ns=current_remaining_ns,
                         current_ros_ns=current_ros_ns)
