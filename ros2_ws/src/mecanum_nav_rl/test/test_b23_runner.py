@@ -52,8 +52,18 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     ingress_receipt_snapshot, ingress_physics_pair_snapshot,
     instrument_executor_waits,
     r08_final_callback_diagnostic,
+    is_zero_final_receipt_command,
     b23_local_training_receipt_qos,
 )
+
+
+def test_final_receipt_zero_check_reads_twist_axes_not_message_truthiness():
+    zero = NS(final_command=NS(linear=NS(x=0.0, y=0.0), angular=NS(z=0.0)))
+    moving = NS(final_command=NS(linear=NS(x=0.0, y=0.01), angular=NS(z=0.0)))
+    missing = NS(final_command=NS())
+    assert is_zero_final_receipt_command(zero)
+    assert not is_zero_final_receipt_command(moving)
+    assert not is_zero_final_receipt_command(missing)
 
 
 def test_heartbeat_trace_staging_directory_is_run_bound_and_private(tmp_path):
@@ -13145,7 +13155,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
             forced_tick=force_safe_stop_tick_window_ns,
             early_bind_hook=callable(after_native_ingress))
         selected=NS(source=FinalIssuedCommandReceipt.SOURCE_SAFE_STOP,
-            final_publisher_instance_id=88, final_command=(0.,0.,0.),
+            final_publisher_instance_id=88,
+            final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)),
             final_publish_sequence=29)
         await after_native_ingress({'receipt':selected,'native_receive_ns':600})
         await asyncio.sleep(0)

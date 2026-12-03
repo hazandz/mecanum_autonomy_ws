@@ -2969,6 +2969,20 @@ def is_zero_safe_stop_output(output):
                          twist.angular.x, twist.angular.y, twist.angular.z)))
 
 
+def is_zero_final_receipt_command(receipt):
+    """Check the three command axes in either retained view or generated receipt."""
+    command = getattr(receipt, 'final_command', None)
+    if command is None:
+        return False
+    if isinstance(command, (tuple, list)):
+        return len(command) == 3 and all(value == 0.0 for value in command)
+    try:
+        values = (command.linear.x, command.linear.y, command.angular.z)
+    except AttributeError:
+        return False
+    return all(value == 0.0 for value in values)
+
+
 async def drain_final_publication_before_close(
         io, adapter, *, deadline_ns,
         event_name='FINAL_OUTPUT_DRAINED_BEFORE_CLOSE',
@@ -8529,7 +8543,7 @@ class TrainingWorkerIO:
             if (applied is None or type(received_ns) is not int or latest is None
                     or aligned_receipt.source is not ReceiptSource.SAFE_STOP
                     or aligned_receipt.final_publisher_instance_id != self.final.publisher_instance_id
-                    or any(aligned_receipt.final_command)
+                    or not is_zero_final_receipt_command(aligned_receipt)
                     or aligned_receipt.session_id != self.descriptor['session_id']
                     or aligned_receipt.ingress_config_hash != self.descriptor['config_hash']
                     or applied.applied_final_publisher_instance_id != self.final.publisher_instance_id
@@ -8552,7 +8566,7 @@ class TrainingWorkerIO:
                 latest.applied_final_publish_sequence)
             if (current_receipt is None or current_receipt.source is not ReceiptSource.SAFE_STOP
                     or current_receipt.final_publisher_instance_id != self.final.publisher_instance_id
-                    or any(current_receipt.final_command)):
+                    or not is_zero_final_receipt_command(current_receipt)):
                 return None
             application_age_ns = observed_ns - received_ns
             if application_age_ns < 0:
@@ -9364,7 +9378,7 @@ class TrainingWorkerIO:
                         if (selected is None
                                 or selected.source != FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
                                 or selected.final_publisher_instance_id != self.final.publisher_instance_id
-                                or any(selected.final_command)):
+                                or not is_zero_final_receipt_command(selected)):
                             raise RuntimeError('R08 early bind lacks the exact queued SAFE_STOP receipt')
 
                         # This closes the Safety timer under its selector lock
@@ -9401,7 +9415,7 @@ class TrainingWorkerIO:
                                     or receipt.final_publisher_instance_id != self.final.publisher_instance_id
                                     or receipt.source_sequence != output.sequence
                                     or receipt.lifecycle != lifecycle_identity(life)
-                                    or any(receipt.final_command)):
+                                    or not is_zero_final_receipt_command(receipt)):
                                 return None
                             native = self.native_safe_stop_ingress_for_receipt(receipt)
                             if native is None:
