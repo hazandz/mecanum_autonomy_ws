@@ -10191,22 +10191,20 @@ class TrainingWorkerIO:
                         zero_witness = await self.align_policy_step_launch_window(
                             deadline_ns=deadline, zero_witness=zero_witness,
                             # R08_514 measured about 70 ms from BIND start to
-                            # POLICY readiness. Starting with 70 ms left put
-                            # readiness 10 ms before scan cutoff; Safety
-                            # correctly deferred and the 100 ms native
-                            # watchdog expired before the next tick. Select a
-                            # real, post-cutoff SAFE_STOP late in its scan
-                            # interval, leaving the existing ACK/admission
-                            # path to publish POLICY in the middle of the next
-                            # interval. No cutoff, freshness, admission or
-                            # watchdog limit changes.
-                            launch_window_ns=((10_000_000, 20_000_000)
+                            # POLICY readiness. R08_515 showed a further
+                            # callback/application join can move bind start
+                            # across the cutoff when selection is only 10-20
+                            # ms before it. Start with 40-60 ms remaining so
+                            # the measured join still leaves POLICY in the
+                            # middle of the next scan interval. No cutoff,
+                            # freshness, admission or watchdog limit changes.
+                            launch_window_ns=((40_000_000, 60_000_000)
                                 if r08_bind_alignment else (50_000_000, 90_000_000)),
-                            receipt_window_ns=((10_000_000, 20_000_000)
+                            receipt_window_ns=((40_000_000, 60_000_000)
                                 if r08_bind_alignment else (50_000_000, 99_000_000)),
                             force_alignment=True,
                             max_native_age_ns=aligned_zero_max_native_age_ns,
-                            force_safe_stop_tick_window_ns=(10_000_000, 20_000_000)
+                            force_safe_stop_tick_window_ns=(40_000_000, 60_000_000)
                                 if r08_bind_alignment else None,
                             **alignment_kwargs)
                     except BaseException:
