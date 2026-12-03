@@ -934,6 +934,10 @@ def test_application_ledger_joins_delayed_receipt_once_with_original_receive_tim
     assert records[0]['iteration'] == 4
     assert records[0]['status_received_ns'] < f.clock.steady
     assert not f.ingress._unresolved_applications
+    assert not [name for name, _ in f.events
+        if name == 'B23_APPLIED_STATUS_CALLBACK'], (
+            'per-physics duplicate application diagnostics must not compete with '
+            'the exact application ledger in the hot status callback')
     chain.b1.commit_step(chain.cutoff)
     assert len([name for name, _ in f.events if name == 'policy_backend_applied']) == 1
 

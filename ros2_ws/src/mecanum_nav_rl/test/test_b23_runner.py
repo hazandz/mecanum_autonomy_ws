@@ -2002,7 +2002,7 @@ def test_local_training_ingress_dispatches_r08_application_hook_after_state_call
     events=[]
     ingress.now=lambda:10
     ingress.emit=lambda name,facts:events.append((name,facts))
-    ingress._on_backend=lambda _msg,pair_evidence,_entry,_deferred_events: (
+    ingress._on_backend=lambda _msg,pair_evidence,_deferred_events: (
         events.append(('backend_state_updated',{})), 'processed')[1]
     ingress.r08_selected_application_callback=lambda _msg:events.append(
         ('selected_application_callback',{}))
