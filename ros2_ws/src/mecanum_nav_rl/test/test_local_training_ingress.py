@@ -113,6 +113,42 @@ def test_noisy_output_has_no_ground_truth_reference_and_keeps_source_stamp(sourc
         f.ingress.on_ground_truth(modified)
 
 
+def test_ground_truth_event_sink_does_not_hold_backend_ingress_lock(source):
+    """A slow evidence sink cannot block the independent physics-status reader."""
+    f = source
+    event_entered = threading.Event()
+    release_event = threading.Event()
+    backend_finished = threading.Event()
+
+    def blocking_emit(event, facts):
+        if event == 'SAMPLE_RECEIVED':
+            event_entered.set()
+            release_event.wait(1.0)
+        f.events.append((event, facts))
+
+    f.ingress.emit = blocking_emit
+    gt_thread = threading.Thread(target=f.ingress.on_ground_truth, args=(f.gt(),))
+    gt_thread.start()
+    assert event_entered.wait(1.0)
+
+    def receive_backend():
+        f.ingress.on_backend(f.backend(iteration=1, sequence=1))
+        backend_finished.set()
+
+    backend_thread = threading.Thread(target=receive_backend)
+    backend_thread.start()
+    try:
+        progressed_while_sink_blocked = backend_finished.wait(0.05)
+    finally:
+        release_event.set()
+        gt_thread.join(1.0)
+        backend_thread.join(1.0)
+
+    assert progressed_while_sink_blocked, (
+        'backend callback waited for synchronous GroundTruth event I/O under the shared ingress lock')
+    assert not gt_thread.is_alive() and not backend_thread.is_alive()
+
+
 @pytest.mark.parametrize('complete_on', ['backend', 'ground_truth'])
 def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source, complete_on):
     f = source; ingress = f.ingress

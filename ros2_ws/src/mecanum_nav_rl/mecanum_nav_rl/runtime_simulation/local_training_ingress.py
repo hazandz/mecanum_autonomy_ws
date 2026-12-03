@@ -189,12 +189,17 @@ class LocalTrainingIngress:
         self.emit('INGRESS_FAULT', {'reason': reason, 'steady_ns': self.now()})
         raise ValueError(reason)
 
-    def _put(self, mapping, key, value, name):
+    def _put(self, mapping, key, value, name, deferred_events=None):
         if key in mapping:
             self._fail('duplicate ' + name + ' source key')
         if len(mapping) >= self.CAPACITY:
             old, _ = mapping.popitem(last=False)
-            self.emit('INGRESS_BUFFER_EVICTED', {'buffer': name, 'stamp_ns': old, 'steady_ns': self.now()})
+            event = ('INGRESS_BUFFER_EVICTED', {
+                'buffer':name, 'stamp_ns':old, 'steady_ns':self.now()})
+            if deferred_events is None:
+                self.emit(*event)
+            else:
+                deferred_events.append(event)
         mapping[key] = value
 
     def bind_lifecycle(self, msg: SafetyLifecycleState):
@@ -389,13 +394,16 @@ class LocalTrainingIngress:
 
     def on_ground_truth(self, msg):
         pair_evidence = []
+        deferred_events = []
         try:
-            return self._on_ground_truth(msg, pair_evidence)
+            return self._on_ground_truth(msg, pair_evidence, deferred_events)
         finally:
+            for event, facts in deferred_events:
+                self.emit(event, facts)
             for event, facts in pair_evidence:
                 self.emit(event, facts)
 
-    def _on_ground_truth(self, msg, pair_evidence):
+    def _on_ground_truth(self, msg, pair_evidence, deferred_events):
         from nav_msgs.msg import Odometry
         if not isinstance(msg, Odometry):
             self._fail('oracle type mismatch')
@@ -436,7 +444,7 @@ class LocalTrainingIngress:
             self._paused_pose_raw = None
             self._last_gt_stamp, self._last_gt_bytes = stamp, raw
             self._record_receive_clock(received, received_ros)
-            self._put(self._oracles, stamp, (raw, received), 'oracle')
+            self._put(self._oracles, stamp, (raw, received), 'oracle', deferred_events)
             joined = self._join_physics(stamp)
             if joined is not None:
                 pair_evidence.append(joined)
@@ -446,17 +454,20 @@ class LocalTrainingIngress:
                 stamp, pose.position.x, pose.position.y, yaw,
                 twist.linear.x, twist.linear.y, twist.angular.z))
             sample = ReceivedNoisySample(output, received, lifecycle_identity(self.lifecycle))
-            self._put(self.noisy_samples, stamp, sample, 'noisy')
-            self.emit('SAMPLE_RECEIVED', {'stamp_ns': stamp, 'steady_ns': received,
+            self._put(self.noisy_samples, stamp, sample, 'noisy', deferred_events)
+            deferred_events.append(('SAMPLE_RECEIVED', {
+                'stamp_ns': stamp, 'steady_ns': received,
                 'sample_sequence': output.source_sequence, 'status': output.snapshot.status.value,
                 'measurement': (None if output.snapshot.measurement is None else {
                     key: getattr(output.snapshot.measurement, key) for key in
-                    ('x_m', 'y_m', 'yaw_rad', 'vx_mps', 'vy_mps', 'wz_radps')})})
+                    ('x_m', 'y_m', 'yaw_rad', 'vx_mps', 'vy_mps', 'wz_radps')})}))
             if self.admission_publication_enabled:
-                self._publish_safety(sample)
+                self._publish_safety(sample, deferred_events)
             return sample
 
-    def _publish_safety(self, sample):
+    def _publish_safety(self, sample, deferred_events=None):
+        emit_event = (self.emit if deferred_events is None else
+            lambda event, facts: deferred_events.append((event, facts)))
         if self.fault or self.lifecycle is None:
             return
         pending = self.pending_ack
@@ -464,7 +475,7 @@ class LocalTrainingIngress:
         if self.admission_state == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN:
             if pending is None or (sample.received_steady_ns <= pending.observed_steady_ns
                     or source_ns <= stamp_ns(pending.response.applied_sim_stamp)):
-                self.emit('ADMISSION_SAMPLE_REJECTED', {'reason': 'sample not received/generated after ACK',
+                emit_event('ADMISSION_SAMPLE_REJECTED', {'reason': 'sample not received/generated after ACK',
                     'stamp_ns': source_ns, 'received_ns': sample.received_steady_ns})
                 return
         now_ros_ns, now_steady_ns = self.ros_now(), self.now()
@@ -488,7 +499,7 @@ class LocalTrainingIngress:
                 reason = ('stale dual-clock freshness while admission is open'
                     if self.admission_state == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
                     else 'stale dual-clock freshness while admission is closed')
-                self.emit('ADMISSION_SAMPLE_REJECTED', {
+                emit_event('ADMISSION_SAMPLE_REJECTED', {
                     'reason':reason,
                     'admission_state':self.admission_state,
                     'source_ros_ns':source_ns, 'now_ros_ns':now_ros_ns,
@@ -520,29 +531,33 @@ class LocalTrainingIngress:
             msg.observation0_cutoff = proof.observation0_cutoff
             msg.observation0_final_publisher_instance_id = proof.selected_zero_final_publisher_instance_id
             msg.observation0_final_publish_sequence = proof.selected_zero_final_publish_sequence
-        self.emit('ADMISSION_BUILT', {'sample_sequence': msg.sample_sequence, 'source_ros_ns': source_ns,
+        emit_event('ADMISSION_BUILT', {'sample_sequence': msg.sample_sequence, 'source_ros_ns': source_ns,
             'sample_received_ns': sample.received_steady_ns,
             'ack_observed_ns': pending.observed_steady_ns if pending else None,
             'steady_ns': self.now(), 'message_cdr_hex': serialize_message(msg).hex()})
         self.publish(msg)
         self.last_published_admission_state = msg.admission_state
         self.last_published_sample_sequence = msg.sample_sequence
-        self.emit('ADMISSION_PUBLISHED', {'sample_sequence': msg.sample_sequence, 'steady_ns': self.now()})
+        emit_event('ADMISSION_PUBLISHED', {'sample_sequence': msg.sample_sequence, 'steady_ns': self.now()})
 
     def on_backend(self, msg):
         pair_evidence = []
+        deferred_events = []
         callback_entry_ns = self.now()
         try:
-            result = self._on_backend(msg, pair_evidence, callback_entry_ns)
+            result = self._on_backend(msg, pair_evidence, callback_entry_ns,
+                deferred_events)
             callback = self.r08_selected_application_callback
             if callback is not None:
                 callback(msg)
             return result
         finally:
+            for event, facts in deferred_events:
+                self.emit(event, facts)
             for event, facts in pair_evidence:
                 self.emit(event, facts)
 
-    def _on_backend(self, msg, pair_evidence, callback_entry_ns):
+    def _on_backend(self, msg, pair_evidence, callback_entry_ns, deferred_events):
         if not isinstance(msg, SimulationContactState):
             self._fail('backend state type mismatch')
         with self.lock:
@@ -578,7 +593,7 @@ class LocalTrainingIngress:
                 return
             if stamp in self._states:
                 self._fail('unpaused status duplicate physics stamp')
-            self._put(self._states, stamp, (raw, received), 'backend')
+            self._put(self._states, stamp, (raw, received), 'backend', deferred_events)
             joined = self._join_physics(stamp)
             if joined is not None:
                 pair_evidence.append(joined)
