@@ -11087,9 +11087,12 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash():
     from mecanum_nav_rl_interfaces.msg import SimulationContactState
     from rclpy.serialization import serialize_message
     import hashlib
+    import time
+    from types import SimpleNamespace
 
     value, _ = worker()
     value._r07c_restart_started_ns = None
+    value.ingress = SimpleNamespace(r08_selected_application_sequence=None)
     events = []
     value.emit = lambda event, facts: events.append((event, facts))
     message = SimulationContactState()
@@ -11098,8 +11101,11 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash():
     receive = value.observed_callback(
         SimulationContactState, '/mecanum/local_training/backend_state',
         lambda _message: 'consumed')
-    assert receive(wire, {'source_timestamp':10,'received_timestamp':20}) == 'consumed'
+    received_system_ns = time.time_ns()
+    assert receive(wire, {'source_timestamp':received_system_ns-1,
+        'received_timestamp':received_system_ns}) == 'consumed'
     assert not any(name == 'INGRESS_WIRE_RECEIVED' for name, _ in events)
+    assert not any(name == 'R08_APPLIED_STATUS_CLOCK_JOIN' for name, _ in events)
 
     events.clear()
     message.applied_receipt_valid = True
@@ -11107,16 +11113,29 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash():
     message.applied_physics_iteration = 42
     message.status_sequence = 77
     wire = serialize_message(message)
+    value.ingress.r08_selected_application_sequence = 8
     receive = value.observed_callback(
         SimulationContactState, '/mecanum/local_training/backend_state',
         lambda _message: 'consumed')
-    assert receive(wire, {'source_timestamp':10,'received_timestamp':20}) == 'consumed'
+    received_system_ns = time.time_ns()
+    assert receive(wire, {'source_timestamp':received_system_ns-1,
+        'received_timestamp':received_system_ns}) == 'consumed'
+    assert not any(name == 'R08_APPLIED_STATUS_CLOCK_JOIN' for name, _ in events)
+
+    events.clear()
+    value.ingress.r08_selected_application_sequence = 9
+    receive = value.observed_callback(
+        SimulationContactState, '/mecanum/local_training/backend_state',
+        lambda _message: 'consumed')
+    received_system_ns = time.time_ns()
+    assert receive(wire, {'source_timestamp':received_system_ns-1,
+        'received_timestamp':received_system_ns}) == 'consumed'
     assert [name for name, _ in events] == ['R08_APPLIED_STATUS_CLOCK_JOIN']
     facts = events[0][1]
     assert facts['wire_bytes'] == len(wire)
     assert facts['wire_sha256'] == hashlib.sha256(wire).hexdigest()
-    assert facts['source_system_ns'] == 10
-    assert facts['dds_received_system_ns'] == 20
+    assert facts['source_system_ns'] == received_system_ns-1
+    assert facts['dds_received_system_ns'] == received_system_ns
 
 
 def test_future_receipt_waits_for_owned_ros_clock_and_keeps_original_receive_age():

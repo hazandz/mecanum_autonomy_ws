@@ -5919,27 +5919,40 @@ class TrainingWorkerIO:
                     source_system_ns = info.get('source_timestamp')
                     received_system_ns = info.get('received_timestamp')
                     callback_system_ns = time.time_ns()
-                    self.emit('R08_APPLIED_STATUS_CLOCK_JOIN', {
-                        'publish_sequence':int(message.applied_final_publish_sequence),
-                        'physics_iteration':int(message.applied_physics_iteration),
-                        'status_sequence':int(message.status_sequence),
-                        'wire_bytes':len(wire),
-                        'wire_sha256':hashlib.sha256(wire).hexdigest(),
-                        'sim_stamp_ns':(
-                            int(message.header.stamp.sec)*1_000_000_000
-                            + int(message.header.stamp.nanosec)),
-                        'source_system_ns':source_system_ns,
-                        'dds_received_system_ns':received_system_ns,
-                        'callback_system_ns':callback_system_ns,
-                        'callback_steady_ns':received_ns,
-                        'dds_to_callback_system_ns':(
-                            callback_system_ns-received_system_ns
-                            if type(received_system_ns) is int else None),
-                        'source_to_dds_system_ns':(
-                            received_system_ns-source_system_ns
-                            if type(received_system_ns) is int
-                            and type(source_system_ns) is int else None),
-                    })
+                    dds_to_callback_ns = (
+                        callback_system_ns-received_system_ns
+                        if type(received_system_ns) is int else None)
+                    selected_sequence = getattr(
+                        getattr(self, 'ingress', None),
+                        'r08_selected_application_sequence', None)
+                    publish_sequence = int(message.applied_final_publish_sequence)
+                    # Backend status arrives at physics cadence. Writing and
+                    # hashing a diagnostic row for every applied status
+                    # contends with the callback path that must expose an exact
+                    # application before the unchanged native watchdog. Keep
+                    # the selected R08 join and delayed callbacks only.
+                    if (publish_sequence == selected_sequence
+                            or (type(dds_to_callback_ns) is int
+                                and dds_to_callback_ns >= 100_000_000)):
+                        self.emit('R08_APPLIED_STATUS_CLOCK_JOIN', {
+                            'publish_sequence':int(message.applied_final_publish_sequence),
+                            'physics_iteration':int(message.applied_physics_iteration),
+                            'status_sequence':int(message.status_sequence),
+                            'wire_bytes':len(wire),
+                            'wire_sha256':hashlib.sha256(wire).hexdigest(),
+                            'sim_stamp_ns':(
+                                int(message.header.stamp.sec)*1_000_000_000
+                                + int(message.header.stamp.nanosec)),
+                            'source_system_ns':source_system_ns,
+                            'dds_received_system_ns':received_system_ns,
+                            'callback_system_ns':callback_system_ns,
+                            'callback_steady_ns':received_ns,
+                            'dds_to_callback_system_ns':dds_to_callback_ns,
+                            'source_to_dds_system_ns':(
+                                received_system_ns-source_system_ns
+                                if type(received_system_ns) is int
+                                and type(source_system_ns) is int else None),
+                        })
                 if quarantine_r07c_restart_epoch(message, wire, received_ns):
                     return None
                 rollback_active = (
@@ -9808,6 +9821,7 @@ class TrainingWorkerIO:
                 'native_age_ns':native_age_ns}
 
         self.ingress.r08_selected_application_callback = close_stream_at_exact_application
+        self.ingress.r08_selected_application_sequence = receipt.final_publish_sequence
         try:
             witness = await self.until(exact_application, deadline_ns=deadline_ns,
                 phase='R08 selected SAFE_STOP exact native application before pending bind',
@@ -9820,6 +9834,7 @@ class TrainingWorkerIO:
             raise
         finally:
             self.ingress.r08_selected_application_callback = None
+            self.ingress.r08_selected_application_sequence = None
         if witness.get('freshness_expired'):
             self.emit('R08_SELECTED_SAFE_STOP_APPLICATION_EXPIRED_BEFORE_JOIN', {
                 'source_sequence':receipt.source_sequence,
