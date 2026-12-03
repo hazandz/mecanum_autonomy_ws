@@ -408,7 +408,7 @@ def test_worker_scheduler_snapshot_binds_cgroup_and_normalizes_cpu_pressure():
     assert set(incomplete['errors']) == {'cgroup','schedstat','cpu_stat','cpu_max','cpu_pressure'}
 
 
-def test_backend_control_client_uses_isolated_receipt_executor_node():
+def test_backend_control_client_uses_dedicated_executor_node():
     source = Path(runner_module.__file__).read_text()
     tree = ast.parse(source)
     worker = next(node for node in tree.body
@@ -432,7 +432,15 @@ def test_backend_control_client_uses_isolated_receipt_executor_node():
     assert (isinstance(node_arg, ast.Attribute)
         and isinstance(node_arg.value, ast.Name)
         and node_arg.value.id == 'self'
-        and node_arg.attr == 'receipt_executor_node')
+        and node_arg.attr == 'control_executor_node')
+    assert any(isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name) and node.value.id == 'self'
+        and node.attr == 'control_executor_thread'
+        for node in ast.walk(initializer))
+    assert any(isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name) and node.value.id == 'self'
+        and node.attr == 'control_executor'
+        for node in ast.walk(initializer))
     assert not any(isinstance(node, ast.Attribute)
         and isinstance(node.value, ast.Name) and node.value.id == 'self'
         and node.attr == 'node'

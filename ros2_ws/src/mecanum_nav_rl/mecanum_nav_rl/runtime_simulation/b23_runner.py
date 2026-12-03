@@ -5092,6 +5092,11 @@ class TrainingWorkerIO:
         self.receipt_executor_thread = None
         self.receipt_executor_stop = threading.Event()
         self.receipt_executor_error = None
+        self.control_executor = None
+        self.control_executor_node = None
+        self.control_executor_thread = None
+        self.control_executor_stop = threading.Event()
+        self.control_executor_error = None
         self.safety_executor = None
         self.safety_thread = None
         self.safety_executor_error = None
@@ -5234,13 +5239,24 @@ class TrainingWorkerIO:
             self.receipt_executor_thread.start()
             self.safety.local_training.publish_state = lambda state: self.ingress.publish_safety_state(
                 state, publish=self.safety._state_pub.publish, source_instance_id=self.safe_stop_source_id)
-            # Keep backend-control ACK handling out of the high-rate worker
-            # ingress executor.  A queued /clock or backend-status callback
-            # can otherwise delay the BIND_PENDING_STEP response long enough
-            # to consume the native receipt-watchdog budget before the first
-            # post-ACK admission and POLICY receipt are ready.
+            # Service-future ACK callbacks have a dedicated executor. Sharing
+            # the receipt executor can serialize a control ACK behind a burst
+            # of final-command callbacks; the worker executor also carries
+            # high-rate clock/backend-state ingress. This keeps scheduling
+            # separate without changing any service retry, watchdog, freshness,
+            # admission, or cutoff rule.
+            self.control_executor_node = Node(
+                'b23_backend_control_client', context=self.context,
+                parameter_overrides=base_params)
+            self.nodes.append(self.control_executor_node)
+            self.control_executor = SingleThreadedExecutor(context=self.context)
+            self.control_executor.add_node(self.control_executor_node)
+            self.control_executor_thread = threading.Thread(
+                target=self._spin_control_executor,
+                name='b23-backend-control-client', daemon=False)
+            self.control_executor_thread.start()
             self.control = BackendControlSession(
-                LocalTrainingBackendControlPort.from_node(self.receipt_executor_node),
+                LocalTrainingBackendControlPort.from_node(self.control_executor_node),
                 identity, emit=emit)
             self.control_world_type, self.pose_type, self.trigger_type = ControlWorld, SetEntityPose, Trigger
             self.world_client = self.node.create_client(ControlWorld, '/world/b2_training_arena/control')
@@ -5967,6 +5983,8 @@ class TrainingWorkerIO:
                     raise RuntimeError('LOCAL_TRAINING worker executor failed') from self.worker_executor_error
                 if getattr(self, 'receipt_executor_error', None) is not None:
                     raise RuntimeError('LOCAL_TRAINING receipt executor failed') from self.receipt_executor_error
+                if getattr(self, 'control_executor_error', None) is not None:
+                    raise RuntimeError('LOCAL_TRAINING control executor failed') from self.control_executor_error
                 self._deliver_future_receipts_after_clock()
                 self._deliver_r04d_ingress_lifecycle_if_due()
                 pause_started_ns = time.monotonic_ns()
@@ -7355,6 +7373,9 @@ class TrainingWorkerIO:
         receipt_executor_stop = getattr(self, 'receipt_executor_stop', None)
         if receipt_executor_stop is not None:
             receipt_executor_stop.set()
+        control_executor_stop = getattr(self, 'control_executor_stop', None)
+        if control_executor_stop is not None:
+            control_executor_stop.set()
         receipt_executor = getattr(self, 'receipt_executor', None)
         if receipt_executor is not None:
             try:
@@ -7362,11 +7383,23 @@ class TrainingWorkerIO:
                     errors.append('receipt_executor_shutdown_not_joined')
             except BaseException as error:
                 errors.append('receipt_executor_shutdown:' + repr(error))
+        control_executor = getattr(self, 'control_executor', None)
+        if control_executor is not None:
+            try:
+                if not control_executor.shutdown(timeout_sec=1.0):
+                    errors.append('control_executor_shutdown_not_joined')
+            except BaseException as error:
+                errors.append('control_executor_shutdown:' + repr(error))
         receipt_executor_thread = getattr(self, 'receipt_executor_thread', None)
         if receipt_executor_thread is not None:
             receipt_executor_thread.join(timeout=1.0)
             if receipt_executor_thread.is_alive():
                 errors.append('receipt_executor_thread_not_joined')
+        control_executor_thread = getattr(self, 'control_executor_thread', None)
+        if control_executor_thread is not None:
+            control_executor_thread.join(timeout=1.0)
+            if control_executor_thread.is_alive():
+                errors.append('control_executor_thread_not_joined')
         if self.safety_executor is not None:
             try:
                 if not self.safety_executor.shutdown(timeout_sec=1.0):
@@ -7396,12 +7429,14 @@ class TrainingWorkerIO:
         owned_threads_joined = (
             (self.safety_thread is None or not self.safety_thread.is_alive())
             and (worker_executor_thread is None or not worker_executor_thread.is_alive())
-            and (receipt_executor_thread is None or not receipt_executor_thread.is_alive()))
+            and (receipt_executor_thread is None or not receipt_executor_thread.is_alive())
+            and (control_executor_thread is None or not control_executor_thread.is_alive()))
         if owned_threads_joined:
             for node in reversed(self.nodes):
                 try:
                     owner = (self.safety_executor if node is self.safety else
-                        self.receipt_executor if node is getattr(self, 'receipt_executor_node', None)
+                        self.receipt_executor if node is getattr(self, 'receipt_executor_node', None) else
+                        self.control_executor if node is getattr(self, 'control_executor_node', None)
                         else self.executor)
                     if owner is not None: owner.remove_node(node)
                     node.destroy_node()
@@ -7421,6 +7456,14 @@ class TrainingWorkerIO:
         except BaseException as error:
             if not self.receipt_executor_stop.is_set():
                 self.receipt_executor_error = error
+
+    def _spin_control_executor(self):
+        try:
+            spin_receipt_executor_until_stopped(
+                self.control_executor, self.control_executor_stop)
+        except BaseException as error:
+            if not self.control_executor_stop.is_set():
+                self.control_executor_error = error
 
     async def startup(self):
         from rclpy.lifecycle import TransitionCallbackReturn
