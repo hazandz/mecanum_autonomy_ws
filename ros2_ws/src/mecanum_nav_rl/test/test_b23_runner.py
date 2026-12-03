@@ -13731,8 +13731,8 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED') \
         < names.index('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES') \
         < names.index('R08_LATEST_EXACT_ZERO_APPLICATION_REUSED_DURING_BIND')
-    assert names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS') \
-        < names.index('CONTROL_BIND_STARTED')
+    assert names.index('CONTROL_BIND_STARTED') \
+        < names.index('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')
     assert names.index('STREAM_ENABLED') < names.index('CONTROL_BIND_STARTED')
     assert next(f for n,f in events if n=='STREAM_ENABLED')['enabled'] is False
     assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP
@@ -13744,6 +13744,11 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     source=inspect.getsource(TrainingWorkerIO.policy_step)
     assert source.index('adapter.set_stream_enabled(False)') \
         < source.index('Control.Request.OP_BIND_PENDING_STEP')
+    bind_submit=source.index('bind_task = asyncio.create_task(self.control.transact(')
+    bind_yield=source.index('await asyncio.sleep(0)',bind_submit)
+    bind_state=source.index('r08_early_bind.update(',bind_submit)
+    bind_event=source.index("self.emit('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS'",bind_submit)
+    assert bind_submit < bind_yield < bind_state < bind_event
     pipeline_start=source.index('self.emit(\'POST_ACK_ADMISSION_FROZEN\'')
     pipeline_call=source.index('await publish_policy_candidate(refresh_stamp=True)',pipeline_start)
     safety_admission_wait=source.index("phase='post-ACK admission delivered to Safety'",pipeline_start)

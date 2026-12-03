@@ -10243,6 +10243,12 @@ class TrainingWorkerIO:
                             pending_source_sequence=token.step_index,
                             pending_transition_id=token.transition_id,
                             action_barrier_stamp=self._time_msg(barrier)))
+                        # Let the pending BIND reach its client submission
+                        # before writing the detailed alignment event. The
+                        # native SAFE_STOP watchdog is measured from ingress;
+                        # every millisecond spent serializing diagnostics here
+                        # reduces the remaining POLICY receipt budget.
+                        await asyncio.sleep(0)
                         r08_early_bind.update(token=token, barrier=barrier,
                             started=started, deadline=step_deadline, task=bind_task)
                         self.emit('R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS', {
