@@ -5541,7 +5541,9 @@ class TrainingWorkerIO:
                         'publish_sequence':int(message.applied_final_publish_sequence),
                         'physics_iteration':int(message.applied_physics_iteration),
                         'status_sequence':int(message.status_sequence),
-                        'sim_stamp_ns':stamp_ns(message.header.stamp),
+                        'sim_stamp_ns':(
+                            int(message.header.stamp.sec)*1_000_000_000
+                            + int(message.header.stamp.nanosec)),
                         'source_system_ns':source_system_ns,
                         'dds_received_system_ns':received_system_ns,
                         'callback_system_ns':callback_system_ns,
