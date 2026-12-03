@@ -47,6 +47,7 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     exception_cause_chain,
     safety_executor_cycle_diagnostic,
     parse_worker_scheduler_snapshot, worker_thread_identity_snapshot,
+    reserve_backend_status_delay_snapshot,
     worker_async_task_snapshot, spin_ready_callback_batch,
     spin_worker_executor_until_stopped, spin_receipt_executor_until_stopped,
     spin_backend_status_executor_until_stopped,
@@ -485,6 +486,13 @@ def test_worker_scheduler_snapshot_binds_cgroup_and_normalizes_cpu_pressure():
         schedstat_text='',cpu_stat_text='',cpu_max_text='bad',cpu_pressure_text='')
     assert incomplete['cgroup_path'] is None
     assert set(incomplete['errors']) == {'cgroup','schedstat','cpu_stat','cpu_max','cpu_pressure'}
+
+
+def test_backend_status_delay_thread_snapshots_are_bounded():
+    owner = type('Owner', (), {})()
+    assert [reserve_backend_status_delay_snapshot(owner) for _ in range(4)] == [
+        True, True, True, False]
+    assert owner._backend_status_delay_snapshots == 3
 
 
 def test_backend_control_client_uses_dedicated_executor_node():

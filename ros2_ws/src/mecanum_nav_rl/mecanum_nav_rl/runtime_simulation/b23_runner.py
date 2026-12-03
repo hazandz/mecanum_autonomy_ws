@@ -397,6 +397,19 @@ def worker_scheduler_snapshot():
     return normalized
 
 
+def reserve_backend_status_delay_snapshot(owner, *, limit=3):
+    """Bound thread-stack sampling for delayed backend status callbacks."""
+    if type(limit) is not int or limit < 0:
+        raise ValueError('backend status delay snapshot limit must be nonnegative')
+    count = getattr(owner, '_backend_status_delay_snapshots', 0)
+    if type(count) is not int or count < 0:
+        raise ValueError('backend status delay snapshot count is invalid')
+    if count >= limit:
+        return False
+    owner._backend_status_delay_snapshots = count + 1
+    return True
+
+
 def worker_thread_identity_snapshot(*, capture_python_stacks=False):
     """Map live native thread IDs to names/CPU clocks after a delay.
 
@@ -6060,6 +6073,30 @@ class TrainingWorkerIO:
                         'callback_system_ns':callback_system_ns,
                         'callback_steady_ns':received_ns,
                         'dds_to_callback_system_ns':dds_to_callback_ns})
+                if (topic == backend_status_topic
+                        and type(dds_to_callback_ns) is int
+                        and dds_to_callback_ns >= 100_000_000
+                        and reserve_backend_status_delay_snapshot(self)):
+                    ingress = getattr(self, 'ingress', None)
+                    state = getattr(ingress, 'backend_state', None)
+                    self.emit('B23_BACKEND_STATUS_DELAY_THREAD_SNAPSHOT', {
+                        'status_sequence':int(message.status_sequence),
+                        'physics_iteration':int(message.physics_iteration),
+                        'source_stamp_ns':int(message.header.stamp.sec)*1_000_000_000
+                            +int(message.header.stamp.nanosec),
+                        'publication_sequence_number':publication_sequence,
+                        'dds_received_system_ns':received_system_ns,
+                        'callback_system_ns':callback_system_ns,
+                        'callback_steady_ns':received_ns,
+                        'dds_to_callback_system_ns':dds_to_callback_ns,
+                        'ingress_status_sequence':getattr(state, 'status_sequence', None),
+                        'ingress_physics_iteration':getattr(state, 'physics_iteration', None),
+                        'selected_application_sequence':getattr(ingress,
+                            'r08_selected_application_sequence', None),
+                        'scheduler':worker_scheduler_snapshot(),
+                        'threads':worker_thread_identity_snapshot(
+                            capture_python_stacks=True),
+                    })
                 if quarantine_r07c_restart_epoch(message, wire, received_ns):
                     return None
                 rollback_active = (
