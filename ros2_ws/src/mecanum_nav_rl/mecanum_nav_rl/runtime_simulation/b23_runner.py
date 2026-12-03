@@ -1908,7 +1908,12 @@ def policy_bind_launch_window_remaining_ns(ros_ns, period_ns):
     return period_ns - phase_ns if phase_ns else 0
 
 
-R08_POLICY_BIND_WINDOW_NS = (60_000_000, 70_000_000)
+# Bind just before the scan edge, while the SAFE_STOP stream is still live.
+# The measured post-bind admission + Safety callback takes about 50-55 ms;
+# selecting a 5-15 ms remaining window places the immediate POLICY tick well
+# inside the next scan interval instead of one physics step before its cutoff.
+# This is phase scheduling only: the 100 ms watchdog and cutoff are unchanged.
+R08_POLICY_BIND_WINDOW_NS = (5_000_000, 15_000_000)
 R08_MIN_BIND_WATCHDOG_HEADROOM_NS = 80_000_000
 
 
@@ -10552,16 +10557,16 @@ class TrainingWorkerIO:
                                 begin_r08_bind_after_native_zero_ingress)
                         zero_witness = await self.align_policy_step_launch_window(
                             deadline_ns=deadline, zero_witness=zero_witness,
-                            # R08_795 and R08_798 showed that a later bind
-                            # phase can place the immediate post-admission
-                            # Safety tick 10 ms before cutoff. Safety correctly
-                            # deferred it; the next physics step could arrive
-                            # after the native 100 ms watchdog. Move the bind
-                            # window another 20 ms earlier than R08_795's
-                            # measured window, while keeping an 80 ms minimum
-                            # watchdog headroom at the bind. This changes phase
-                            # selection only; cutoff, freshness, watchdog and
-                            # Safety checks remain unchanged.
+                            # R08_822 showed that the prior bind phase (30 ms
+                            # after cutoff) placed the post-admission Safety
+                            # tick 20 ms before the next edge; the publisher's
+                            # required one-step margin then deferred until a
+                            # physics tick that could arrive after the native
+                            # watchdog. Bind in the final 5-15 ms of the still
+                            # open SAFE_STOP interval so the measured 50-55 ms
+                            # admission path lands mid-interval. The stream
+                            # remains live until exact zero application and
+                            # bind; no deadline or validation is relaxed.
                             launch_window_ns=(R08_POLICY_BIND_WINDOW_NS
                                 if r08_bind_alignment else (50_000_000, 90_000_000)),
                             receipt_window_ns=(R08_POLICY_BIND_WINDOW_NS
