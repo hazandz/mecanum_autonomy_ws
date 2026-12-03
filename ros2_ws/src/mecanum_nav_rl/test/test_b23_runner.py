@@ -10065,6 +10065,11 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         req.operation = operation; req.pending_step_index = fields['pending_step_index']
         req.action_barrier_stamp = fields['action_barrier_stamp']
         res.pending_admission_token = [7]*16
+        if (timing in ('ready','near_scan_cutoff','late_commit','late_publish',
+                'candidate_after_admission','pending_cutoff_dedup','nominal_issued_cutoff',
+                'prebind_elapsed_deadline','admission_refresh_after_issue','r02e_first_slot')
+                and operation == Control.Request.OP_BIND_PENDING_STEP):
+            clock.ns += 1_000_000  # Real bind ACK cannot precede its action barrier.
         return BackendControlAck(serialize_message(req), serialize_message(res), clock.ns)
     value.control = NS(transact=transact)
     armed = []
@@ -10335,8 +10340,16 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     sample_ready = next(i for i, row in enumerate(history)
         if row[0] == 'post_ack_admission_sample_ready'
         and (timing != 'r02g_close_path' or i > issued))
-    assert admission_published < issued < hold_off_after_issue < stream_on_after_issue, (
-        f'POLICY issuance must follow producer publication of the exact post-ACK admission: {history!r}')
+    stage_candidate_before_admission = timing not in (
+        'r09b_callback','r09b_before_bind','r02g_close_path')
+    if stage_candidate_before_admission:
+        assert issued < admission_published, (
+            f'candidate must be staged after ACK while output is held, before waiting for the '
+            f'post-ACK sample whose delivery can approach the scan cutoff: {history!r}')
+    else:
+        assert admission_published < issued, (
+            f'POLICY issuance must follow producer publication of the exact post-ACK admission: {history!r}')
+    assert issued < hold_off_after_issue < stream_on_after_issue
     assert issued < sample_ready, (
         f'normal flow must pipeline the candidate after admission publication while Safety consumes its exact input: {history!r}')
     assert value.ingress.frozen_policy_admission_sequence == 3

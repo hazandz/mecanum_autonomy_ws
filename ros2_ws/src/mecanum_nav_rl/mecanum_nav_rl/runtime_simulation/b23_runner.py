@@ -11273,6 +11273,7 @@ class TrainingWorkerIO:
         envelope = r08_early_bind.get('policy_envelope')
         policy_candidate_published = bool(
             r08_early_bind.get('policy_candidate_published', False))
+        target_sample_sequence = r08_early_bind.get('target_sample_sequence')
         if envelope is None:
             envelope = CommandEnvelope()
             envelope.header.frame_id, envelope.header.stamp = 'base_link', self._time_msg(self.ros_now())
@@ -11347,6 +11348,28 @@ class TrainingWorkerIO:
             await self.release_r02e_prebind_input_before_admission(
                 held_sample=held_prebind, ack=ack, deadline_ns=deadline)
         if not align_admission_after_scan_boundary:
+            # Stage the exact B1-bound POLICY candidate as soon as OP_BIND is
+            # acknowledged, while final output is still disabled. Waiting for
+            # the first post-ACK sample and then delivering the candidate can
+            # leave only one physics tick before scan cutoff: Safety accepts
+            # the tick, but the independent final publisher may receive it
+            # after cutoff and correctly defer it until after the native
+            # watchdog. The candidate alone cannot open motion; Safety still
+            # requires the fresh token-bound admission before an output tick,
+            # and the final publisher/native gate still validate the receipt.
+            if (not r08_early_bind.get('admission_prepared', False)
+                    and (not active_hooks
+                        or active_hooks == ('pre_bind_admission_sample',))
+                    and held_prebind is None
+                    and close_after_held_receipt is None
+                    and measurement_fault_case is None
+                    and after_policy_applied is None
+                    and before_pending_bind is None
+                    and not require_admission_before_receipt
+                    and not hold_after_adapter_issuance
+                    and not policy_candidate_published):
+                await publish_policy_candidate(refresh_stamp=True)
+                policy_candidate_published = True
             if not r08_early_bind.get('admission_prepared', False):
                 target_sample_sequence = await self.until(
                     lambda: first_post_ack_admission_sequence(post_ack_floor),
