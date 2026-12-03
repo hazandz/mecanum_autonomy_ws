@@ -1113,6 +1113,21 @@ def commit_b1_with_bounded_thread_handoff(b1, cutoff):
         sys.setswitchinterval(previous)
 
 
+@contextlib.contextmanager
+def bounded_worker_thread_handoff(interval_s=0.001):
+    """Bound Python GIL handoff while the R08 worker shares its process with ROS executors."""
+    import sys
+    if (type(interval_s) not in (int, float) or not math.isfinite(interval_s)
+            or interval_s <= 0):
+        raise ValueError('worker thread handoff interval must be finite and positive')
+    previous = sys.getswitchinterval()
+    try:
+        sys.setswitchinterval(float(interval_s))
+        yield previous
+    finally:
+        sys.setswitchinterval(previous)
+
+
 def ingress_physics_pair_snapshot(ingress):
     """Copy callback-owned physics history while holding its producer lock."""
     lock = getattr(ingress, 'lock', None)
@@ -12522,7 +12537,11 @@ async def training_child(path):
         if packet['case'] == 'R08':
             if len(packet['episode_seeds']) != 30:
                 raise RuntimeError('R08 requires the exact 30 B2_SOAK_V1 seeds')
-            outcome = await _run_b2_soak(io, b1, packet, sink)
+            with bounded_worker_thread_handoff() as previous_switch_interval:
+                io.emit('R08_WORKER_THREAD_HANDOFF_BOUNDED', {
+                    'previous_interval_s':previous_switch_interval,
+                    'active_interval_s':0.001,'steady_ns':io.now()})
+                outcome = await _run_b2_soak(io, b1, packet, sink)
         elif packet['case'] == 'R09a':
             if packet['fault_hooks'] or len(packet['episode_seeds']) != 1:
                 raise RuntimeError('R09a packet must pin the clean goal-settle scenario')

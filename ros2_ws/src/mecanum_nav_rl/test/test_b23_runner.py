@@ -376,6 +376,22 @@ def test_b1_commit_temporarily_bounds_thread_switch_and_restores_on_error():
     assert sys.getswitchinterval() == original
 
 
+def test_r08_worker_thread_handoff_is_bounded_and_restored():
+    import sys
+    from mecanum_nav_rl.runtime_simulation.b23_runner import bounded_worker_thread_handoff
+
+    original = sys.getswitchinterval()
+    with bounded_worker_thread_handoff() as previous:
+        assert previous == original
+        assert sys.getswitchinterval() == 0.001
+    assert sys.getswitchinterval() == original
+
+    with pytest.raises(RuntimeError, match='worker interrupted'):
+        with bounded_worker_thread_handoff():
+            raise RuntimeError('worker interrupted')
+    assert sys.getswitchinterval() == original
+
+
 def test_scan_history_snapshot_takes_producer_lock():
     lock = threading.RLock()
     class GuardedScans(dict):
