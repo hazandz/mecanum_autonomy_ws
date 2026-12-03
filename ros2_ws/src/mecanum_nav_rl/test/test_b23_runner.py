@@ -1563,6 +1563,27 @@ def test_policy_step_keeps_current_zero_witness_when_measured_launch_window_is_o
         deadline_ns=2_000_000_000,zero_witness=witness)) is witness
 
 
+def test_r08_forced_zero_tick_is_once_in_early_post_cutoff_window():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import (
+        policy_bind_forced_safe_stop_tick_window,
+    )
+
+    target_cutoff = 3_500_000_000
+    window = (90_000_000, 99_000_000)
+    assert policy_bind_forced_safe_stop_tick_window(
+        3_510_000_000, target_cutoff, 100_000_000,
+        window_ns=window) == 35
+    assert policy_bind_forced_safe_stop_tick_window(
+        3_510_000_000, target_cutoff, 100_000_000,
+        window_ns=window, already_ticked_window=35) is None
+    assert policy_bind_forced_safe_stop_tick_window(
+        target_cutoff, target_cutoff, 100_000_000,
+        window_ns=window) is None
+    assert policy_bind_forced_safe_stop_tick_window(
+        3_530_000_000, target_cutoff, 100_000_000,
+        window_ns=window) is None
+
+
 def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_path):
     """Select receipt early enough that its exact application remains in the bind window."""
     from mecanum_nav_rl.core.issued_command_cutoff import (
@@ -8948,7 +8969,8 @@ def test_r02_close_fault_paths_align_receipt_window_before_pending_bind(close_af
         events.append('fresh_applied_zero')
         return {'zero_receipt_age_ns': 0}
     async def align_policy_window(*, deadline_ns, zero_witness,
-            launch_window_ns=(40_000_000, 60_000_000), receipt_window_ns=None):
+            launch_window_ns=(40_000_000, 60_000_000), receipt_window_ns=None,
+            force_safe_stop_tick_window_ns=None):
         events.append(('scan_alignment', launch_window_ns))
         assert zero_witness == {'zero_receipt_age_ns': 0}
         return zero_witness
@@ -8988,7 +9010,8 @@ def test_r02_close_fault_paths_align_receipt_window_before_pending_bind(close_af
         pass
     async def observe_alignment(*, deadline_ns, zero_witness,
             launch_window_ns=(50_000_000, 90_000_000), receipt_window_ns=None,
-            force_alignment=False, max_native_age_ns=100_000_000):
+            force_alignment=False, max_native_age_ns=100_000_000,
+            force_safe_stop_tick_window_ns=None):
         events.append('scan_alignment')
         assert launch_window_ns == (50_000_000, 90_000_000)
         assert receipt_window_ns == (50_000_000, 99_000_000)
@@ -9094,7 +9117,8 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
         monkeypatch.setattr(runner_module, 'drain_final_publication_before_close', drain_latest_zero)
     prebind_refresh_times = []
     async def aligned_window(*, deadline_ns, zero_witness, launch_window_ns,
-            receipt_window_ns=None, force_alignment=False, max_native_age_ns=100_000_000):
+            receipt_window_ns=None, force_alignment=False, max_native_age_ns=100_000_000,
+            force_safe_stop_tick_window_ns=None):
         history.append(('scan_alignment', deadline_ns))
         expected_launch_window = ((70_000_000, 90_000_000)
             if timing in ('r09b_callback', 'r09b_before_bind', 'r02e_first_slot', 'r02g_close_path')
@@ -12962,7 +12986,8 @@ def test_policy_step_reanchors_exact_zero_immediately_before_b1_bind(hooks):
         return {'witness': 'initial'}
     async def align_policy_window(*, deadline_ns, zero_witness, launch_window_ns,
                                   receipt_window_ns=None, force_alignment=False,
-                                  max_native_age_ns=100_000_000):
+                                  max_native_age_ns=100_000_000,
+                                  force_safe_stop_tick_window_ns=None):
         events.append(('align', force_alignment, max_native_age_ns, receipt_window_ns))
         return {'witness': 'exact-native-applied-zero'}
     async def refresh_zero(*, deadline_ns, zero_witness=None):

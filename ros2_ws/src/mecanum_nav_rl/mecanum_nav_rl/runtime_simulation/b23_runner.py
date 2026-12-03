@@ -1830,6 +1830,25 @@ def policy_bind_launch_window_ready(remaining_ns, *, window_ns=(70_000_000, 90_0
     return type(remaining_ns) is int and window_ns[0] <= remaining_ns <= window_ns[1]
 
 
+def policy_bind_forced_safe_stop_tick_window(ros_ns, target_cutoff_ns, period_ns,
+        *, window_ns, already_ticked_window=None):
+    """Allow one real held-zero tick in an early post-cutoff bind window."""
+    if (type(ros_ns) is not int or ros_ns < 0
+            or type(target_cutoff_ns) is not int or target_cutoff_ns < 0
+            or type(period_ns) is not int or period_ns <= 0
+            or not isinstance(window_ns, (tuple, list)) or len(window_ns) != 2
+            or any(type(value) is not int or value < 0 for value in window_ns)
+            or window_ns[0] > window_ns[1] or window_ns[1] >= period_ns):
+        raise ValueError('forced SAFE_STOP tick alignment inputs are invalid')
+    current_window = ros_ns // period_ns
+    if (ros_ns <= target_cutoff_ns
+            or current_window < target_cutoff_ns // period_ns
+            or current_window == already_ticked_window):
+        return None
+    remaining_ns = policy_bind_launch_window_remaining_ns(ros_ns, period_ns)
+    return current_window if window_ns[0] <= remaining_ns <= window_ns[1] else None
+
+
 def r05_contact_coverage_mask_event(path):
     """Poll the delayed native event without treating its not-yet-created file as fatal."""
     try:
@@ -8222,7 +8241,8 @@ class TrainingWorkerIO:
 
     async def align_policy_step_launch_window(self, *, deadline_ns, zero_witness,
             launch_window_ns=(70_000_000, 90_000_000), receipt_window_ns=None,
-            force_alignment=False, max_native_age_ns=100_000_000):
+            force_alignment=False, max_native_age_ns=100_000_000,
+            force_safe_stop_tick_window_ns=None):
         """Giữ SAFE_STOP sống nếu bind muộn trong scan period.
 
         Sau khi bind slot, SAFE_STOP mới sẽ thu hồi admission. Vì vậy chỉ
@@ -8248,6 +8268,14 @@ class TrainingWorkerIO:
                 or receipt_window_ns[0] > receipt_window_ns[1]
                 or receipt_window_ns[1] >= period_ns):
             raise ValueError('SAFE_STOP receipt selection window must fit inside scan period')
+        if (force_safe_stop_tick_window_ns is not None
+                and (not isinstance(force_safe_stop_tick_window_ns, (tuple, list))
+                    or len(force_safe_stop_tick_window_ns) != 2
+                    or any(type(value) is not int or value < 0
+                        for value in force_safe_stop_tick_window_ns)
+                    or force_safe_stop_tick_window_ns[0] > force_safe_stop_tick_window_ns[1]
+                    or force_safe_stop_tick_window_ns[1] >= period_ns)):
+            raise ValueError('forced SAFE_STOP tick window must fit inside scan period')
         now_ros_ns = self.ros_now()
         # Safety defers a normal tick stamped exactly on a cutoff. Treat that
         # instant as the closed edge of the current window, not as a fresh
@@ -8273,6 +8301,7 @@ class TrainingWorkerIO:
             raise RuntimeError('cannot align POLICY bind without a current lifecycle identity')
         expected_lifecycle = lifecycle_identity(life)
         alignment_probe = {'checks': 0, 'rejected': {}, 'last': None}
+        forced_tick_window = None
 
         def reject_alignment_candidate(reason, receipt=None, **facts):
             alignment_probe['rejected'][reason] = alignment_probe['rejected'].get(reason, 0) + 1
@@ -8288,6 +8317,7 @@ class TrainingWorkerIO:
             }
 
         def fresh_received_zero_after_cutoff_with_window():
+            nonlocal forced_tick_window
             alignment_probe['checks'] += 1
             state = self.ingress.backend_state
             if state is None or state.fault_flags != 0 or state.paused:
@@ -8295,6 +8325,10 @@ class TrainingWorkerIO:
                     fault_flags=getattr(state, 'fault_flags', None),
                     paused=getattr(state, 'paused', None))
                 return None
+            current_ros_ns = self.ros_now()
+            current_window = current_ros_ns // period_ns
+            current_remaining_ns = policy_bind_launch_window_remaining_ns(
+                current_ros_ns, period_ns)
             for receipt in reversed(ingress_receipt_snapshot(self.ingress)):
                 if receipt.final_publish_sequence <= baseline:
                     continue
@@ -8386,6 +8420,34 @@ class TrainingWorkerIO:
                 return {'receipt':receipt, 'publication':publication,
                     'native_ingress':native_ingress, 'native_receive_ns':native_receive_ns,
                     'remaining_to_cutoff_ns':current_remaining_ns}
+            forced_window = (policy_bind_forced_safe_stop_tick_window(
+                current_ros_ns, target_cutoff_ns, period_ns,
+                window_ns=force_safe_stop_tick_window_ns,
+                already_ticked_window=forced_tick_window)
+                if force_safe_stop_tick_window_ns is not None else None)
+            if forced_window is not None:
+                last = adapter.last_output
+                if (not adapter.stream_enabled or not adapter.policy_hold
+                        or last is None
+                        or last.source != last.SOURCE_SAFE_STOP
+                        or any((last.twist.linear.x, last.twist.linear.y,
+                            last.twist.angular.z))):
+                    raise RuntimeError(
+                        'early POLICY bind alignment requires a live held SAFE_STOP selector')
+                # This is a real production Safety tick under its normal lock,
+                # with current Safety inputs and unchanged cutoff/receipt
+                # checks. It schedules the zero receipt early enough that a
+                # post-bind admission sample and POLICY publication can arrive
+                # before the existing 100 ms watchdog deadline.
+                adapter.tick()
+                forced_tick_window = forced_window
+                self.emit('POLICY_BIND_ALIGNMENT_FORCED_REAL_SAFE_STOP_TICK', {
+                    'scan_window':current_window,
+                    'ros_ns':current_ros_ns,
+                    'remaining_to_cutoff_ns':current_remaining_ns,
+                    'requested_window_ns':list(force_safe_stop_tick_window_ns),
+                    'safe_stop_sequence':adapter.safe_stop_sequence,
+                    'steady_ns':self.now()})
             return None
 
         try:
@@ -9155,21 +9217,25 @@ class TrainingWorkerIO:
                     # mandatory, and the absolute 100 ms contract is unchanged.
                     aligned_zero_max_native_age_ns = (
                         100_000_000 if normal_step else 20_000_000)
+                    r08_bind_alignment = (normal_step
+                        and getattr(self, 'descriptor', {}).get('case') == 'R08')
                     zero_witness = await self.align_policy_step_launch_window(
                         deadline_ns=deadline, zero_witness=zero_witness,
-                        # R08_391 showed SAFE_STOP publications arriving at
-                        # 50-80 ms before cutoff while the selector remained
-                        # healthy; an 80-99 ms-only receipt window could miss
-                        # every post-cutoff tick for an episode. Admit those
-                        # measured receipt phases here, while retaining exact
-                        # native-age <=100 ms and the separate 50-90 ms exact
-                        # application window below. This witness only anchors
-                        # preparation; the pre-bind refresh still obtains a
-                        # new exact zero immediately before OP_BIND_PENDING_STEP.
-                        launch_window_ns=(50_000_000, 90_000_000),
-                        receipt_window_ns=(50_000_000, 99_000_000),
+                        # The runtime-403 timeline measured about 70 ms from
+                        # OP_BIND_PENDING_STEP to the first accepted POLICY
+                        # receipt. Anchor R08 near the early edge and issue a
+                        # real held SAFE_STOP tick there; the ordinary timer
+                        # cadence had supplied only 50-80 ms phases and could
+                        # leave POLICY publication after the unchanged native
+                        # watchdog deadline. Receipt freshness remains <=100ms.
+                        launch_window_ns=((80_000_000, 99_000_000)
+                            if r08_bind_alignment else (50_000_000, 90_000_000)),
+                        receipt_window_ns=((90_000_000, 99_000_000)
+                            if r08_bind_alignment else (50_000_000, 99_000_000)),
                         force_alignment=True,
-                        max_native_age_ns=aligned_zero_max_native_age_ns)
+                        max_native_age_ns=aligned_zero_max_native_age_ns,
+                        force_safe_stop_tick_window_ns=(90_000_000, 99_000_000)
+                            if r08_bind_alignment else None)
                 elif close_after_held_receipt == 'safe_stop':
                     zero_witness = await self.align_policy_step_launch_window(
                         deadline_ns=deadline, zero_witness=zero_witness,
