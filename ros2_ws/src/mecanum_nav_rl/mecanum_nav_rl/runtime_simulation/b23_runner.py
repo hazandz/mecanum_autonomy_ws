@@ -9113,15 +9113,21 @@ class TrainingWorkerIO:
                 'current_state_missing': state is None,
                 'current_fault_flags': state is not None and state.fault_flags != 0,
                 'current_paused': state is not None and state.paused,
-                'current_local_zero_override': state is not None and state.local_zero_override,
-                'current_receipt_invalid': state is not None and not state.applied_receipt_valid,
+                'current_override_not_inhibited': (state is not None
+                    and state.local_zero_override
+                    and not getattr(state, 'actuator_inhibited', False)),
+                'current_receipt_invalid': (state is not None
+                    and not state.local_zero_override and not state.applied_receipt_valid),
                 'current_session_mismatch': state is not None and state.session_id != self.descriptor['session_id'],
                 'current_config_mismatch': state is not None and state.config_hash != self.descriptor['config_hash'],
                 'current_backend_mismatch': state is not None and state.backend_instance_id != self.descriptor['backend_instance_id'],
                 'current_lifecycle_mismatch': state is not None and lifecycle_identity(state) != expected_lifecycle,
-                'current_publisher_mismatch': state is not None and state.applied_final_publisher_instance_id != receipt.final_publisher_instance_id,
-                'current_sequence_behind': state is not None and state.applied_final_publish_sequence < receipt.final_publish_sequence,
-                'current_receipt_missing': current_receipt is None,
+                'current_publisher_mismatch': (state is not None and not state.local_zero_override
+                    and state.applied_final_publisher_instance_id != receipt.final_publisher_instance_id),
+                'current_sequence_behind': (state is not None and not state.local_zero_override
+                    and state.applied_final_publish_sequence < receipt.final_publish_sequence),
+                'current_receipt_missing': (state is not None and not state.local_zero_override
+                    and current_receipt is None),
                 'current_receipt_not_safe_stop': current_receipt is not None and current_receipt.source is not ReceiptSource.SAFE_STOP,
                 'current_receipt_publisher_mismatch': current_receipt is not None and current_receipt.final_publisher_instance_id != self.final.publisher_instance_id,
                 'current_receipt_lifecycle_mismatch': current_receipt is not None and current_receipt.lifecycle != expected_lifecycle,
@@ -9233,17 +9239,25 @@ class TrainingWorkerIO:
             'backend_received_ns':getattr(self.ingress, 'backend_received_ns', None),
             'steady_ns':self.now(),
         }
+        override_witness = state is not None and state.local_zero_override
+        backend_received_ns = getattr(self.ingress, 'backend_received_ns', None)
+        backend_age_ns = (None if type(backend_received_ns) is not int else
+            self.now() - backend_received_ns)
         if (state is None or state.fault_flags != 0 or state.paused
-                or state.local_zero_override
+                or (override_witness and not getattr(state, 'actuator_inhibited', False))
+                or (not override_witness and not state.applied_receipt_valid)
                 or state.session_id != self.descriptor['session_id']
                 or state.config_hash != self.descriptor['config_hash']
                 or state.backend_instance_id != self.descriptor['backend_instance_id']
                 or lifecycle_identity(state) != expected_lifecycle
-                or not state.applied_receipt_valid):
+                or backend_age_ns is None or backend_age_ns < 0
+                or backend_age_ns > 100_000_000):
+            state_rejection['backend_age_ns'] = backend_age_ns
             self.emit('R08_PENDING_BIND_ZERO_STATE_REJECTED', state_rejection)
-            raise RuntimeError('R08 latest backend state is not a healthy applied zero')
-        receipt = self.ingress.receipt_for_publication_sequence(
-            state.applied_final_publish_sequence)
+            raise RuntimeError('R08 latest backend state is not a fresh healthy zero')
+        receipt = (zero_witness['receipt'] if override_witness else
+            self.ingress.receipt_for_publication_sequence(
+                state.applied_final_publish_sequence))
         if (receipt is None or receipt.source is not ReceiptSource.SAFE_STOP
                 or receipt.final_publisher_instance_id != self.final.publisher_instance_id
                 or receipt.lifecycle != expected_lifecycle

@@ -1625,7 +1625,7 @@ def test_r08_reuses_exact_applied_zero_without_refreshing_watchdog():
         setattr(worker.safety.local_training,'stream_enabled',enabled),stream_enabled=True))
     worker.descriptor={'session_id':'session','config_hash':'a'*64,
         'backend_instance_id':99}
-    worker.ingress=NS(lifecycle=life,backend_state=state,
+    worker.ingress=NS(lifecycle=life,backend_state=state,backend_received_ns=95,
         receipt_for_publication_sequence=lambda sequence:receipt if sequence==2 else None,
         application_for_receipt=lambda _receipt:{'state':state,'received_ns':90})
     publication=NS(final_publisher_instance_id=77,final_publish_sequence=2,
@@ -1667,7 +1667,7 @@ def test_r08_rejects_local_zero_override_and_records_current_state_snapshot():
     worker.now=lambda:100
     events=[]; worker.emit=lambda name,facts:events.append((name,facts))
 
-    with pytest.raises(RuntimeError,match='latest backend state is not a healthy applied zero'):
+    with pytest.raises(RuntimeError,match='latest backend state is not a fresh healthy zero'):
         worker.reuse_exact_zero_before_pending_bind(zero_witness={'receipt':object()})
     assert worker.safety.local_training.stream_enabled is False
     assert events==[('R08_PENDING_BIND_ZERO_STATE_REJECTED', {
@@ -1676,7 +1676,7 @@ def test_r08_rejects_local_zero_override_and_records_current_state_snapshot():
         'state_lifecycle':(1,2,3),'expected_lifecycle':(1,2,3),
         'applied_receipt_valid':False,'applied_publisher_instance_id':0,
         'applied_publish_sequence':0,'status_sequence':17,'physics_iteration':41,
-        'backend_received_ns':95,'steady_ns':100})]
+        'backend_received_ns':95,'steady_ns':100,'backend_age_ns':5})]
 
 
 def test_r08_waits_for_selected_safe_stop_application_after_reset_override_status():
@@ -1742,6 +1742,103 @@ def test_r08_waits_for_selected_safe_stop_application_after_reset_override_statu
     assert witness['native_age_ns']==20
     assert witness['age_ns']==15
     assert events[-1][0]=='R08_SELECTED_SAFE_STOP_APPLICATION_OBSERVED'
+
+
+def test_r08_accepts_exact_safe_stop_application_with_later_inhibited_zero_status():
+    from builtin_interfaces.msg import Time
+    from mecanum_nav_rl.core.issued_command_cutoff import (
+        IssuedCommandReceiptView, ReceiptSource,
+    )
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+    worker=object.__new__(TrainingWorkerIO)
+    life=EpisodeLifecycleIdentity(1,2,3)
+    receipt=IssuedCommandReceiptView(5_020_000_000,77,2,ReceiptSource.SAFE_STOP,
+        88,2,0,'',life,'session','a'*64,(0.,0.,0.),95,'base_link',True)
+    applied=NS(fault_flags=0,paused=False,local_zero_override=False,
+        applied_receipt_valid=True,applied_final_publisher_instance_id=77,
+        applied_final_publish_sequence=2,applied_physics_iteration=12,
+        applied_sim_stamp=Time(sec=5,nanosec=20),backend_instance_id=99,
+        session_id='session',config_hash='a'*64,episode_generation=1,
+        reset_epoch=2,runtime_generation=3)
+    override=NS(fault_flags=0,paused=False,local_zero_override=True,
+        actuator_inhibited=True,applied_receipt_valid=False,
+        applied_final_publisher_instance_id=0,applied_final_publish_sequence=0,
+        applied_physics_iteration=13,backend_instance_id=99,session_id='session',
+        config_hash='a'*64,episode_generation=1,reset_epoch=2,runtime_generation=3)
+    publication=NS(source=CommandEnvelope.SOURCE_SAFE_STOP,source_instance_id=88,
+        final_publisher_instance_id=77,final_publish_sequence=2,sequence=2,
+        episode_generation=1,reset_epoch=2,runtime_generation=3,
+        final_command=NS(linear=NS(x=0.,y=0.,z=0.),angular=NS(x=0.,y=0.,z=0.)))
+    worker.final=NS(publisher_instance_id=77,
+        publication_for_source_sequence=lambda **_kwargs:publication)
+    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+        'backend_instance_id':99}
+    worker.ingress=NS(lifecycle=life,backend_state=override,backend_received_ns=95,
+        application_for_receipt=lambda _receipt:{'state':applied,'received_ns':98},
+        receipt_for_publication_sequence=lambda _sequence:None)
+    worker.native_safe_stop_ingress_for_receipt=lambda _receipt:{
+        'fields':{'receive_ns':'90'}}
+    worker.now=lambda:100
+    events=[];worker.emit=lambda name,facts:events.append((name,facts))
+    async def observe(predicate, *, deadline_ns, phase, poll_interval_s):
+        value=predicate()
+        assert value is not None
+        return value
+    worker.until=observe
+
+    witness=asyncio.run(worker.await_exact_r08_zero_application(
+        receipt,deadline_ns=1_000))
+    assert witness['state'] is applied
+    assert events[-1][0]=='R08_SELECTED_SAFE_STOP_APPLICATION_OBSERVED'
+
+
+def test_r08_reuses_exact_witness_when_latest_status_is_inhibited_zero():
+    from mecanum_nav_rl.core.issued_command_cutoff import (
+        IssuedCommandReceiptView, ReceiptSource,
+    )
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
+
+    worker=object.__new__(TrainingWorkerIO)
+    life=EpisodeLifecycleIdentity(1,2,3)
+    receipt=IssuedCommandReceiptView(5_020_000_000,77,2,ReceiptSource.SAFE_STOP,
+        88,2,0,'',life,'session','a'*64,(0.,0.,0.),95,'base_link',True)
+    applied=NS(fault_flags=0,paused=False,local_zero_override=False,
+        applied_receipt_valid=True,applied_final_publisher_instance_id=77,
+        applied_final_publish_sequence=2,backend_instance_id=99,
+        session_id='session',config_hash='a'*64,episode_generation=1,
+        reset_epoch=2,runtime_generation=3)
+    override=NS(fault_flags=0,paused=False,local_zero_override=True,
+        actuator_inhibited=True,applied_receipt_valid=False,
+        applied_final_publisher_instance_id=0,applied_final_publish_sequence=0,
+        backend_instance_id=99,session_id='session',config_hash='a'*64,
+        episode_generation=1,reset_epoch=2,runtime_generation=3,status_sequence=17)
+    worker.safety=NS(local_training=NS(set_stream_enabled=lambda enabled:
+        setattr(worker.safety.local_training,'stream_enabled',enabled),stream_enabled=True))
+    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+        'backend_instance_id':99}
+    worker.ingress=NS(lifecycle=life,backend_state=override,backend_received_ns=95,
+        application_for_receipt=lambda _receipt:{'state':applied,'received_ns':90})
+    publication=NS(final_publisher_instance_id=77,final_publish_sequence=2,
+        source=CommandEnvelope.SOURCE_SAFE_STOP,
+        final_command=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)))
+    worker.final=NS(publisher_instance_id=77,
+        publication_for_source_sequence=lambda **_kwargs:publication)
+    worker._native_safe_stop_ingress={('77','2','2','5020000000'):
+        {'fields':{'receive_ns':'80'}}}
+    worker.read_native_input_watermark=lambda:None
+    worker.now=lambda:100
+    worker.emit=lambda *_args:None
+
+    result=worker.reuse_exact_zero_before_pending_bind(
+        zero_witness={'receipt':receipt,'state':applied,'received_ns':90})
+    assert result['receipt'] is receipt
+    assert result['state'] is applied
+    assert worker.safety.local_training.stream_enabled is False
 
 
 def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_path):
