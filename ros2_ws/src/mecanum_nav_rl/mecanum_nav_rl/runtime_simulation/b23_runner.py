@@ -5970,12 +5970,15 @@ class TrainingWorkerIO:
             message_info = {key:value for key,value in info.items()
                 if type(value) is int}
             publication_sequence = message_info.get('publication_sequence_number')
-            previous_sequence = self._last_dds_publication_sequences.get(topic)
+            last_sequences = getattr(self, '_last_dds_publication_sequences', None)
+            if not isinstance(last_sequences, dict):
+                last_sequences = self._last_dds_publication_sequences = {}
+            previous_sequence = last_sequences.get(topic)
             sequence_gap = dds_publication_sequence_gap(topic, previous_sequence,
                 message_info, callback_system_ns=callback_system_ns,
                 callback_steady_ns=received_ns)
             if type(publication_sequence) is int and publication_sequence > 0:
-                self._last_dds_publication_sequences[topic] = publication_sequence
+                last_sequences[topic] = publication_sequence
             received_system_ns = message_info.get('received_timestamp')
             source_system_ns = message_info.get('source_timestamp')
             dds_to_callback_ns = (
