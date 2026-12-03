@@ -10341,7 +10341,7 @@ class TrainingWorkerIO:
                                     or not is_zero_final_receipt_command(receipt)):
                                 raise RuntimeError('R08 live native zero lacks its exact ROS receipt')
                             candidate = await self.await_exact_r08_zero_application(
-                                receipt, deadline_ns=deadline, close_stream=False)
+                                receipt, deadline_ns=deadline, close_stream=True)
                             native_age_ns = candidate.get('native_age_ns')
                             has_watchdog_headroom = (
                                 r08_zero_application_has_watchdog_headroom(native_age_ns))

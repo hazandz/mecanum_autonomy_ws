@@ -13720,13 +13720,13 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     async def await_selected_application(receipt, *, deadline_ns, close_stream=True):
         nonlocal selected_application_count
         selected_application_count += 1
-        assert close_stream is False
+        assert close_stream is True
         events.append(('SELECTED_SAFE_STOP_APPLICATION_WAIT', {
             'source_sequence':receipt.source_sequence,'deadline_ns':deadline_ns}))
         await asyncio.sleep(0)
         events.append(('SELECTED_SAFE_STOP_APPLICATION_JOINED', {
             'source_sequence':receipt.source_sequence}))
-        events.append(('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES', {
+        events.append(('R08_ZERO_STREAM_CLOSED_AT_EXACT_APPLICATION', {
             'source_sequence':receipt.source_sequence}))
         native_age_ns = 35_638_689 if selected_application_count == 1 else 10_000_000
         return {'receipt':receipt,'state':NS(applied_physics_iteration=31),
@@ -13819,8 +13819,7 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     assert headroom_retry['headroom_sufficient'] is False
     assert selected_application_count == 2
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED') \
-        < names.index('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES') \
-        < names.index('STREAM_ENABLED') \
+        < names.index('R08_ZERO_STREAM_CLOSED_AT_EXACT_APPLICATION') \
         < names.index('R08_LATEST_EXACT_ZERO_APPLICATION_CLOSED_BEFORE_BIND') \
         < names.index('CONTROL_BIND_STARTED')
     assert names.index('CONTROL_BIND_STARTED') \
