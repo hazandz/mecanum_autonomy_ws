@@ -1809,24 +1809,54 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
         worker.native_safe_stop_ingress_for_receipt = lambda _receipt: pytest.fail(
             'the selected exact native record must not be reparsed during application wait')
         clock.update(ros_ns=5_030_000_000,steady_ns=600)
-        return predicate()
+        value=predicate()
+        # The bind is already in flight while its application callback
+        # completes across the next scan scheduling edge.
+        clock['ros_ns']=5_070_000_000
+        return value
+
+    async def after_native_ingress(candidate):
+        assert candidate['receipt'] is selected
+        applied_zero={'receipt':selected,'state':state,
+            'application':{'state':state,'received_ns':600},
+            'received_ns':600,'native_receive_ns':550}
+        # OP_BIND_PENDING_STEP deliberately moves the backend to its inhibited
+        # local-zero override state. The exact healthy application above is the
+        # pre-bind witness; do not wait for the invalidated latest-status bit.
+        ingress.backend_state=NS(fault_flags=0,paused=False,local_zero_override=True,
+            applied_receipt_valid=False,applied_final_publisher_instance_id=0,
+            applied_final_publish_sequence=0,backend_instance_id=99,
+            session_id='session',config_hash='a'*64,
+            episode_generation=1,reset_epoch=2,runtime_generation=3)
+        return {'selected_receipt':selected,'applied_zero_witness':applied_zero}
 
     worker.until=until
     result=asyncio.run(worker.align_policy_step_launch_window(
         deadline_ns=2_000_000_000,zero_witness={'receipt':old,'state':state,
             'received_ns':450},launch_window_ns=(70_000_000,99_000_000),
-        receipt_window_ns=(80_000_000,99_000_000),force_alignment=True))
+        receipt_window_ns=(80_000_000,99_000_000),force_alignment=True,
+        after_native_ingress=after_native_ingress))
     assert result['receipt'] is selected
     assert result['state'] is state
     assert result['received_ns']==600
     assert waits==[
         'post-cutoff native SAFE_STOP ingress with POLICY bind window',
         'exact post-cutoff SAFE_STOP application in POLICY bind window']
-    assert events[-1][0]=='POLICY_STEP_BIND_WINDOW_ZERO_APPLIED'
-    assert events[-1][1]['remaining_to_cutoff_ns']==70_000_000
-    assert events[-2][1]['remaining_to_cutoff_ns']==70_000_000
-    assert events[-2][1]['receipt_selection_window_ns']==[80_000_000,99_000_000]
-    assert events[-2][1]['application_bind_window_ns']==[70_000_000,99_000_000]
+    aligned_facts=next(f for name,f in events
+        if name=='POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF')
+    assert aligned_facts['remaining_to_cutoff_ns']==70_000_000
+    assert aligned_facts['receipt_selection_window_ns']==[80_000_000,99_000_000]
+    assert aligned_facts['application_bind_window_ns']==[70_000_000,99_000_000]
+    retained=next(f for name,f in events
+        if name=='R08_PREBIND_ZERO_WITNESS_RETAINED_AFTER_PENDING_BIND_START')
+    assert retained['selected_publish_sequence']==2
+    assert retained['applied_zero_publish_sequence']==2
+    assert retained['application_age_ns']==0
+    assert result['receipt'] is selected
+    late=next(f for name,f in events
+        if name=='POLICY_STEP_BIND_WINDOW_LATE_AFTER_PENDING_BIND_STARTED')
+    assert late['remaining_to_cutoff_ns']==30_000_000
+    assert late['window_ns']==[70_000_000,99_000_000]
 
 
 def test_policy_bind_realigns_after_exact_zero_application_is_observed_late(

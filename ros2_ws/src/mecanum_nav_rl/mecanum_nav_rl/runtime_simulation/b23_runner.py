@@ -8545,6 +8545,7 @@ class TrainingWorkerIO:
             'candidate_checks':alignment_probe['checks'],
             'prior_candidate_rejections':dict(alignment_probe['rejected']),
             'steady_ns':self.now()})
+        prebind_witness = None
         if after_native_ingress is not None:
             if not callable(after_native_ingress):
                 raise TypeError('after_native_ingress must be callable')
@@ -8553,7 +8554,7 @@ class TrainingWorkerIO:
             # joined: ReceiptGate preserves a queued SAFE_STOP whose native
             # receive time precedes the pending-bind time. The caller must
             # still wait for this receipt's exact application before POLICY.
-            await after_native_ingress(aligned)
+            prebind_witness = await after_native_ingress(aligned)
         # Join the selected post-cutoff SAFE_STOP to its exact native
         # application while the measured launch window is still open. Waiting
         # for a later periodic SAFE_STOP here can cross the next scan cutoff
@@ -8566,6 +8567,73 @@ class TrainingWorkerIO:
         def exact_aligned_zero_application():
             application_probe['rejection'] = None
             observed_ns = self.now()
+            if isinstance(prebind_witness, dict):
+                selected = prebind_witness.get('selected_receipt')
+                witness = prebind_witness.get('applied_zero_witness')
+                witness_receipt = witness.get('receipt') if isinstance(witness, dict) else None
+                witness_state = witness.get('state') if isinstance(witness, dict) else None
+                witness_received_ns = witness.get('received_ns') if isinstance(witness, dict) else None
+                witness_native_ns = witness.get('native_receive_ns') if isinstance(witness, dict) else None
+                same_selected = (selected is not None
+                    and selected.final_publisher_instance_id
+                        == aligned_receipt.final_publisher_instance_id
+                    and selected.final_publish_sequence == aligned_receipt.final_publish_sequence
+                    and selected.source_sequence == aligned_receipt.source_sequence
+                    and selected.publish_stamp_ns == aligned_receipt.publish_stamp_ns
+                    and selected.lifecycle == aligned_receipt.lifecycle)
+                if (not same_selected or witness_receipt is None or witness_state is None
+                        or witness_receipt.source is not ReceiptSource.SAFE_STOP
+                        or witness_receipt.final_publisher_instance_id
+                            != self.final.publisher_instance_id
+                        or witness_receipt.session_id != self.descriptor['session_id']
+                        or witness_receipt.ingress_config_hash != self.descriptor['config_hash']
+                        or witness_receipt.lifecycle != aligned_receipt.lifecycle
+                        or witness_receipt.frame_id != 'base_link'
+                        or not witness_receipt.admission_valid
+                        or not is_zero_final_receipt_command(witness_receipt)
+                        or witness_state.fault_flags != 0 or witness_state.paused
+                        or witness_state.local_zero_override
+                        or not witness_state.applied_receipt_valid
+                        or witness_state.applied_final_publisher_instance_id
+                            != witness_receipt.final_publisher_instance_id
+                        or witness_state.applied_final_publish_sequence
+                            != witness_receipt.final_publish_sequence
+                        or witness_state.backend_instance_id
+                            != self.descriptor['backend_instance_id']
+                        or witness_state.session_id != self.descriptor['session_id']
+                        or witness_state.config_hash != self.descriptor['config_hash']
+                        or lifecycle_identity(witness_state) != witness_receipt.lifecycle
+                        or type(witness_received_ns) is not int
+                        or type(witness_native_ns) is not int):
+                    application_probe['rejection'] = 'prebind_exact_zero_witness_invalid'
+                    return None
+                freshness = r08_application_freshness(observed_ns,
+                    witness_native_ns, witness_received_ns,
+                    max_age_ns=max_native_age_ns)
+                if not freshness['valid']:
+                    return {'freshness_expired':True,'receipt':witness_receipt,
+                        'selected_receipt':aligned_receipt,
+                        'native_receive_ns':witness_native_ns,
+                        'native_age_ns':freshness['native_age_ns'],
+                        'application':witness.get('application'),
+                        'application_age_ns':freshness['application_age_ns'],
+                        'application_latency_ns':freshness['application_latency_ns']}
+                self.emit('R08_PREBIND_ZERO_WITNESS_RETAINED_AFTER_PENDING_BIND_START', {
+                    'selected_publish_sequence':aligned_receipt.final_publish_sequence,
+                    'applied_zero_publish_sequence':witness_receipt.final_publish_sequence,
+                    'native_receive_ns':witness_native_ns,
+                    'application_received_ns':witness_received_ns,
+                    'native_age_ns':freshness['native_age_ns'],
+                    'application_age_ns':freshness['application_age_ns'],
+                    'application_latency_ns':freshness['application_latency_ns'],
+                    'steady_ns':observed_ns})
+                return {'receipt':witness_receipt,'selected_receipt':aligned_receipt,
+                    'state':witness_state,'received_ns':witness_received_ns,
+                    'application':witness.get('application'),
+                    'native_receive_ns':witness_native_ns,
+                    'native_age_ns':freshness['native_age_ns'],
+                    'application_age_ns':freshness['application_age_ns'],
+                    'application_latency_ns':freshness['application_latency_ns']}
             selected_native_receive_ns = aligned['native_receive_ns']
             selected_application = self.ingress.application_for_receipt(aligned_receipt)
             if not isinstance(selected_application, dict):
@@ -8758,7 +8826,31 @@ class TrainingWorkerIO:
                 'steady_ns': self.now(),
             })
             if after_native_ingress is not None:
-                raise TimeoutError('R08 exact SAFE_STOP application left its bind window after pending bind')
+                if not isinstance(prebind_witness, dict):
+                    raise TimeoutError(
+                        'R08 exact SAFE_STOP application left its bind window after pending bind')
+                # OP_BIND is already in flight and the exact SAFE_STOP witness
+                # was revalidated at the callback boundary. Continue through
+                # the unchanged Safety, admission, final-publication cutoff,
+                # native receipt and watchdog checks; restarting alignment here
+                # would leave the pending transaction open across a new tick.
+                self.emit('POLICY_STEP_BIND_WINDOW_LATE_AFTER_PENDING_BIND_STARTED', {
+                    'selected_source_sequence':aligned_receipt.source_sequence,
+                    'selected_final_publish_sequence':aligned_receipt.final_publish_sequence,
+                    'applied_zero_source_sequence':applied_zero['receipt'].source_sequence,
+                    'applied_zero_final_publish_sequence':applied_zero['receipt'].final_publish_sequence,
+                    'remaining_to_cutoff_ns':remaining_after_application,
+                    'window_ns':list(launch_window_ns),
+                    'deadline_ns':deadline_ns,
+                    'steady_ns':self.now(),
+                })
+                # The callback started OP_BIND while the measured scheduling
+                # window was open. Its completion may arrive after that window;
+                # do not start a second bind or move the already pending
+                # transaction to a later SAFE_STOP. Return the revalidated
+                # application witness to the caller, which joins the bind and
+                # applies the normal publication cutoff and native watchdog.
+                return applied_zero
             # The proof is valid, but the asynchronous observation arrived too
             # late to begin a bind in the measured window. Keep it only as the
             # previous zero witness and align to a newer post-cutoff receipt
@@ -9755,6 +9847,8 @@ class TrainingWorkerIO:
                             'prior_exact_applied_zero_publish_sequence':zero_witness['receipt'].final_publish_sequence,
                             'steady_ns':started,'ros_ns':barrier,
                         })
+                        return {'selected_receipt':selected,
+                            'applied_zero_witness':zero_witness}
                     try:
                         alignment_kwargs = {}
                         if r08_bind_alignment:
