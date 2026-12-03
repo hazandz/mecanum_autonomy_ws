@@ -306,7 +306,7 @@ class SafetySupervisorNode(Node):
 
     def _profile_local_training_callback(self, topic, callback):
         """Record only slow Safety input callbacks; preserve callback result/errors."""
-        def measured(message, message_info=None):
+        def measured(message, message_info):
             started_ns = time.monotonic_ns()
             thread_started_ns = time.thread_time_ns()
             # Preserve middleware receive/source timestamps for the two

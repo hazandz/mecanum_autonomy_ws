@@ -52,7 +52,7 @@ def test_safety_subscription_profiler_records_slow_input_without_changing_result
     monkeypatch.setattr(module.time, 'thread_time_ns', lambda: next(cpu))
     scan = NS(ranges=[1.0] * 500)
     callback = node._profile_local_training_callback('/scan', lambda msg: msg)
-    assert callback(scan) is scan
+    assert callback(scan, None) is scan
     assert len(events) == 1
     event, facts = events[0]
     assert event == 'SAFETY_INPUT_CALLBACK_SLOW'
@@ -68,7 +68,7 @@ def test_safety_subscription_profiler_records_slow_input_without_changing_result
         '/mecanum/local_training/backend_state',
         lambda _msg: (_ for _ in ()).throw(ValueError('callback error')))
     with pytest.raises(ValueError, match='callback error'):
-        failed(NS())
+        failed(NS(), None)
     assert len(events) == 2
 
 
@@ -115,8 +115,8 @@ def test_safety_subscription_profiler_aggregates_bounded_callback_work(monkeypat
     monkeypatch.setattr(module.time, 'thread_time_ns', lambda: next(cpu))
 
     callback = node._profile_local_training_callback('/scan', lambda msg: msg)
-    assert callback('one') == 'one'
-    assert callback('two') == 'two'
+    assert callback('one', None) == 'one'
+    assert callback('two', None) == 'two'
     assert node._take_local_training_callback_stats() == {
         '/scan': {'count': 2, 'wall_ns': 4000, 'thread_cpu_ns': 1000,
                   'max_wall_ns': 3000, 'max_thread_cpu_ns': 500}}
