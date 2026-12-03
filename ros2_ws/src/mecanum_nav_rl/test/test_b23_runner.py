@@ -13970,7 +13970,7 @@ def test_freeze_step_selects_hold_atomically_before_timer_can_emit_zero(monkeypa
         assert current.policy_hold is False
         assert ('stream', False) not in calls
         assert kwargs.get('output_frozen') is False
-        assert kwargs.get('quiesce_policy_stream', False) is False
+        assert kwargs.get('quiesce_policy_stream', False) is True
         raise DrainReached
     monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
     with pytest.raises(DrainReached):
