@@ -9049,7 +9049,9 @@ class TrainingWorkerIO:
             raise RuntimeError('R08 selected SAFE_STOP receipt identity is invalid')
 
         last_observation = {'rejection':'not_evaluated'}
+        first_application_probe = None
         def exact_application():
+            nonlocal first_application_probe
             last_observation.clear()
             last_observation.update(steady_ns=self.now(),
                 source_sequence=receipt.source_sequence,
@@ -9106,31 +9108,46 @@ class TrainingWorkerIO:
                 application_local_zero_override=getattr(applied, 'local_zero_override', None),
                 application_fault_flags=getattr(applied, 'fault_flags', None),
             )
-            if (applied is None or state is None or state.fault_flags != 0 or state.paused
-                    or state.local_zero_override or not state.applied_receipt_valid
-                    or state.session_id != self.descriptor['session_id']
-                    or state.config_hash != self.descriptor['config_hash']
-                    or state.backend_instance_id != self.descriptor['backend_instance_id']
-                    or lifecycle_identity(state) != expected_lifecycle
-                    or state.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
-                    or state.applied_final_publish_sequence < receipt.final_publish_sequence
-                    or current_receipt is None
-                    or current_receipt.source is not ReceiptSource.SAFE_STOP
-                    or current_receipt.final_publisher_instance_id != self.final.publisher_instance_id
-                    or current_receipt.lifecycle != expected_lifecycle
-                    or current_receipt.session_id != self.descriptor['session_id']
-                    or current_receipt.ingress_config_hash != self.descriptor['config_hash']
-                    or current_receipt.frame_id != 'base_link'
-                    or not current_receipt.admission_valid
-                    or any(current_receipt.final_command)
-                    or applied.fault_flags != 0 or applied.paused or applied.local_zero_override
-                    or applied.session_id != self.descriptor['session_id']
-                    or applied.config_hash != self.descriptor['config_hash']
-                    or applied.backend_instance_id != self.descriptor['backend_instance_id']
-                    or lifecycle_identity(applied) != expected_lifecycle
-                    or applied.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
-                    or applied.applied_final_publish_sequence != receipt.final_publish_sequence):
+            checks = {
+                'selected_application_missing': applied is None,
+                'current_state_missing': state is None,
+                'current_fault_flags': state is not None and state.fault_flags != 0,
+                'current_paused': state is not None and state.paused,
+                'current_local_zero_override': state is not None and state.local_zero_override,
+                'current_receipt_invalid': state is not None and not state.applied_receipt_valid,
+                'current_session_mismatch': state is not None and state.session_id != self.descriptor['session_id'],
+                'current_config_mismatch': state is not None and state.config_hash != self.descriptor['config_hash'],
+                'current_backend_mismatch': state is not None and state.backend_instance_id != self.descriptor['backend_instance_id'],
+                'current_lifecycle_mismatch': state is not None and lifecycle_identity(state) != expected_lifecycle,
+                'current_publisher_mismatch': state is not None and state.applied_final_publisher_instance_id != receipt.final_publisher_instance_id,
+                'current_sequence_behind': state is not None and state.applied_final_publish_sequence < receipt.final_publish_sequence,
+                'current_receipt_missing': current_receipt is None,
+                'current_receipt_not_safe_stop': current_receipt is not None and current_receipt.source is not ReceiptSource.SAFE_STOP,
+                'current_receipt_publisher_mismatch': current_receipt is not None and current_receipt.final_publisher_instance_id != self.final.publisher_instance_id,
+                'current_receipt_lifecycle_mismatch': current_receipt is not None and current_receipt.lifecycle != expected_lifecycle,
+                'current_receipt_session_mismatch': current_receipt is not None and current_receipt.session_id != self.descriptor['session_id'],
+                'current_receipt_config_mismatch': current_receipt is not None and current_receipt.ingress_config_hash != self.descriptor['config_hash'],
+                'current_receipt_frame_mismatch': current_receipt is not None and current_receipt.frame_id != 'base_link',
+                'current_receipt_admission_invalid': current_receipt is not None and not current_receipt.admission_valid,
+                'current_receipt_nonzero': current_receipt is not None and any(current_receipt.final_command),
+                'selected_fault_flags': applied is not None and applied.fault_flags != 0,
+                'selected_paused': applied is not None and applied.paused,
+                'selected_local_zero_override': applied is not None and applied.local_zero_override,
+                'selected_session_mismatch': applied is not None and applied.session_id != self.descriptor['session_id'],
+                'selected_config_mismatch': applied is not None and applied.config_hash != self.descriptor['config_hash'],
+                'selected_backend_mismatch': applied is not None and applied.backend_instance_id != self.descriptor['backend_instance_id'],
+                'selected_lifecycle_mismatch': applied is not None and lifecycle_identity(applied) != expected_lifecycle,
+                'selected_publisher_mismatch': applied is not None and applied.applied_final_publisher_instance_id != receipt.final_publisher_instance_id,
+                'selected_sequence_mismatch': applied is not None and applied.applied_final_publish_sequence != receipt.final_publish_sequence,
+            }
+            rejected = [name for name, failed in checks.items() if failed]
+            if application is not None and first_application_probe is None:
+                first_application_probe = {**last_observation,
+                    'application_rejected_by':rejected,
+                    'probe_steady_ns':self.now()}
+            if rejected:
                 last_observation['rejection'] = 'current_or_selected_application_state_mismatch'
+                last_observation['rejected_by'] = rejected
                 return None
             last_observation['rejection'] = None
             return {'receipt':receipt,'publication':publication,'application':application,
@@ -9144,7 +9161,8 @@ class TrainingWorkerIO:
                 poll_interval_s=0.0005)
         except TimeoutError:
             self.emit('R08_SELECTED_SAFE_STOP_APPLICATION_WAIT_TIMED_OUT', {
-                **last_observation,'deadline_ns':deadline_ns,'steady_ns':self.now(),
+                **last_observation,'first_application_probe':first_application_probe,
+                'deadline_ns':deadline_ns,'steady_ns':self.now(),
             })
             raise
         self.emit('R08_SELECTED_SAFE_STOP_APPLICATION_OBSERVED', {
