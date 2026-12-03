@@ -146,6 +146,7 @@ class LocalTrainingIngress:
         self._unresolved_applications = OrderedDict()
         self._receipt_views = OrderedDict()
         self._last_applied_sequence = 0
+        self.r08_selected_application_callback = None
         self.pending_ack = self.observation0_ack = None
         self.admission_state = LocalTrainingSafetyInput.ADMISSION_INHIBITED
         self.admission_publication_enabled = False
@@ -532,7 +533,11 @@ class LocalTrainingIngress:
         pair_evidence = []
         callback_entry_ns = self.now()
         try:
-            return self._on_backend(msg, pair_evidence, callback_entry_ns)
+            result = self._on_backend(msg, pair_evidence, callback_entry_ns)
+            callback = self.r08_selected_application_callback
+            if callback is not None:
+                callback(msg)
+            return result
         finally:
             for event, facts in pair_evidence:
                 self.emit(event, facts)

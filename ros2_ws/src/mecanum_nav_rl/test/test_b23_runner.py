@@ -1700,7 +1700,8 @@ def test_r08_waits_for_selected_safe_stop_application_after_reset_override_statu
     applied=NS(fault_flags=0,paused=False,local_zero_override=False,
         applied_receipt_valid=True,applied_final_publisher_instance_id=77,
         applied_final_publish_sequence=2,applied_physics_iteration=12,
-        applied_sim_stamp=Time(sec=5,nanosec=20),backend_instance_id=99,
+        applied_sim_stamp=Time(sec=5,nanosec=20),status_sequence=17,
+        backend_instance_id=99,
         session_id='session',config_hash='a'*64,episode_generation=1,
         reset_epoch=2,runtime_generation=3)
     current=NS(fault_flags=0,paused=False,local_zero_override=False,
@@ -1760,7 +1761,8 @@ def test_r08_accepts_exact_safe_stop_application_with_later_inhibited_zero_statu
     applied=NS(fault_flags=0,paused=False,local_zero_override=False,
         applied_receipt_valid=True,applied_final_publisher_instance_id=77,
         applied_final_publish_sequence=2,applied_physics_iteration=12,
-        applied_sim_stamp=Time(sec=5,nanosec=20),backend_instance_id=99,
+        applied_sim_stamp=Time(sec=5,nanosec=20),status_sequence=17,
+        backend_instance_id=99,
         session_id='session',config_hash='a'*64,episode_generation=1,
         reset_epoch=2,runtime_generation=3)
     override=NS(fault_flags=0,paused=False,local_zero_override=True,
@@ -1779,11 +1781,15 @@ def test_r08_accepts_exact_safe_stop_application_with_later_inhibited_zero_statu
     worker.ingress=NS(lifecycle=life,backend_state=override,backend_received_ns=95,
         application_for_receipt=lambda _receipt:{'state':applied,'received_ns':98},
         receipt_for_publication_sequence=lambda _sequence:None)
+    stream={'enabled':True}
+    worker.safety=NS(local_training=NS(set_stream_enabled=lambda enabled:
+        stream.update(enabled=enabled)))
     worker.native_safe_stop_ingress_for_receipt=lambda _receipt:{
         'fields':{'receive_ns':'90'}}
     worker.now=lambda:100
     events=[];worker.emit=lambda name,facts:events.append((name,facts))
     async def observe(predicate, *, deadline_ns, phase, poll_interval_s):
+        worker.ingress.r08_selected_application_callback(applied)
         value=predicate()
         assert value is not None
         return value
@@ -1791,8 +1797,31 @@ def test_r08_accepts_exact_safe_stop_application_with_later_inhibited_zero_statu
 
     witness=asyncio.run(worker.await_exact_r08_zero_application(
         receipt,deadline_ns=1_000))
+    assert worker.ingress.r08_selected_application_callback is None
     assert witness['state'] is applied
-    assert events[-1][0]=='R08_SELECTED_SAFE_STOP_APPLICATION_OBSERVED'
+    assert stream['enabled'] is False
+    assert [name for name,_facts in events] == [
+        'R08_ZERO_STREAM_CLOSED_AT_EXACT_APPLICATION',
+        'R08_SELECTED_SAFE_STOP_APPLICATION_OBSERVED',
+    ]
+
+
+def test_local_training_ingress_dispatches_r08_application_hook_after_state_callback():
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import LocalTrainingIngress
+
+    ingress=object.__new__(LocalTrainingIngress)
+    events=[]
+    ingress.now=lambda:10
+    ingress.emit=lambda name,facts:events.append((name,facts))
+    ingress._on_backend=lambda _msg,pair_evidence,_entry: (
+        events.append(('backend_state_updated',{})), 'processed')[1]
+    ingress.r08_selected_application_callback=lambda _msg:events.append(
+        ('selected_application_callback',{}))
+
+    result=ingress.on_backend(object())
+    assert result=='processed'
+    assert [name for name,_facts in events] == [
+        'backend_state_updated','selected_application_callback']
 
 
 def test_r08_reuses_exact_witness_when_latest_status_is_inhibited_zero():

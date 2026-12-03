@@ -9050,6 +9050,43 @@ class TrainingWorkerIO:
 
         last_observation = {'rejection':'not_evaluated'}
         first_application_probe = None
+        def close_stream_at_exact_application(status):
+            if (not status.applied_receipt_valid or status.local_zero_override
+                    or status.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
+                    or status.applied_final_publish_sequence != receipt.final_publish_sequence
+                    or lifecycle_identity(status) != expected_lifecycle
+                    or status.session_id != self.descriptor['session_id']
+                    or status.config_hash != self.descriptor['config_hash']
+                    or status.backend_instance_id != self.descriptor['backend_instance_id']
+                    or status.fault_flags != 0 or status.paused):
+                return
+            application = self.ingress.application_for_receipt(receipt)
+            native = self.native_safe_stop_ingress_for_receipt(receipt)
+            try:
+                application_ns = int(application['received_ns'])
+                native_receive_ns = int(native['fields']['receive_ns'])
+            except (TypeError, KeyError, ValueError):
+                return
+            observed_ns = self.now()
+            if (observed_ns < application_ns or observed_ns - application_ns > 100_000_000
+                    or observed_ns < native_receive_ns
+                    or observed_ns - native_receive_ns > 100_000_000
+                    or observed_ns < receipt.received_steady_ns
+                    or observed_ns - receipt.received_steady_ns > 100_000_000):
+                return
+            # Stop future timer output on the exact backend application callback.
+            # The adapter lock joins a timer callback already in progress; the
+            # caller still fences that callback's final native ingress before bind.
+            self.safety.local_training.set_stream_enabled(False)
+            self.emit('R08_ZERO_STREAM_CLOSED_AT_EXACT_APPLICATION', {
+                'source_sequence':receipt.source_sequence,
+                'final_publish_sequence':receipt.final_publish_sequence,
+                'native_receive_ns':native_receive_ns,
+                'application_received_ns':application_ns,
+                'callback_status_sequence':status.status_sequence,
+                'steady_ns':observed_ns,
+            })
+
         def exact_application():
             nonlocal first_application_probe
             last_observation.clear()
@@ -9161,6 +9198,7 @@ class TrainingWorkerIO:
                 'age_ns':receipt_age_ns,'native_receive_ns':native_receive_ns,
                 'native_age_ns':native_age_ns}
 
+        self.ingress.r08_selected_application_callback = close_stream_at_exact_application
         try:
             witness = await self.until(exact_application, deadline_ns=deadline_ns,
                 phase='R08 selected SAFE_STOP exact native application before pending bind',
@@ -9171,6 +9209,8 @@ class TrainingWorkerIO:
                 'deadline_ns':deadline_ns,'steady_ns':self.now(),
             })
             raise
+        finally:
+            self.ingress.r08_selected_application_callback = None
         self.emit('R08_SELECTED_SAFE_STOP_APPLICATION_OBSERVED', {
             'source_sequence':receipt.source_sequence,
             'final_publish_sequence':receipt.final_publish_sequence,
