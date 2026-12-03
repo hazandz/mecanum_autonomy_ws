@@ -400,23 +400,29 @@ class LocalTrainingIngress:
                 self._fail('cannot resume admission publication without a bound pending POLICY step')
             self.admission_publication_enabled = True
 
-    def on_ground_truth(self, msg):
+    def on_ground_truth(self, msg, *, received_steady_ns=None):
         pair_evidence = []
         deferred_events = []
         try:
-            return self._on_ground_truth(msg, pair_evidence, deferred_events)
+            return self._on_ground_truth(msg, pair_evidence, deferred_events,
+                received_steady_ns=received_steady_ns)
         finally:
             for event, facts in deferred_events:
                 self.emit(event, facts)
             for event, facts in pair_evidence:
                 self.emit(event, facts)
 
-    def _on_ground_truth(self, msg, pair_evidence, deferred_events):
+    def _on_ground_truth(self, msg, pair_evidence, deferred_events, *,
+            received_steady_ns=None):
         from nav_msgs.msg import Odometry
         if not isinstance(msg, Odometry):
             self._fail('oracle type mismatch')
         with self.lock:
-            stamp, received, raw = stamp_ns(msg.header.stamp), self.now(), serialize_message(msg)
+            stamp = stamp_ns(msg.header.stamp)
+            received = self.now() if received_steady_ns is None else received_steady_ns
+            if type(received) is not int or received < 0:
+                self._fail('oracle receive timestamp invalid')
+            raw = serialize_message(msg)
             received_ros = self.ros_now()
             if msg.header.frame_id != 'world' or msg.child_frame_id != 'base_link':
                 self._fail('oracle frame mismatch')

@@ -5468,6 +5468,30 @@ def node_is_owned_by_worker_executor(node, *, safety_node, backend_status_node,
         safety_node, backend_status_node, receipt_node, control_node, oracle_node))
 
 
+def enqueue_ros_clock_catchup(queue, lock, *, source_stamp_ns, ros_now_ns,
+        received_steady_ns, now_steady_ns, process, message, wire, capacity=128):
+    """Defer future-stamped ROS input without refreshing its receive age."""
+    values = (source_stamp_ns, ros_now_ns, received_steady_ns, now_steady_ns, capacity)
+    if any(type(value) is not int or value < 0 for value in values):
+        raise ValueError('ROS clock catch-up metadata must be non-negative integers')
+    if not callable(process) or not isinstance(wire, bytes):
+        raise TypeError('ROS clock catch-up payload is invalid')
+    with lock:
+        behind_pending = bool(queue)
+        if source_stamp_ns <= ros_now_ns and not behind_pending:
+            return None
+        if received_steady_ns > now_steady_ns:
+            raise ValueError('ROS clock catch-up receive timestamp is in the future')
+        if len(queue) >= capacity:
+            raise ValueError('ROS clock catch-up queue capacity exceeded')
+        queue.append((source_stamp_ns, received_steady_ns, process, message, wire))
+        return {
+            'reason': ('behind_prior_future_input' if behind_pending
+                and source_stamp_ns <= ros_now_ns else 'source_stamp_in_future'),
+            'queue_size':len(queue),
+        }
+
+
 class TrainingWorkerIO:
     """ROS I/O của một worker sở hữu riêng context, nodes, executor và RPC."""
 
@@ -5562,6 +5586,10 @@ class TrainingWorkerIO:
         self._receipt_max_age_ns = int(
             document['training']['local_training']['b1_receipt_max_age_ms']) * 1_000_000
         self._pending_future_receipts_lock = threading.Lock()
+        self._pending_future_ground_truth = deque()
+        self._pending_future_ground_truth_lock = threading.Lock()
+        self._ground_truth_max_age_ns = int(
+            document['training']['local_training']['odometry_max_age_ms']) * 1_000_000
         self.expected_paused = True
         self.last_clock_ns, self.last_clock_advance_ns = 0, self.now()
         self._native_offset, self._native_partial = 0, b''
@@ -6104,6 +6132,8 @@ class TrainingWorkerIO:
                     return None
                 if topic == '/mecanum/final_issued_command':
                     return callback(message, received_ns=received_ns)
+                if topic == '/mecanum/internal/ground_truth/odom':
+                    return callback(message, received_steady_ns=received_ns)
                 return callback(message)
             except BaseException as error:
                 self.emit('INGRESS_CALLBACK_ERROR', {'topic':topic,'error':repr(error),
@@ -6288,6 +6318,28 @@ class TrainingWorkerIO:
                                 'queue_size':len(pending_receipts),
                                 'max_original_receive_age_ns':self._receipt_max_age_ns})
                             return None
+                if topic == '/mecanum/internal/ground_truth/odom':
+                    source_stamp_ns = (int(message.header.stamp.sec) * 1_000_000_000
+                        + int(message.header.stamp.nanosec))
+                    ros_now_ns = self.ros_now()
+                    queue = getattr(self, '_pending_future_ground_truth', None)
+                    lock = getattr(self, '_pending_future_ground_truth_lock', None)
+                    if queue is None or lock is None:
+                        raise RuntimeError('GroundTruth clock catch-up queue is unavailable')
+                    deferred = enqueue_ros_clock_catchup(queue, lock,
+                        source_stamp_ns=source_stamp_ns, ros_now_ns=ros_now_ns,
+                        received_steady_ns=received_ns, now_steady_ns=self.now(),
+                        process=process, message=message, wire=wire)
+                    if deferred is not None:
+                        self.emit('ORACLE_CLOCK_CATCHUP_DEFERRED', {
+                            'source_stamp_ns':source_stamp_ns,
+                            'observed_ros_now_ns':ros_now_ns,
+                            'received_steady_ns':received_ns,
+                            'deferred_steady_ns':self.now(),
+                            'wire_sha256':hashlib.sha256(wire).hexdigest(),
+                            **deferred,
+                            'max_original_receive_age_ns':self._ground_truth_max_age_ns})
+                        return None
             except BaseException as error:
                 self.emit('INGRESS_CALLBACK_ERROR', {'topic':topic,'error':repr(error),
                     'wire_sha256':hashlib.sha256(wire).hexdigest(),'detected_ns':self.now()})
@@ -6356,6 +6408,50 @@ class TrainingWorkerIO:
                 if source_stamp_ns > ros_now_ns:
                     return
                 self._pending_future_receipts.popleft()
+                process(message, wire, received_ns)
+
+    def _deliver_future_ground_truth_after_clock(self):
+        """Apply queued oracle samples after clock catch-up, retaining DDS receive age."""
+        with self._pending_future_ground_truth_lock:
+            rollback_observed = getattr(self, '_r07b_rollback_observed', None)
+            rollback_before_ns = getattr(self, '_r07b_rollback_pending_before_ns', None)
+            rollback_active = (
+                'time_only_rollback_after_contact_proof' in getattr(self, 'fault_hooks', ())
+                and rollback_observed is not None and type(rollback_before_ns) is int)
+            if rollback_active and self._pending_future_ground_truth:
+                quarantined_ns = self.now()
+                while self._pending_future_ground_truth:
+                    source_stamp_ns, received_ns, _process, _message, wire = (
+                        self._pending_future_ground_truth.popleft())
+                    self.emit('B23_R07B_DEFERRED_ORACLE_QUARANTINED_ON_ROLLBACK', {
+                        'reason':'pending_oracle_crossed_simulation_clock_epoch',
+                        'source_stamp_ns':source_stamp_ns,
+                        'received_steady_ns':received_ns,
+                        'quarantined_steady_ns':quarantined_ns,
+                        'original_receive_age_ns':max(0, quarantined_ns-received_ns),
+                        'max_original_receive_age_ns':self._ground_truth_max_age_ns,
+                        'pre_rollback_clock_baseline_ns':rollback_before_ns,
+                        'rollback_observed_steady_ns':rollback_observed.get('observed_steady_ns'),
+                        'wire_sha256':hashlib.sha256(wire).hexdigest(),
+                        'quarantined_before_ingress_validation':True})
+            while self._pending_future_ground_truth:
+                source_stamp_ns, received_ns, process, message, wire = (
+                    self._pending_future_ground_truth[0])
+                now_ns, ros_now_ns = self.now(), self.ros_now()
+                if type(now_ns) is not int or now_ns < received_ns:
+                    raise RuntimeError('steady clock invalid while GroundTruth waits for ROS clock')
+                age_ns = now_ns - received_ns
+                if age_ns > self._ground_truth_max_age_ns:
+                    self.emit('ORACLE_CLOCK_CATCHUP_EXPIRED', {
+                        'source_stamp_ns':source_stamp_ns,'ros_now_ns':ros_now_ns,
+                        'received_steady_ns':received_ns,'checked_steady_ns':now_ns,
+                        'original_receive_age_ns':age_ns,
+                        'max_original_receive_age_ns':self._ground_truth_max_age_ns,
+                        'wire_sha256':hashlib.sha256(wire).hexdigest()})
+                    raise TimeoutError('GroundTruth clock catch-up exceeded original receive freshness age')
+                if source_stamp_ns > ros_now_ns:
+                    return
+                self._pending_future_ground_truth.popleft()
                 process(message, wire, received_ns)
 
     def ros_now(self):
@@ -6594,6 +6690,7 @@ class TrainingWorkerIO:
                     raise RuntimeError('LOCAL_TRAINING backend-status executor failed') from self.backend_status_executor_error
                 if getattr(self, 'oracle_executor_error', None) is not None:
                     raise RuntimeError('LOCAL_TRAINING oracle executor failed') from self.oracle_executor_error
+                self._deliver_future_ground_truth_after_clock()
                 self._deliver_future_receipts_after_clock()
                 self._deliver_r04d_ingress_lifecycle_if_due()
                 pause_started_ns = time.monotonic_ns()

@@ -113,6 +113,16 @@ def test_noisy_output_has_no_ground_truth_reference_and_keeps_source_stamp(sourc
         f.ingress.on_ground_truth(modified)
 
 
+def test_ground_truth_clock_catchup_keeps_original_receive_timestamp(source):
+    f = source
+    original_received_ns = f.clock.steady - 5_000_000
+    sample = f.ingress.on_ground_truth(f.gt(),
+        received_steady_ns=original_received_ns)
+    assert sample.received_steady_ns == original_received_ns
+    event = next(data for name, data in f.events if name == 'SAMPLE_RECEIVED')
+    assert event['steady_ns'] == original_received_ns
+
+
 def test_duplicate_unpaused_backend_stamp_keeps_both_status_identities(source):
     f = source
     first = f.backend(iteration=283, sequence=1975)

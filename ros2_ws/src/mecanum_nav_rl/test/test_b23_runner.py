@@ -52,6 +52,7 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     spin_worker_executor_until_stopped, spin_receipt_executor_until_stopped,
     spin_backend_status_executor_until_stopped,
     node_is_owned_by_worker_executor,
+    enqueue_ros_clock_catchup,
     ingress_receipt_snapshot, ingress_physics_pair_snapshot,
     instrument_executor_waits,
     r08_final_callback_diagnostic,
@@ -596,6 +597,69 @@ def test_ground_truth_subscription_uses_dedicated_executor_node():
         for node in ast.walk(initializer))
 
 
+def test_oracle_clock_catchup_queue_preserves_order_and_original_receive_age():
+    from collections import deque
+    import threading
+
+    queue, lock = deque(), threading.Lock()
+    process = lambda *_args: None
+    first = enqueue_ros_clock_catchup(queue, lock,
+        source_stamp_ns=940_000_000, ros_now_ns=930_000_000,
+        received_steady_ns=100, now_steady_ns=100,
+        process=process, message='first', wire=b'first')
+    assert first == {'reason':'source_stamp_in_future','queue_size':1}
+    # Even if clock catches up before this callback arrives, the prior sample
+    # remains first so ingress cannot observe reordered source stamps.
+    second = enqueue_ros_clock_catchup(queue, lock,
+        source_stamp_ns=950_000_000, ros_now_ns=960_000_000,
+        received_steady_ns=110, now_steady_ns=110,
+        process=process, message='second', wire=b'second')
+    assert second == {'reason':'behind_prior_future_input','queue_size':2}
+    assert [(row[0], row[1], row[3], row[4]) for row in queue] == [
+        (940_000_000,100,'first',b'first'),
+        (950_000_000,110,'second',b'second')]
+    with pytest.raises(ValueError, match='queue capacity exceeded'):
+        enqueue_ros_clock_catchup(queue, lock,
+            source_stamp_ns=960_000_000, ros_now_ns=960_000_000,
+            received_steady_ns=120, now_steady_ns=120,
+            process=process, message='third', wire=b'third', capacity=2)
+
+
+def test_oracle_clock_catchup_drains_only_after_clock_and_expires_original_age():
+    from collections import deque
+    import threading
+
+    delivered, events = [], []
+    queue = deque([
+        (940_000_000, 90, lambda *args: delivered.append(args), 'first', b'1'),
+        (950_000_000, 95, lambda *args: delivered.append(args), 'second', b'2'),
+    ])
+    worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    worker._pending_future_ground_truth = queue
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 100
+    worker.fault_hooks = set()
+    worker.now = lambda: 110
+    worker.ros_now = lambda: 930_000_000
+    worker.emit = lambda *args: events.append(args)
+    worker._deliver_future_ground_truth_after_clock()
+    assert delivered == [] and len(queue) == 2
+    worker.ros_now = lambda: 950_000_000
+    worker._deliver_future_ground_truth_after_clock()
+    assert delivered == [
+        ('first',b'1',90), ('second',b'2',95)]
+    assert not queue
+
+    expired = deque([(960_000_000, 0,
+        lambda *args: delivered.append(args), 'expired', b'3')])
+    worker._pending_future_ground_truth = expired
+    worker.now = lambda: 101
+    worker.ros_now = lambda: 1_000_000_000
+    with pytest.raises(TimeoutError, match='original receive freshness age'):
+        worker._deliver_future_ground_truth_after_clock()
+    assert events[-1][0] == 'ORACLE_CLOCK_CATCHUP_EXPIRED'
+
+
 def test_worker_executor_does_not_take_nodes_owned_by_dedicated_executors():
     source = Path(runner_module.__file__).read_text()
     tree = ast.parse(source)
@@ -1032,6 +1096,7 @@ def test_worker_safety_timer_executor_runs_independently_and_joins():
     worker.context = Context()
     worker.nodes = []
     worker.emit = lambda *_args, **_kwargs: None
+    worker._deliver_future_ground_truth_after_clock = lambda: None
     worker._deliver_future_receipts_after_clock = lambda: None
     worker._deliver_r04d_ingress_lifecycle_if_due = lambda: None
 
@@ -4716,6 +4781,7 @@ def test_r07c_callback_records_replacement_backend_without_fault_hook():
 
 
 def test_r07b_callback_records_and_drops_only_the_rollback_oracle_sample():
+    from collections import deque
     from nav_msgs.msg import Odometry
     from rclpy.serialization import serialize_message
     worker = object.__new__(TrainingWorkerIO)
@@ -4724,6 +4790,10 @@ def test_r07b_callback_records_and_drops_only_the_rollback_oracle_sample():
     worker.ingress = NS(lock=threading.RLock(), _last_receipt_stamp_ns=-1,
         _last_gt_stamp=100, _last_gt_bytes=b'old-oracle', scans={}, fault=None)
     worker.now = lambda: 888
+    worker.ros_now = lambda:101
+    worker._pending_future_ground_truth = deque()
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 200_000_000
     events = []
     worker.emit = lambda name, facts: events.append((name, facts))
     oracle = Odometry()
@@ -4752,7 +4822,7 @@ def test_r07b_callback_records_and_drops_only_the_rollback_oracle_sample():
     with pytest.raises(ValueError, match='unrelated oracle failure'):
         worker.observed_callback(Odometry,
             '/mecanum/internal/ground_truth/odom',
-            lambda _: (_ for _ in ()).throw(ValueError('unrelated oracle failure')))(
+            lambda _, **_kwargs: (_ for _ in ()).throw(ValueError('unrelated oracle failure')))(
                 serialize_message(oracle), {})
 
 
@@ -7233,6 +7303,7 @@ def test_worker_orchestration_pump_does_not_own_ros_executor_spin():
     value.worker_executor_error = None
     value._event_sink_owner = None
     value._pending_future_receipts = []
+    value._deliver_future_ground_truth_after_clock = lambda: None
     value._deliver_future_receipts_after_clock = lambda: None
     value._deliver_r04d_ingress_lifecycle_if_due = lambda: None
     value.pause = lambda _seconds: stop_after_one_turn(value)
@@ -11271,13 +11342,18 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
     worker.ingress = None
     worker._pending_future_receipts = []
     worker._pending_future_receipts_lock = threading.Lock()
+    worker._pending_future_ground_truth = []
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 200_000_000
     events = []
     delivered = []
     message = Odometry()
     message.header.stamp.sec = 2
     message.header.stamp.nanosec = 210_000_000
     receive = worker.observed_callback(Odometry,
-        '/mecanum/internal/ground_truth/odom', delivered.append)
+        '/mecanum/internal/ground_truth/odom',
+        lambda message, received_steady_ns=None: delivered.append(
+            (message, received_steady_ns)))
     wire = serialize_message(message)
 
     receive(wire, {'publication_sequence_number':219,
