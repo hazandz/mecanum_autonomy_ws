@@ -264,6 +264,47 @@ def test_safety_callback_queue_snapshot_is_bounded_and_preserves_callback(monkey
     assert events[0][0] == 'SAFETY_CRITICAL_CALLBACK_INGRESS'
 
 
+def test_delayed_policy_command_callback_schedules_identity_bound_snapshot(monkeypatch):
+    import mecanum_nav_rl.runtime_safety.safety_supervisor_node as module
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
+
+    events, pending = [], []
+    node = object.__new__(SafetySupervisorNode)
+    node.local_training = NS(emit=lambda event, facts: events.append((event, facts)))
+    monkeypatch.setattr(module.time, 'monotonic_ns', lambda: 1234)
+    monkeypatch.setattr(module.time, 'thread_time_ns', lambda: 5678)
+    monkeypatch.setattr(module.time, 'time_ns', lambda: 9_000_000_000)
+    monkeypatch.setattr(module, 'safety_thread_snapshot', lambda: {
+        'captured_steady_ns':1235, 'scheduler':{'cpu_pressure':'some'},
+        'threads':[{'name':'b23-safety-steady-executor'}]})
+
+    class DeferredThread:
+        def __init__(self, *, target, **_kwargs): self.target = target
+        def start(self): pending.append(self)
+
+    monkeypatch.setattr(module.threading, 'Thread', DeferredThread)
+    message = NS(sequence=16, step_index=16, transition_id='transition-16',
+        episode_generation=2, reset_epoch=3, runtime_generation=4,
+        source_instance_id=99)
+    info = {'received_timestamp':8_975_000_000,
+            'source_timestamp':8_974_000_000,
+            'publication_sequence_number':16}
+    callback = node._profile_local_training_callback('/mecanum/cmd_policy', lambda msg: msg)
+
+    assert callback(message, info) is message
+    assert [event for event, _facts in events] == ['SAFETY_CRITICAL_CALLBACK_INGRESS']
+    assert len(pending) == 1
+    pending[0].target()
+    snapshot_event, snapshot = events[1]
+    assert snapshot_event == 'SAFETY_CALLBACK_QUEUE_DELAY_SNAPSHOT'
+    assert snapshot['topic'] == '/mecanum/cmd_policy'
+    assert snapshot['queue_delay_ns'] == 25_000_000
+    assert snapshot['sequence'] == 16
+    assert snapshot['step_index'] == 16
+    assert snapshot['transition_id'] == 'transition-16'
+    assert snapshot['scheduler']['cpu_pressure'] == 'some'
+
+
 def test_safety_thread_snapshot_captures_live_thread_and_scheduler():
     import threading
     from mecanum_nav_rl.runtime_safety.safety_supervisor_node import safety_thread_snapshot

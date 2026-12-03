@@ -24,7 +24,8 @@ SAFETY_CALLBACK_QUEUE_SNAPSHOT_THRESHOLD_NS = 50_000_000
 
 
 def reserve_safety_callback_queue_snapshot(owner, *, delay_ns, limit=3,
-        threshold_ns=SAFETY_CALLBACK_QUEUE_SNAPSHOT_THRESHOLD_NS):
+        threshold_ns=SAFETY_CALLBACK_QUEUE_SNAPSHOT_THRESHOLD_NS,
+        counter_attribute='_safety_callback_queue_snapshots'):
     """Bound thread snapshots for unusually delayed Safety-critical inputs."""
     if type(delay_ns) is not int or delay_ns < 0:
         return False
@@ -34,12 +35,15 @@ def reserve_safety_callback_queue_snapshot(owner, *, delay_ns, limit=3,
         raise ValueError('Safety callback snapshot limit must be nonnegative')
     if delay_ns < threshold_ns:
         return False
-    count = getattr(owner, '_safety_callback_queue_snapshots', 0)
+    if (not isinstance(counter_attribute, str)
+            or not counter_attribute.startswith('_safety_callback_queue_snapshots')):
+        raise ValueError('Safety callback snapshot counter attribute is invalid')
+    count = getattr(owner, counter_attribute, 0)
     if type(count) is not int or count < 0:
         raise ValueError('Safety callback snapshot count is invalid')
     if count >= limit:
         return False
-    owner._safety_callback_queue_snapshots = count + 1
+    setattr(owner, counter_attribute, count + 1)
     return True
 
 
@@ -76,9 +80,13 @@ def safety_thread_snapshot():
         'threads':threads}
 
 
-def schedule_safety_thread_snapshot(owner, *, delay_ns, facts, emit):
+def schedule_safety_thread_snapshot(owner, *, delay_ns, facts, emit, limit=3,
+        threshold_ns=SAFETY_CALLBACK_QUEUE_SNAPSHOT_THRESHOLD_NS,
+        counter_attribute='_safety_callback_queue_snapshots'):
     """Capture a bounded queue-delay snapshot off the Safety callback thread."""
-    if not reserve_safety_callback_queue_snapshot(owner, delay_ns=delay_ns):
+    if not reserve_safety_callback_queue_snapshot(owner, delay_ns=delay_ns,
+            limit=limit, threshold_ns=threshold_ns,
+            counter_attribute=counter_attribute):
         return False
     trigger = dict(facts)
 
@@ -427,20 +435,36 @@ class SafetySupervisorNode(Node):
                     value = getattr(message, field, None)
                     if type(value) is int:
                         facts[field] = value
-                if topic == '/mecanum/local_training/safety_input':
+                if topic in ('/mecanum/local_training/safety_input',
+                        '/mecanum/cmd_policy'):
+                    policy_command = topic == '/mecanum/cmd_policy'
+                    snapshot_facts = {
+                        'topic':topic,
+                        'queue_delay_ns':queue_delay_ns,
+                        'callback_started_steady_ns':started_ns,
+                        'callback_started_system_ns':callback_system_ns,
+                        'rmw_received_system_ns':received_system_ns,
+                        'rmw_source_system_ns':source_system_ns,
+                        'publication_sequence_number':publication_sequence,
+                        'sample_sequence':getattr(message, 'sample_sequence', None),
+                        'sequence':getattr(message, 'sequence', None),
+                        'callback_thread_name':threading.current_thread().name,
+                        'callback_thread_native_id':threading.get_native_id(),
+                    }
+                    if policy_command:
+                        for field in ('step_index','transition_id','episode_generation',
+                                'reset_epoch','runtime_generation','source_instance_id'):
+                            value = getattr(message, field, None)
+                            if isinstance(value, (str, int)):
+                                snapshot_facts[field] = value
                     schedule_safety_thread_snapshot(self,
-                        delay_ns=queue_delay_ns, facts={
-                            'topic':topic,
-                            'queue_delay_ns':queue_delay_ns,
-                            'callback_started_steady_ns':started_ns,
-                            'callback_started_system_ns':callback_system_ns,
-                            'rmw_received_system_ns':received_system_ns,
-                            'rmw_source_system_ns':source_system_ns,
-                            'publication_sequence_number':publication_sequence,
-                            'sample_sequence':getattr(message, 'sample_sequence', None),
-                            'callback_thread_name':threading.current_thread().name,
-                            'callback_thread_native_id':threading.get_native_id(),
-                        }, emit=self.local_training.emit)
+                        delay_ns=queue_delay_ns, facts=snapshot_facts,
+                        emit=self.local_training.emit,
+                        limit=2 if policy_command else 3,
+                        threshold_ns=(20_000_000 if policy_command else
+                            SAFETY_CALLBACK_QUEUE_SNAPSHOT_THRESHOLD_NS),
+                        counter_attribute=('_safety_callback_queue_snapshots_policy'
+                            if policy_command else '_safety_callback_queue_snapshots'))
                 try:
                     self.local_training.emit('SAFETY_CRITICAL_CALLBACK_INGRESS', facts)
                 except BaseException:
