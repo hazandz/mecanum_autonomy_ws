@@ -12724,6 +12724,16 @@ def test_r02c_uses_earlier_policy_bind_window(remaining_ns, ready):
         remaining_ns, window_ns=(50_000_000, 70_000_000)) is ready
 
 
+@pytest.mark.parametrize(('remaining_ns','ready'), [
+    (39_000_000, False), (40_000_000, True), (55_000_000, True),
+    (70_000_000, True), (71_000_000, False),
+])
+def test_r08_mid_scan_bind_window_keeps_post_cutoff_retry_inside_watchdog(
+        remaining_ns, ready):
+    assert policy_bind_launch_window_ready(
+        remaining_ns, window_ns=(40_000_000, 70_000_000)) is ready
+
+
 @pytest.mark.parametrize(('ros_ns','period_ns'), [(-1, 100), (0, 0), (True, 100)])
 def test_policy_bind_scan_window_rejects_invalid_clock_inputs(ros_ns, period_ns):
     with pytest.raises(ValueError):
@@ -13480,9 +13490,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     with pytest.raises(AlignmentReached):
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
     assert {k:observed[k] for k in ('launch','receipt','force','max_age',
-            'forced_tick','early_bind_hook')} == {'launch':(70_000_000, 99_000_000),
-        'receipt':(80_000_000, 99_000_000), 'force':True,
-        'max_age':100_000_000, 'forced_tick':(90_000_000, 99_000_000),
+            'forced_tick','early_bind_hook')} == {'launch':(40_000_000, 70_000_000),
+        'receipt':(40_000_000, 70_000_000), 'force':True,
+        'max_age':100_000_000, 'forced_tick':(40_000_000, 70_000_000),
         'early_bind_hook':True}
     names=[name for name,_ in events]
     assert names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT') \
