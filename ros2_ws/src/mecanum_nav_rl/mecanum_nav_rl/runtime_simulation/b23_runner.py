@@ -10895,35 +10895,20 @@ class TrainingWorkerIO:
 
                         bind_ack_armed_task = asyncio.create_task(
                             bind_and_arm_pending_admission())
-
-                        async def prepare_admission_while_zero_application_joins():
-                            ack, post_ack_floor = await bind_ack_armed_task
-                            target_sample_sequence = await self.until(
-                                lambda: first_post_ack_admission_sequence(post_ack_floor),
-                                deadline_ns=step_deadline,
-                                phase='post-bind admission prepared during exact zero application')
-                            return {'ack':ack,'post_ack_floor':target_sample_sequence - 1,
-                                'target_sample_sequence':target_sample_sequence}
-
+                        # Ensure the control request is submitted before
+                        # staging the held candidate, without waiting for its
+                        # round-trip ACK.
                         await asyncio.sleep(0)
-                        admission_task = asyncio.create_task(
-                            prepare_admission_while_zero_application_joins())
-                        # B1 accepts an issuance only after the exact native
-                        # pending-step ACK is installed in ingress for this
-                        # transition and action barrier. Admission sample
-                        # preparation continues in parallel.
-                        await bind_ack_armed_task
-                        # Publish the one real POLICY candidate while the
-                        # exact-zero application and post-ACK admission are
-                        # progressing. Safety is still held and the final
-                        # stream is disabled, so this cannot create a final
-                        # command or native receipt before admission. The old
-                        # order waited for admission and then waited again for
-                        # /cmd_policy delivery; under load that second
-                        # callback arrived after the unchanged 100 ms native
-                        # watchdog. Keep the same candidate identity and let
-                        # the ordinary Safety tick select it only after the
-                        # exact admission is present.
+
+                        # Stage the exact B1-bound POLICY candidate as soon as
+                        # the bind request is in flight. Safety already holds
+                        # POLICY selection and the final stream is disabled, so
+                        # receipt cannot precede admission. Waiting for the
+                        # control ACK before publishing adds service latency to
+                        # the unchanged native 100 ms watchdog window and can
+                        # leave the command callback with only a few ms after
+                        # admission is accepted. B1 still records the issuance
+                        # only after the exact pending-step ACK is installed.
                         from mecanum_nav_rl_interfaces.msg import CommandEnvelope
                         candidate_envelope = CommandEnvelope()
                         candidate_envelope.header.frame_id = 'base_link'
@@ -10944,9 +10929,39 @@ class TrainingWorkerIO:
                         candidate_envelope.twist.linear.y = float(action[1]) * scales['max_vy_mps']
                         candidate_envelope.twist.angular.z = float(action[2]) * scales['max_wz_radps']
                         self.policy_publisher.publish(candidate_envelope)
-                        b1.record_issuance(candidate_envelope, action_barrier_ns=barrier)
                         early_bind.update(policy_envelope=candidate_envelope,
                             policy_candidate_published=True)
+                        self.emit('POLICY_CANDIDATE_PUBLISHED_DURING_PENDING_BIND', {
+                            'step_index':token.step_index,
+                            'transition_id':token.transition_id,
+                            'command_sequence':candidate_envelope.sequence,
+                            'source_instance_id':candidate_envelope.source_instance_id,
+                            'issue_stamp_ns':issue_stamp_ns,
+                            'barrier_stamp_ns':barrier,
+                            'selector_held':bool(adapter.policy_hold),
+                            'final_stream_enabled':bool(adapter.stream_enabled),
+                            'steady_ns':self.now(),
+                        })
+
+                        async def prepare_admission_while_zero_application_joins():
+                            ack, post_ack_floor = await bind_ack_armed_task
+                            target_sample_sequence = await self.until(
+                                lambda: first_post_ack_admission_sequence(post_ack_floor),
+                                deadline_ns=step_deadline,
+                                phase='post-bind admission prepared during exact zero application')
+                            return {'ack':ack,'post_ack_floor':target_sample_sequence - 1,
+                                'target_sample_sequence':target_sample_sequence}
+
+                        admission_task = asyncio.create_task(
+                            prepare_admission_while_zero_application_joins())
+                        # B1 accepts an issuance only after the exact native
+                        # pending-step ACK is installed in ingress for this
+                        # transition and action barrier. Admission sample
+                        # preparation continues in parallel.
+                        await bind_ack_armed_task
+                        b1.record_issuance(candidate_envelope, action_barrier_ns=barrier)
+                        # The candidate can be queued in the held Safety
+                        # selector before bind ACK; its B1 issuance fact cannot.
                         self.emit('POLICY_CANDIDATE_PUBLISHED_BEFORE_ADMISSION_READY', {
                             'step_index':token.step_index,
                             'transition_id':token.transition_id,

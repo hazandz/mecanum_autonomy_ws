@@ -14230,6 +14230,7 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
             observed['control_operation']=operation
             observed['control_fields']=fields
             events.append(('CONTROL_BIND_STARTED',fields))
+            await asyncio.sleep(0.01)
             events.append(('CONTROL_BIND_ACK_RETURNED', {'operation':operation}))
             return NS(request=NS(operation=operation,
                     pending_step_index=fields['pending_step_index'],
@@ -14310,15 +14311,22 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert names.index('POLICY_PUBLISHER_SENT') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')
+    assert names.index('CONTROL_BIND_STARTED') \
+        < names.index('POLICY_PUBLISHER_SENT') \
+        < names.index('CONTROL_BIND_ACK_RETURNED')
     assert names.index('CONTROL_BIND_ACK_RETURNED') \
-        < names.index('ADMISSION_ARMED') < names.index('POLICY_PUBLISHER_SENT')
-    assert names.index('CONTROL_BIND_ACK_RETURNED') \
-        < names.index('POLICY_PUBLISHER_SENT')
+        < names.index('ADMISSION_ARMED') < names.index('B1_ISSUANCE')
     assert names.count('POLICY_PUBLISHER_SENT') == 1
     assert names.count('B1_ISSUANCE') == 1
     assert names.index('POLICY_PUBLISHER_SENT') < names.index('B1_ISSUANCE')
     assert names.index('B1_ISSUANCE') \
         < names.index('POLICY_CANDIDATE_PUBLISHED_BEFORE_ADMISSION_READY')
+    candidate_facts=next(f for n,f in events
+        if n=='POLICY_CANDIDATE_PUBLISHED_DURING_PENDING_BIND')
+    assert candidate_facts['selector_held'] is True
+    assert candidate_facts['final_stream_enabled'] is False
+    assert names.index('POLICY_CANDIDATE_PUBLISHED_DURING_PENDING_BIND') \
+        < names.index('CONTROL_BIND_ACK_RETURNED')
     assert next(f for n,f in events if n=='STREAM_ENABLED')['enabled'] is False
     assert observed['control_operation']==Control.Request.OP_BIND_PENDING_STEP
     assert observed['control_fields']['pending_step_index']==1
