@@ -1034,9 +1034,11 @@ node = module.SafetySupervisorNode(local_training_context=ctx,
 assert {s[0] for s in node.subscriptions} == {'/scan', '/mecanum/cmd_policy',
  '/mecanum/safety_lifecycle_state', '/mecanum/local_training/safety_input', '/mecanum/local_training/backend_state'}
 groups = {topic: group for topic, _, _, group in node.subscriptions}
+ordered_topics = [topic for topic, _, _, _ in node.subscriptions]
 policy_group = groups['/mecanum/cmd_policy']
 assert isinstance(policy_group, CallbackGroup)
 assert groups['/mecanum/local_training/safety_input'] is policy_group
+assert ordered_topics.index('/mecanum/local_training/safety_input') < ordered_topics.index('/mecanum/cmd_policy')
 assert groups['/mecanum/local_training/backend_state'] is None
 assert len(node.timers) == 1 and node.timers[0].period == 0.02
 assert node.timers[0].clock.clock_type == rclpy.clock.ClockType.STEADY_TIME

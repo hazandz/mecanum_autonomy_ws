@@ -205,10 +205,14 @@ class SafetySupervisorNode(Node):
             # vẫn khóa cập nhật và chọn lệnh theo cùng contract.
             self._local_training_policy_input_group = MutuallyExclusiveCallbackGroup()
             for message_type, topic, callback, qos in (
+                # rclpy's executor walks ready subscriptions in creation order.
+                # Keep the admission-bearing Safety input ahead of a POLICY
+                # candidate when both are ready in this mutually-exclusive
+                # group, so command delivery cannot consume its watchdog window.
+                (LocalTrainingSafetyInput, '/mecanum/local_training/safety_input', self.local_training.on_safety_input, reliable),
                 (CommandEnvelope, '/mecanum/cmd_policy', self.local_training.on_command, reliable),
                 (LaserScan, '/scan', self.local_training.on_scan, sensor),
                 (SafetyLifecycleState, '/mecanum/safety_lifecycle_state', self.local_training.on_lifecycle, reliable),
-                (LocalTrainingSafetyInput, '/mecanum/local_training/safety_input', self.local_training.on_safety_input, reliable),
                 (SimulationContactState, '/mecanum/local_training/backend_state', self.local_training.on_backend, backend),
             ):
                 group = (self._local_training_policy_input_group
