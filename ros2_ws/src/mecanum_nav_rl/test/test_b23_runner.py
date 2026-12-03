@@ -11347,7 +11347,7 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
     value.emit=lambda event,facts:value.events.append((event,facts))
     value.scan_clearance=lambda **_kwargs:2.0  # TF/scan geometry is an I/O boundary here.
 
-    def pair(iteration, stamp_ns, received_ns):
+    def pair(iteration, stamp_ns, received_ns, *, oracle_received_ns=None):
         oracle=Odometry(); oracle.header.frame_id='world'; oracle.child_frame_id='base_link'
         oracle.header.stamp.sec,oracle.header.stamp.nanosec=divmod(stamp_ns,1_000_000_000)
         oracle.pose.pose.position.z=0.066; oracle.pose.pose.orientation.w=1.0
@@ -11361,7 +11361,8 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
         status.observed_collision_mask=1
         return NS(iteration=iteration,stamp_ns=stamp_ns,
             oracle_bytes=serialize_message(oracle),backend_bytes=serialize_message(status),
-            oracle_received_steady_ns=received_ns,backend_received_steady_ns=received_ns)
+            oracle_received_steady_ns=(received_ns if oracle_received_ns is None else oracle_received_ns),
+            backend_received_steady_ns=received_ns)
 
     # These exact pairs accumulated while the reset waited for a fresh scan.
     value.ingress.physics_pairs=[pair(i,1_000_000_000+i*10_000_000,clock.steady-1_000_000_000)
@@ -11372,9 +11373,11 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
     async def pause(seconds):
         clock.steady+=round(seconds*1_000_000_000)
         clock.ros+=round(seconds*1_000_000_000)
-        if len(produced)<21:
-            iteration=11+len(produced)
-            produced.append(pair(iteration,1_100_000_000+len(produced)*10_000_000,clock.steady))
+        if len(produced)<22:
+            index=len(produced)
+            iteration=11+index
+            produced.append(pair(iteration,1_100_000_000+index*10_000_000,clock.steady,
+                oracle_received_ns=(scan.received_steady_ns-1 if index==0 else None)))
             value.ingress.physics_pairs.append(produced[-1])
     value.pause=pause
 
@@ -11387,14 +11390,23 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
         return samples
 
     samples=asyncio.run(collect())
-    assert [sample.iteration for sample in samples]==list(range(11,32))
+    assert [sample.iteration for sample in samples]==list(range(12,33))
     assert samples[0].oracle_receive_steady_ns==samples[0].receive_steady_ns
     assert all(clock.steady-s.oracle_receive_steady_ns<=250_000_000 for s in samples)
-    assert [s.stamp_ns for s in samples]==list(range(1_100_000_000,1_310_000_000,10_000_000))
+    assert [s.stamp_ns for s in samples]==list(range(1_110_000_000,1_320_000_000,10_000_000))
     event=dict(value.events)['RESET_PHYSICS_BASELINE_AFTER_SCAN']
     assert event['scan_stamp_ns']==1_050_000_000
     assert event['latest_pre_window_iteration']==10
     assert event['discarded_pair_count']==10
+    discarded=[facts for name,facts in value.events
+        if name=='RESET_PRE_SCAN_ORACLE_PAIR_DISCARDED']
+    assert len(discarded)==1
+    assert discarded[0]['iteration']==11
+    assert discarded[0]['stamp_ns']==1_100_000_000
+    assert discarded[0]['oracle_received_steady_ns']==scan.received_steady_ns-1
+    assert discarded[0]['backend_received_steady_ns']>scan.received_steady_ns
+    assert discarded[0]['scan_received_steady_ns']==scan.received_steady_ns
+    assert discarded[0]['steady_ns']==discarded[0]['backend_received_steady_ns']
 
 
 def test_reset_measurements_do_not_fall_back_to_stale_pairs_if_fresh_pair_absent():

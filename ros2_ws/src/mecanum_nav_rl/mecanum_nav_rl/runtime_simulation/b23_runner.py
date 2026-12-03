@@ -8067,6 +8067,27 @@ class TrainingWorkerIO:
         while self.now() < deadline_ns:
             pair = await self.until(lambda: next((value for value in ingress_physics_pair_snapshot(self.ingress)
                 if value.iteration > last), None), deadline_ns=deadline_ns, phase='fresh reset physics pair')
+            # A physics pair may be completed after this scan even though its
+            # oracle half was received before the scan. This occurs when the
+            # backend status callback is the later half of the join. Such a
+            # pair belongs to the pre-scan window and must not be yielded as
+            # observation0 evidence (nor fail the reset as a malformed fresh
+            # sample). Keep the reset deadline, exact timestamp join and all
+            # freshness limits unchanged; advance only past this identified
+            # pre-window pair and wait for the next pair.
+            oracle_received_ns = pair.oracle_received_steady_ns
+            if (type(oracle_received_ns) is int
+                    and oracle_received_ns < reset_scan.received_steady_ns):
+                last = pair.iteration
+                self.emit('RESET_PRE_SCAN_ORACLE_PAIR_DISCARDED', {
+                    'iteration': int(pair.iteration),
+                    'stamp_ns': int(pair.stamp_ns),
+                    'oracle_received_steady_ns': int(oracle_received_ns),
+                    'backend_received_steady_ns': int(pair.backend_received_steady_ns),
+                    'scan_received_steady_ns': int(reset_scan.received_steady_ns),
+                    'steady_ns': int(self.now()),
+                })
+                continue
             oracle = deserialize_message(pair.oracle_bytes, Odometry)
             status = deserialize_message(pair.backend_bytes, SimulationContactState)
             pose, twist = oracle.pose.pose, oracle.twist.twist
