@@ -1006,6 +1006,27 @@ def native_zero_ingress_is_fresh(now_ns, received_ns, *, max_age_ns):
             and 0 <= now_ns - received_ns <= max_age_ns)
 
 
+def r08_application_freshness(now_ns, native_received_ns, application_received_ns,
+                              *, max_age_ns):
+    """Đo tuổi ingress, tuổi application và độ trễ cho một cặp receipt exact."""
+    if any(type(value) is not int for value in
+            (now_ns, native_received_ns, application_received_ns, max_age_ns)):
+        return {'valid':False,'native_age_ns':None,'application_age_ns':None,
+            'application_latency_ns':None}
+    native_age_ns = now_ns - native_received_ns
+    application_age_ns = now_ns - application_received_ns
+    application_latency_ns = application_received_ns - native_received_ns
+    return {
+        'valid':(max_age_ns > 0
+            and 0 <= application_latency_ns <= max_age_ns
+            and 0 <= native_age_ns <= max_age_ns
+            and 0 <= application_age_ns <= max_age_ns),
+        'native_age_ns':native_age_ns,
+        'application_age_ns':application_age_ns,
+        'application_latency_ns':application_latency_ns,
+    }
+
+
 def commit_b1_with_bounded_thread_handoff(b1, cutoff):
     """Giới hạn thời gian nhường thread chỉ trong B1 commit, rồi khôi phục."""
     import sys
@@ -8540,43 +8561,56 @@ class TrainingWorkerIO:
         # native actuator watchdog.
         from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
         aligned_receipt = aligned['receipt']
+        application_probe = {'rejection':None}
 
         def exact_aligned_zero_application():
-            # Exact native ingress and receive timestamp were already
-            # validated for this receipt when it was selected above.
-            native_receive_ns = aligned['native_receive_ns']
+            application_probe['rejection'] = None
             observed_ns = self.now()
-            native_age_ns = observed_ns - native_receive_ns
-            # A selected receipt cannot become a fresh bind witness once its
-            # native ingress is older than the unchanged 100 ms contract.
-            # Retire only this alignment attempt and seek a newer receipt under
-            # the caller's original absolute deadline; never accept stale state.
-            if native_age_ns < 0:
+            selected_native_receive_ns = aligned['native_receive_ns']
+            selected_application = self.ingress.application_for_receipt(aligned_receipt)
+            if not isinstance(selected_application, dict):
+                application_probe['rejection'] = 'selected_application_missing'
+                selected_native_age_ns = observed_ns - selected_native_receive_ns
+                if selected_native_age_ns > max_native_age_ns:
+                    return {'freshness_expired':True,'receipt':aligned_receipt,
+                        'selected_receipt':aligned_receipt,
+                        'native_receive_ns':selected_native_receive_ns,
+                        'native_age_ns':selected_native_age_ns,
+                        'application':None,'application_age_ns':None,
+                        'application_latency_ns':None}
                 return None
-            if native_age_ns > max_native_age_ns:
-                return {'freshness_expired': True, 'receipt': aligned_receipt,
-                    'native_receive_ns': native_receive_ns,
-                    'native_age_ns': native_age_ns,
-                    'application': self.ingress.application_for_receipt(aligned_receipt)}
-            application = self.ingress.application_for_receipt(aligned_receipt)
-            if not isinstance(application, dict):
+            selected_applied = selected_application.get('state')
+            selected_received_ns = selected_application.get('received_ns')
+            if (selected_applied is None or type(selected_received_ns) is not int
+                    or selected_applied.applied_final_publisher_instance_id
+                        != self.final.publisher_instance_id
+                    or selected_applied.applied_final_publish_sequence
+                        != aligned_receipt.final_publish_sequence
+                    or selected_applied.fault_flags != 0 or selected_applied.paused
+                    or selected_applied.local_zero_override
+                    or selected_applied.backend_instance_id
+                        != self.descriptor['backend_instance_id']
+                    or selected_applied.session_id != self.descriptor['session_id']
+                    or selected_applied.config_hash != self.descriptor['config_hash']
+                    or lifecycle_identity(selected_applied) != aligned_receipt.lifecycle):
+                application_probe['rejection'] = 'selected_application_identity_or_health'
                 return None
-            applied = application.get('state')
-            received_ns = application.get('received_ns')
+            # Keep the selected receipt's exact application as a required fact.
+            # For ongoing freshness, use the latest exact SAFE_STOP application:
+            # bind/admission work may outlive the selected receipt while a newer
+            # zero has already refreshed both native watchdog and backend status.
+            selected_application_freshness = r08_application_freshness(
+                selected_received_ns, selected_native_receive_ns, selected_received_ns,
+                max_age_ns=max_native_age_ns)
+            if not selected_application_freshness['valid']:
+                application_probe['rejection'] = 'selected_application_latency_out_of_bounds'
+                return None
             latest = self.ingress.backend_state
-            if (applied is None or type(received_ns) is not int or latest is None
-                    or aligned_receipt.source is not ReceiptSource.SAFE_STOP
+            if (latest is None or aligned_receipt.source is not ReceiptSource.SAFE_STOP
                     or aligned_receipt.final_publisher_instance_id != self.final.publisher_instance_id
                     or not is_zero_final_receipt_command(aligned_receipt)
                     or aligned_receipt.session_id != self.descriptor['session_id']
                     or aligned_receipt.ingress_config_hash != self.descriptor['config_hash']
-                    or applied.applied_final_publisher_instance_id != self.final.publisher_instance_id
-                    or applied.applied_final_publish_sequence != aligned_receipt.final_publish_sequence
-                    or applied.fault_flags != 0 or applied.paused or applied.local_zero_override
-                    or applied.backend_instance_id != self.descriptor['backend_instance_id']
-                    or applied.session_id != self.descriptor['session_id']
-                    or applied.config_hash != self.descriptor['config_hash']
-                    or lifecycle_identity(applied) != aligned_receipt.lifecycle
                     or latest.fault_flags != 0 or latest.paused or latest.local_zero_override
                     or not latest.applied_receipt_valid
                     or latest.applied_final_publisher_instance_id != self.final.publisher_instance_id
@@ -8585,25 +8619,75 @@ class TrainingWorkerIO:
                     or latest.session_id != self.descriptor['session_id']
                     or latest.config_hash != self.descriptor['config_hash']
                     or lifecycle_identity(latest) != aligned_receipt.lifecycle):
+                application_probe['rejection'] = 'latest_backend_state_identity_or_health'
                 return None
             current_receipt = self.ingress.receipt_for_publication_sequence(
                 latest.applied_final_publish_sequence)
             if (current_receipt is None or current_receipt.source is not ReceiptSource.SAFE_STOP
                     or current_receipt.final_publisher_instance_id != self.final.publisher_instance_id
+                    or current_receipt.lifecycle != aligned_receipt.lifecycle
+                    or current_receipt.session_id != self.descriptor['session_id']
+                    or current_receipt.ingress_config_hash != self.descriptor['config_hash']
+                    or current_receipt.frame_id != 'base_link'
+                    or not current_receipt.admission_valid
                     or not is_zero_final_receipt_command(current_receipt)):
+                application_probe['rejection'] = 'latest_applied_receipt_not_safe_stop_zero'
                 return None
-            application_age_ns = observed_ns - received_ns
-            if application_age_ns < 0:
+            current_application = self.ingress.application_for_receipt(current_receipt)
+            if not isinstance(current_application, dict):
+                application_probe['rejection'] = 'latest_application_missing'
                 return None
-            if application_age_ns > 100_000_000:
-                return {'freshness_expired': True, 'receipt': aligned_receipt,
-                    'native_receive_ns': native_receive_ns,
-                    'native_age_ns': native_age_ns,
-                    'application': application,
-                    'application_age_ns': application_age_ns}
-            return {'receipt': aligned_receipt, 'state': applied,
-                'received_ns': received_ns, 'application': application,
-                'native_receive_ns':native_receive_ns, 'native_age_ns':native_age_ns}
+            current_applied = current_application.get('state')
+            current_received_ns = current_application.get('received_ns')
+            if (current_applied is None or type(current_received_ns) is not int
+                    or current_applied.applied_final_publisher_instance_id
+                        != current_receipt.final_publisher_instance_id
+                    or current_applied.applied_final_publish_sequence
+                        != current_receipt.final_publish_sequence
+                    or current_applied.fault_flags != 0 or current_applied.paused
+                    or current_applied.local_zero_override
+                    or current_applied.backend_instance_id
+                        != self.descriptor['backend_instance_id']
+                    or current_applied.session_id != self.descriptor['session_id']
+                    or current_applied.config_hash != self.descriptor['config_hash']
+                    or lifecycle_identity(current_applied) != current_receipt.lifecycle):
+                application_probe['rejection'] = 'latest_application_identity_or_health'
+                return None
+            current_native_key = (str(current_receipt.final_publisher_instance_id),
+                str(current_receipt.final_publish_sequence),
+                str(current_receipt.source_sequence), str(current_receipt.publish_stamp_ns))
+            current_native = getattr(self, '_native_safe_stop_ingress', {}).get(
+                current_native_key)
+            if (current_native is None and current_receipt.final_publish_sequence
+                    == aligned_receipt.final_publish_sequence):
+                current_native = aligned.get('native_ingress')
+            if current_native is None:
+                current_native = self.native_safe_stop_ingress_for_receipt(current_receipt)
+            if current_native is None:
+                application_probe['rejection'] = 'latest_native_ingress_missing'
+                return None
+            try:
+                current_native_receive_ns = int(current_native['fields']['receive_ns'])
+            except (KeyError, TypeError, ValueError):
+                raise RuntimeError('R08 current SAFE_STOP native ingress timestamp is invalid') from None
+            freshness = r08_application_freshness(observed_ns,
+                current_native_receive_ns, current_received_ns,
+                max_age_ns=max_native_age_ns)
+            if not freshness['valid']:
+                return {'freshness_expired':True,'receipt':current_receipt,
+                    'selected_receipt':aligned_receipt,
+                    'native_receive_ns':current_native_receive_ns,
+                    'native_age_ns':freshness['native_age_ns'],
+                    'application':current_application,
+                    'application_age_ns':freshness['application_age_ns'],
+                    'application_latency_ns':freshness['application_latency_ns']}
+            return {'receipt':current_receipt,'selected_receipt':aligned_receipt,
+                'state':current_applied,'received_ns':current_received_ns,
+                'application':current_application,
+                'native_receive_ns':current_native_receive_ns,
+                'native_age_ns':freshness['native_age_ns'],
+                'application_age_ns':freshness['application_age_ns'],
+                'application_latency_ns':freshness['application_latency_ns']}
 
         previous_probe = None
         def measured_aligned_zero_application():
@@ -8622,6 +8706,7 @@ class TrainingWorkerIO:
                     'probe_wall_ns': completed - started,
                     'native_age_ns': completed - aligned['native_receive_ns'],
                     'application_found': result is not None,
+                    'rejection':application_probe['rejection'],
                     'steady_ns': completed})
             previous_probe = (completed, time.thread_time_ns(), time.process_time_ns())
             return result
@@ -8631,15 +8716,20 @@ class TrainingWorkerIO:
             phase='exact post-cutoff SAFE_STOP application in POLICY bind window',
             poll_interval_s=0.0005)
         if applied_zero.get('freshness_expired'):
+            expired_receipt = applied_zero.get('receipt', aligned_receipt)
+            selected_receipt = applied_zero.get('selected_receipt', aligned_receipt)
             self.emit('POLICY_STEP_BIND_WINDOW_ZERO_RECEIPT_FRESHNESS_EXPIRED', {
-                'source_sequence': aligned_receipt.source_sequence,
-                'final_publish_sequence': aligned_receipt.final_publish_sequence,
+                'source_sequence': expired_receipt.source_sequence,
+                'final_publish_sequence': expired_receipt.final_publish_sequence,
+                'selected_source_sequence': selected_receipt.source_sequence,
+                'selected_final_publish_sequence': selected_receipt.final_publish_sequence,
                 'native_receive_ns': applied_zero['native_receive_ns'],
                 'native_age_ns': applied_zero['native_age_ns'],
                 'application_received_ns': (
                     applied_zero['application'].get('received_ns')
                     if isinstance(applied_zero.get('application'), dict) else None),
                 'application_age_ns': applied_zero.get('application_age_ns'),
+                'application_latency_ns': applied_zero.get('application_latency_ns'),
                 'deadline_ns': deadline_ns,
                 'steady_ns': self.now(),
             })
@@ -8680,8 +8770,10 @@ class TrainingWorkerIO:
                 max_native_age_ns=max_native_age_ns,
                 after_native_ingress=after_native_ingress)
         self.emit('POLICY_STEP_BIND_WINDOW_ZERO_APPLIED', {
-            'source_sequence': aligned_receipt.source_sequence,
-            'final_publish_sequence': aligned_receipt.final_publish_sequence,
+            'source_sequence': applied_zero['receipt'].source_sequence,
+            'final_publish_sequence': applied_zero['receipt'].final_publish_sequence,
+            'selected_source_sequence': aligned_receipt.source_sequence,
+            'selected_final_publish_sequence': aligned_receipt.final_publish_sequence,
             'application_iteration': applied_zero['state'].applied_physics_iteration,
             'application_stamp_ns': (applied_zero['state'].applied_sim_stamp.sec
                 * 1_000_000_000 + applied_zero['state'].applied_sim_stamp.nanosec),

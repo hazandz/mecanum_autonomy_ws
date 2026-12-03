@@ -1480,7 +1480,7 @@ def test_policy_step_waits_for_applied_zero_after_cutoff_when_bind_window_is_too
         episode_generation=1, reset_epoch=2, runtime_generation=3,
         applied_physics_iteration=365, applied_sim_stamp=NS(sec=3,nanosec=650_000_000))
     ingress = NS(receipts=[old], backend_state=status, lifecycle=life,
-        application_for_receipt=lambda receipt: ({'state':applied_state,'received_ns':195}
+        application_for_receipt=lambda receipt: ({'state':applied_state,'received_ns':205}
             if receipt.final_publish_sequence == 3 else None),
         receipt_for_publication_sequence=lambda sequence: aligned if sequence == 3 else None)
     worker.ingress, worker.final = ingress, NS(publisher_instance_id=77,
@@ -1523,7 +1523,7 @@ def test_policy_step_waits_for_applied_zero_after_cutoff_when_bind_window_is_too
             raise AssertionError('eligible native-ingress receipt was not selected')
         assert phase == 'exact post-cutoff SAFE_STOP application in POLICY bind window'
         assert poll_interval_s == 0.0005
-        clock['steady_ns']=200
+        clock['steady_ns']=210
         return predicate()
 
     worker.until=until
@@ -1542,7 +1542,7 @@ def test_policy_step_waits_for_applied_zero_after_cutoff_when_bind_window_is_too
         'exact post-cutoff SAFE_STOP application in POLICY bind window']
     assert result['receipt'] is aligned
     assert result['state'] is applied_state
-    assert result['received_ns'] == 195
+    assert result['received_ns'] == 205
     assert [view.final_publish_sequence for view in ingress.receipts[-2:]] == [2,3]
     assert events[-3][0]=='POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF'
     facts=events[-3][1]
@@ -13290,6 +13290,38 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     assert observed['control_fields']['pending_step_index']==1
     assert next(f for n,f in events if n=='R08_PENDING_BIND_STARTED_AFTER_NATIVE_ZERO_INGRESS')[
         'prior_exact_applied_zero_publish_sequence']==28
+
+
+def test_r08_current_safe_stop_freshness_uses_latest_exact_application():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import r08_application_freshness
+
+    selected_native_ns = 10_000_000
+    selected_applied_ns = 18_000_000
+    after_bind_ack_ns = 111_000_000
+    selected_at_application = r08_application_freshness(
+        selected_applied_ns, selected_native_ns, selected_applied_ns,
+        max_age_ns=100_000_000)
+    selected_at_ack = r08_application_freshness(
+        after_bind_ack_ns, selected_native_ns, selected_applied_ns,
+        max_age_ns=100_000_000)
+
+    latest_native_ns = 40_000_000
+    latest_applied_ns = 48_000_000
+    latest_at_ack = r08_application_freshness(
+        after_bind_ack_ns, latest_native_ns, latest_applied_ns,
+        max_age_ns=100_000_000)
+
+    assert selected_at_application['valid']
+    assert not selected_at_ack['valid'], 'the selected receipt has expired by the ACK'
+    assert latest_at_ack == {
+        'valid':True,
+        'native_age_ns':71_000_000,
+        'application_age_ns':63_000_000,
+        'application_latency_ns':8_000_000,
+    }, 'a later exact SAFE_STOP application refreshes the same healthy identity'
+    assert not r08_application_freshness(
+        after_bind_ack_ns, latest_native_ns, latest_applied_ns + 101_000_000,
+        max_age_ns=100_000_000)['valid']
 
 
 def test_policy_delivery_failure_snapshot_reports_input_binding_without_token_bytes():
