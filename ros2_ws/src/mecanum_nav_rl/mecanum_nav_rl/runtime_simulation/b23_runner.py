@@ -10582,14 +10582,33 @@ class TrainingWorkerIO:
             except Exception:
                 pass
             raise
+        self.emit('POLICY_INPUT_DELIVERY_TIMING', {
+            'step_index': token.step_index,
+            'sample_sequence': target_sample_sequence,
+            'ack_observed_ns': ack.observed_steady_ns,
+            'command_received_ns': getattr(self.safety.local_training, 'command_received', None),
+            'admission_received_ns': getattr(self.safety.local_training, 'noisy_received', None),
+            'steady_ns': self.now(),
+        })
+        if not align_admission_after_scan_boundary and not policy_candidate_published:
+            # The exact post-ACK admission is now in Safety. Issue at this
+            # observed ROS time instead of waiting for another scan phase while
+            # the native 100 ms receipt watchdog is running with the stream
+            # frozen. The immediate production Safety tick below still applies
+            # the unchanged freshness and scan-cutoff checks; when that tick
+            # defers at a cutoff, tick_policy_after_deferred_scan_cutoff waits
+            # for post-cutoff physics time and retries the same selector.
+            await publish_policy_candidate(refresh_stamp=True)
         if r08_bind_alignment:
             from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
-            # Admission is now the exact post-bind token-bound input observed by
-            # Safety. Fence the real SAFE_STOP selector here, not before the
-            # potentially slow application/admission callbacks, then prove its
-            # final zero reached native ingress while the unchanged watchdog
-            # budget is fresh. POLICY issuance follows through the ordinary
-            # selector and receipt path.
+            # Deliver the token-bound candidate while policy_hold is still
+            # closed, then fence the live SAFE_STOP selector. This overlaps
+            # only data delivery with the zero heartbeat; the production
+            # Safety tick below remains the first point where POLICY can issue.
+            self.emit('R08_POLICY_CANDIDATE_READY_BEFORE_ZERO_QUIESCE', {
+                'step_index':token.step_index,
+                'sample_sequence':target_sample_sequence,
+                'steady_ns':self.now()})
             adapter = self.safety.local_training
             adapter.set_stream_enabled(False)
             output = adapter.last_output
@@ -10617,29 +10636,13 @@ class TrainingWorkerIO:
                 phase='R08 post-admission SAFE_STOP native ingress',
                 poll_interval_s=0.0005)
             self.emit('R08_ZERO_STREAM_QUIESCED_AFTER_ADMISSION_ACCEPTED', {
+                'step_index':token.step_index,
                 'sample_sequence':target_sample_sequence,
                 'source_sequence':output.sequence,
                 'final_publish_sequence':latest_zero['final_publish_sequence'],
                 'native_receive_ns':latest_zero['native_receive_ns'],
                 'steady_ns':self.now(),
             })
-        self.emit('POLICY_INPUT_DELIVERY_TIMING', {
-            'step_index': token.step_index,
-            'sample_sequence': target_sample_sequence,
-            'ack_observed_ns': ack.observed_steady_ns,
-            'command_received_ns': getattr(self.safety.local_training, 'command_received', None),
-            'admission_received_ns': getattr(self.safety.local_training, 'noisy_received', None),
-            'steady_ns': self.now(),
-        })
-        if not align_admission_after_scan_boundary and not policy_candidate_published:
-            # The exact post-ACK admission is now in Safety. Issue at this
-            # observed ROS time instead of waiting for another scan phase while
-            # the native 100 ms receipt watchdog is running with the stream
-            # frozen. The immediate production Safety tick below still applies
-            # the unchanged freshness and scan-cutoff checks; when that tick
-            # defers at a cutoff, tick_policy_after_deferred_scan_cutoff waits
-            # for post-cutoff physics time and retries the same selector.
-            await publish_policy_candidate(refresh_stamp=True)
         if require_admission_before_receipt:
             admission_row = await self.wait_r02a_native_admission(
                 sample_sequence=target_sample_sequence,

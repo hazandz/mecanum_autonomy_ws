@@ -13711,8 +13711,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     source=inspect.getsource(TrainingWorkerIO.policy_step)
     assert 'and not r08_bind_alignment' in source
     assert source.index("phase='post-ACK admission delivered to Safety'") \
-        < source.index('R08_ZERO_STREAM_QUIESCED_AFTER_ADMISSION_ACCEPTED') \
-        < source.index('POLICY_INPUT_DELIVERY_TIMING')
+        < source.index('POLICY_INPUT_DELIVERY_TIMING') \
+        < source.index('R08_POLICY_CANDIDATE_READY_BEFORE_ZERO_QUIESCE') \
+        < source.index('R08_ZERO_STREAM_QUIESCED_AFTER_ADMISSION_ACCEPTED')
 
 
 def test_r08_current_safe_stop_freshness_uses_latest_exact_application():
