@@ -10796,6 +10796,42 @@ def test_subscription_keeps_actual_wire_before_decode_and_callback_failure():
     assert events[-1][1]['wire_sha256']==hashlib.sha256(wire).hexdigest()
 
 
+def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash():
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    from rclpy.serialization import serialize_message
+    import hashlib
+
+    value, _ = worker()
+    value._r07c_restart_started_ns = None
+    events = []
+    value.emit = lambda event, facts: events.append((event, facts))
+    message = SimulationContactState()
+    message.applied_receipt_valid = False
+    wire = serialize_message(message)
+    receive = value.observed_callback(
+        SimulationContactState, '/mecanum/local_training/backend_state',
+        lambda _message: 'consumed')
+    assert receive(wire, {'source_timestamp':10,'received_timestamp':20}) == 'consumed'
+    assert not any(name == 'INGRESS_WIRE_RECEIVED' for name, _ in events)
+
+    events.clear()
+    message.applied_receipt_valid = True
+    message.applied_final_publish_sequence = 9
+    message.applied_physics_iteration = 42
+    message.status_sequence = 77
+    wire = serialize_message(message)
+    receive = value.observed_callback(
+        SimulationContactState, '/mecanum/local_training/backend_state',
+        lambda _message: 'consumed')
+    assert receive(wire, {'source_timestamp':10,'received_timestamp':20}) == 'consumed'
+    assert [name for name, _ in events] == ['R08_APPLIED_STATUS_CLOCK_JOIN']
+    facts = events[0][1]
+    assert facts['wire_bytes'] == len(wire)
+    assert facts['wire_sha256'] == hashlib.sha256(wire).hexdigest()
+    assert facts['source_system_ns'] == 10
+    assert facts['dds_received_system_ns'] == 20
+
+
 def test_future_receipt_waits_for_owned_ros_clock_and_keeps_original_receive_age():
     from collections import deque
     from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt

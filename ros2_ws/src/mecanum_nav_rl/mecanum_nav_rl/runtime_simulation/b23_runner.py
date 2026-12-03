@@ -5623,13 +5623,21 @@ class TrainingWorkerIO:
                 raise TypeError('raw subscription did not return serialized bytes')
             wire=bytes(raw)
             received_ns = self.now()
-            self.emit('INGRESS_WIRE_RECEIVED', {'topic':topic,
-                'received_ns':received_ns, 'wire_bytes':len(wire),
-                'wire_sha256':hashlib.sha256(wire).hexdigest(),
-                'message_info':{key:value for key,value in info.items() if type(value) is int}})
+            backend_status_topic = '/mecanum/local_training/backend_state'
+            # The 100 Hz backend status stream is consumed by the exact
+            # physics/application join below. Emitting and hashing a generic
+            # wire event for every status adds synchronous evidence I/O before
+            # the ordered state-machine callback and can build callback age.
+            # For status rows that carry an applied final receipt, retain the
+            # wire hash and DDS clocks in the focused join event instead.
+            if topic != backend_status_topic:
+                self.emit('INGRESS_WIRE_RECEIVED', {'topic':topic,
+                    'received_ns':received_ns, 'wire_bytes':len(wire),
+                    'wire_sha256':hashlib.sha256(wire).hexdigest(),
+                    'message_info':{key:value for key,value in info.items() if type(value) is int}})
             try:
                 message = deserialize_message(wire,message_type)
-                if (topic == '/mecanum/local_training/backend_state'
+                if (topic == backend_status_topic
                         and getattr(message, 'applied_receipt_valid', False)):
                     source_system_ns = info.get('source_timestamp')
                     received_system_ns = info.get('received_timestamp')
@@ -5638,6 +5646,8 @@ class TrainingWorkerIO:
                         'publish_sequence':int(message.applied_final_publish_sequence),
                         'physics_iteration':int(message.applied_physics_iteration),
                         'status_sequence':int(message.status_sequence),
+                        'wire_bytes':len(wire),
+                        'wire_sha256':hashlib.sha256(wire).hexdigest(),
                         'sim_stamp_ns':(
                             int(message.header.stamp.sec)*1_000_000_000
                             + int(message.header.stamp.nanosec)),
