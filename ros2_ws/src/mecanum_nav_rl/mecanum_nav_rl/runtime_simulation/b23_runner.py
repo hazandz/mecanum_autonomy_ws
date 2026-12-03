@@ -10264,12 +10264,11 @@ class TrainingWorkerIO:
                                 'deadline_ns':deadline,'steady_ns':self.now(),
                             })
                             raise TimeoutError('R08 final SAFE_STOP application expired during bind')
-                        # Freeze only after exact application. SAFE_STOP output
-                        # has kept the native watchdog watermark current during
-                        # the join. Post-bind admission and POLICY publication
-                        # still run against the same 100 ms watchdog contract.
-                        adapter.set_stream_enabled(False)
-                        self.emit('R08_ZERO_STREAM_QUIESCED_AFTER_EXACT_APPLICATION', {
+                        # Keep the producer live through the post-bind admission
+                        # join as well. The exact SAFE_STOP application is proven,
+                        # but the native watchdog watermark must remain current
+                        # until Safety has consumed the token-bound admission.
+                        self.emit('R08_EXACT_ZERO_APPLICATION_JOINED_HEARTBEAT_CONTINUES', {
                             'selected_source_sequence':receipt.source_sequence,
                             'selected_publish_sequence':receipt.final_publish_sequence,
                             'selected_native_receive_ns':zero_witness['native_receive_ns'],
@@ -10569,7 +10568,8 @@ class TrainingWorkerIO:
                     and held_prebind is None
                     and close_after_held_receipt is None
                     and not require_admission_before_receipt
-                    and not hold_after_adapter_issuance):
+                    and not hold_after_adapter_issuance
+                    and not r08_bind_alignment):
                 await publish_policy_candidate(refresh_stamp=True)
                 policy_candidate_published = True
         try:
@@ -10587,6 +10587,47 @@ class TrainingWorkerIO:
             except Exception:
                 pass
             raise
+        if r08_bind_alignment:
+            from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
+            # Admission is now the exact post-bind token-bound input observed by
+            # Safety. Fence the real SAFE_STOP selector here, not before the
+            # potentially slow application/admission callbacks, then prove its
+            # final zero reached native ingress while the unchanged watchdog
+            # budget is fresh. POLICY issuance follows through the ordinary
+            # selector and receipt path.
+            adapter = self.safety.local_training
+            adapter.set_stream_enabled(False)
+            output = adapter.last_output
+            life = self.ingress.lifecycle
+            if (output is None or life is None
+                    or output.source != output.SOURCE_SAFE_STOP
+                    or any((output.twist.linear.x, output.twist.linear.y,
+                        output.twist.angular.z))
+                    or lifecycle_identity(output) != lifecycle_identity(life)):
+                raise RuntimeError('R08 post-admission Safety output is not the bound zero')
+
+            def post_admission_zero_native_ingress():
+                self.read_native_input_watermark()
+                direct = r08_native_safe_stop_ingress_for_output(
+                    getattr(self, '_native_safe_stop_ingress', {}),
+                    publisher_id=self.final.publisher_instance_id,
+                    source_sequence=output.sequence)
+                if direct is None or not native_zero_ingress_is_fresh(
+                        self.now(), direct['native_receive_ns'], max_age_ns=100_000_000):
+                    return None
+                return direct
+
+            latest_zero = await self.until(post_admission_zero_native_ingress,
+                deadline_ns=deadline,
+                phase='R08 post-admission SAFE_STOP native ingress',
+                poll_interval_s=0.0005)
+            self.emit('R08_ZERO_STREAM_QUIESCED_AFTER_ADMISSION_ACCEPTED', {
+                'sample_sequence':target_sample_sequence,
+                'source_sequence':output.sequence,
+                'final_publish_sequence':latest_zero['final_publish_sequence'],
+                'native_receive_ns':latest_zero['native_receive_ns'],
+                'steady_ns':self.now(),
+            })
         self.emit('POLICY_INPUT_DELIVERY_TIMING', {
             'step_index': token.step_index,
             'sample_sequence': target_sample_sequence,
