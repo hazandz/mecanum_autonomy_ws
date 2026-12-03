@@ -7283,6 +7283,29 @@ def test_ready_callback_batch_returns_when_no_callback_is_ready():
         now_ns=lambda:0, budget_ns=2_000_000, max_callbacks=64) == 0
 
 
+def test_production_ingress_batch_budget_drains_fresh_sample_backlog():
+    """Keep the production 100 Hz physics/admission callback pump ahead of its queue."""
+    from rclpy.executors import TimeoutException
+    now = {'ns':0}
+    calls = []
+    class Handler:
+        def __call__(self):
+            calls.append(len(calls) + 1)
+            now['ns'] += 1_000_000
+        def exception(self): return None
+        def result(self): return None
+    ready = [Handler() for _ in range(12)]
+    def wait_for_ready_callbacks(*, timeout_sec):
+        assert timeout_sec == 0.
+        if ready: return ready.pop(0), None, None
+        raise TimeoutException()
+    count = spin_ready_callback_batch(
+        NS(wait_for_ready_callbacks=wait_for_ready_callbacks),
+        now_ns=lambda:now['ns'], max_callbacks=64, wait_timeout_s=0.)
+    assert count >= 8
+    assert calls == list(range(1, count + 1))
+
+
 def test_receipt_executor_pump_runs_until_owned_stop_and_propagates_failure():
     import threading
     stop = threading.Event()

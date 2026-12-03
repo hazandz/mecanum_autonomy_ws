@@ -5239,11 +5239,12 @@ def instrument_executor_waits(executor, *, now_ns=time.monotonic_ns,
     return take_snapshot
 
 
-# Limit continuous ingress dispatch to 10% of the 20 ms Safety timer period.
-# A bounded batch avoids leaving reliable DDS samples queued behind a 1 ms
-# sleep after every callback, while preserving regular opportunities for the
-# worker loop and the independent Safety executor thread to run.
-WORKER_CALLBACK_BATCH_BUDGET_NS = 2_000_000
+# Limit continuous ingress dispatch to 40% of the 20 ms Safety timer period.
+# Runtime queue evidence showed the former 2 ms slice let the 100 Hz physics
+# stream trail simulation by more than the unchanged 100 ms native watchdog.
+# Yield between bounded batches so the worker and independent Safety executor
+# still get regular scheduling opportunities.
+WORKER_CALLBACK_BATCH_BUDGET_NS = 8_000_000
 WORKER_CALLBACK_BATCH_MAX = 64
 WORKER_EXECUTOR_WAIT_S = 0.002
 
