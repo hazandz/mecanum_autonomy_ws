@@ -13058,9 +13058,11 @@ async def training_child(path):
         if outcome['completed_ns'] >= descriptor['active_deadline_ns']:
             raise TimeoutError('smoke completed after active deadline')
     except BaseException as exc:
+        import traceback
         primary = repr(exc)
         sink.record('WORKER_PRIMARY_ERROR', {
-            'error': primary, 'cause_chain':exception_cause_chain(exc)})
+            'error': primary, 'cause_chain':exception_cause_chain(exc),
+            'traceback':''.join(traceback.format_exception(exc))[-8192:]})
     finally:
         cleanup_started = time.monotonic_ns()
         cleanup_deadline = min(descriptor['total_deadline_ns'], cleanup_started + 60_000_000_000)
