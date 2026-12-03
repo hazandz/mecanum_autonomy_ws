@@ -13638,9 +13638,9 @@ def test_r08_policy_step_uses_early_pinned_campaign_alignment(tmp_path):
     with pytest.raises(AlignmentReached):
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
     assert {k:observed[k] for k in ('launch','receipt','force','max_age',
-            'forced_tick','early_bind_hook')} == {'launch':(70_000_000, 90_000_000),
-        'receipt':(80_000_000, 99_000_000), 'force':True,
-        'max_age':100_000_000, 'forced_tick':(70_000_000, 90_000_000),
+            'forced_tick','early_bind_hook')} == {'launch':(90_000_000, 99_000_000),
+        'receipt':(90_000_000, 99_000_000), 'force':True,
+        'max_age':100_000_000, 'forced_tick':(90_000_000, 99_000_000),
         'early_bind_hook':True}
     names=[name for name,_ in events]
     assert names.index('R08_ZERO_STREAM_QUIESCED_AFTER_NATIVE_INGRESS') \
