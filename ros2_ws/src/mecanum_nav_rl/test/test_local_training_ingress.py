@@ -1257,6 +1257,47 @@ def test_safety_publication_payload_serialization_does_not_hold_ingress_lock(sou
     assert lock_states == [('cdr', False), ('semantic', False)]
 
 
+def test_safety_publication_serialization_does_not_hold_callback_or_ingress_lock(source, monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as ingress_module
+
+    f = source
+    f.ingress.bind_safety_publisher_gid(bytes(range(24)))
+    state = SafetyState()
+    state.header.frame_id = 'base_link'
+    state.header.stamp = stamp(f.clock.ros)
+    lock_states = []
+    publishes = []
+    original_serialize = ingress_module.serialize_message
+    original_payload = ingress_module.safety_payload_bytes
+
+    def is_locked(lock):
+        if lock.acquire(blocking=False):
+            lock.release()
+            return False
+        return True
+
+    def observe_locks(stage):
+        lock_states.append((stage, f.ingress.lock._is_owned(),
+            is_locked(f.ingress._safety_publication_lock)))
+
+    def checked_serialize(message):
+        if isinstance(message, SafetyState):
+            observe_locks('cdr')
+        return original_serialize(message)
+
+    def checked_payload(message):
+        observe_locks('semantic')
+        return original_payload(message)
+
+    monkeypatch.setattr(ingress_module, 'serialize_message', checked_serialize)
+    monkeypatch.setattr(ingress_module, 'safety_payload_bytes', checked_payload)
+    f.ingress.publish_safety_state(state, publish=publishes.append, source_instance_id=44)
+
+    assert publishes == [state]
+    assert lock_states == [('cdr', False, False), ('semantic', False, False)]
+
+
 def test_receipt_evidence_sink_does_not_block_physics_ingress(source):
     import threading
 

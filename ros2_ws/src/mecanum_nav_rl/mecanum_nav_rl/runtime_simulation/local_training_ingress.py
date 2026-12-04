@@ -982,20 +982,26 @@ class LocalTrainingIngress:
     def publish_safety_state(self, msg, *, publish, source_instance_id):
         """Giữ biên nhận DDS sau publish thật và ghi nhận provenance."""
         started_ns = time.monotonic_ns()
-        publish_started_ns = None
+        prepared = self._prepare_safety_publication(msg, source_instance_id=source_instance_id)
+        preparation_completed_ns = time.monotonic_ns()
         with self._safety_publication_lock:
-            publish_started_ns = time.monotonic_ns()
+            publication_lock_started_ns = time.monotonic_ns()
             publish(msg)
-            self.register_safety_publication(msg, source_instance_id=source_instance_id)
+            publish_completed_ns = time.monotonic_ns()
+            event_facts, lock_timing = self._record_safety_publication(
+                msg, source_instance_id=source_instance_id, prepared=prepared)
+            publication_lock_completed_ns = time.monotonic_ns()
         completed_ns = time.monotonic_ns()
-        lock_hold_ns = completed_ns - started_ns
-        if lock_hold_ns >= 5_000_000:
+        if completed_ns - started_ns >= 5_000_000:
             try:
                 self.emit('SAFETY_STATE_PUBLICATION_SERIALIZATION_HOLD', {
-                    'serialization_lock_hold_ns':lock_hold_ns,
-                    'publish_duration_ns':completed_ns-publish_started_ns,
+                    'serialization_work_ns':preparation_completed_ns-started_ns,
+                    'publication_lock_hold_ns':publication_lock_completed_ns-publication_lock_started_ns,
+                    'publish_duration_ns':publish_completed_ns-publication_lock_started_ns,
+                    'total_duration_ns':completed_ns-started_ns,
                     'started_ns':started_ns,
-                    'publish_started_ns':publish_started_ns,
+                    'publication_lock_started_ns':publication_lock_started_ns,
+                    'publish_started_ns':publication_lock_started_ns,
                     'completed_ns':completed_ns,
                     'shared_ingress_lock_held_during_publish':False,
                     'thread_name':threading.current_thread().name,
@@ -1003,37 +1009,68 @@ class LocalTrainingIngress:
                 })
             except BaseException:
                 pass
+        if lock_timing is not None:
+            self.emit('INGRESS_LOCK_TIMING', lock_timing)
+        self.emit('SAFETY_PUBLICATION_BOUND', event_facts)
 
-    def register_safety_publication(self, msg, *, source_instance_id):
-        """Biên producer nội bộ sau publish thật; không dùng metadata GID không có ở Jazzy."""
+    def _prepare_safety_publication(self, msg, *, source_instance_id):
         from mecanum_nav_rl_interfaces.msg import SafetyState
         import hashlib
         if (not isinstance(msg, SafetyState) or self._safety_publisher_gid is None
                 or source_instance_id != self.safe_stop_source_id or msg.header.frame_id != 'base_link'):
             self._fail('Safety publication producer identity/frame mismatch')
         # CDR/semantic serialization and hashing can take tens of milliseconds
-        # under load. Keep that work outside the shared lock used by physics
-        # ingress; publish_safety_state still serializes this producer against
-        # the matching DDS callback with _safety_publication_lock.
+        # under load. Prepare it before either shared ingress or callback lock.
         raw, semantic = serialize_message(msg), safety_payload_bytes(msg)
-        digest = hashlib.sha256(semantic).hexdigest()
-        raw_digest = hashlib.sha256(raw).hexdigest()
-        raw_hex = raw.hex()
+        return {
+            'semantic':semantic,
+            'semantic_digest':hashlib.sha256(semantic).hexdigest(),
+            'raw_digest':hashlib.sha256(raw).hexdigest(),
+            'raw_hex':raw.hex(),
+        }
+
+    def _record_safety_publication(self, msg, *, source_instance_id, prepared):
+        digest = prepared['semantic_digest']
         publisher_gid = self._safety_publisher_gid
         published_ns = self.now()
-        with self._timed_ingress_lock('safety_publication_registration', {
-                'source_instance_id':int(source_instance_id),
-                'stamp_ns':stamp_ns(msg.header.stamp)}):
+        identity = {'source_instance_id':int(source_instance_id),
+            'stamp_ns':stamp_ns(msg.header.stamp)}
+        wait_started_ns = time.monotonic_ns()
+        self.lock.acquire()
+        acquired_ns = time.monotonic_ns()
+        try:
             if digest not in self._safety_publications:
-                self._safety_publications[digest] = (semantic, published_ns)
+                self._safety_publications[digest] = (prepared['semantic'], published_ns)
             if len(self._safety_publications) > 128:
                 self._safety_publications.popitem(last=False)
             registered_ns = self._safety_publications[digest][1]
+        finally:
+            released_ns = time.monotonic_ns()
+            self.lock.release()
+        wait_ns, hold_ns = acquired_ns-wait_started_ns, released_ns-acquired_ns
+        lock_timing = None
+        if wait_ns >= 5_000_000 or hold_ns >= 5_000_000:
+            lock_timing = {
+                'section':'safety_publication_registration','identity':identity,
+                'lock_wait_started_ns':wait_started_ns,'lock_acquired_ns':acquired_ns,
+                'lock_released_ns':released_ns,'lock_wait_ns':wait_ns,'lock_hold_ns':hold_ns,
+                'thread_name':threading.current_thread().name,
+                'thread_native_id':threading.get_native_id(),
+            }
         event_facts = {'semantic_payload_sha256': digest,
             'payload_encoding':'SafetyState full fields canonical JSON/v1',
-            'payload_sha256':raw_digest,'message_cdr_hex':raw_hex,
+            'payload_sha256':prepared['raw_digest'],'message_cdr_hex':prepared['raw_hex'],
             'source_instance_id': source_instance_id, 'publisher_gid_hex': publisher_gid.hex(),
             'published_ns':registered_ns}
+        return event_facts, lock_timing
+
+    def register_safety_publication(self, msg, *, source_instance_id):
+        """Biên producer nội bộ sau publish thật; không dùng metadata GID không có ở Jazzy."""
+        prepared = self._prepare_safety_publication(msg, source_instance_id=source_instance_id)
+        event_facts, lock_timing = self._record_safety_publication(
+            msg, source_instance_id=source_instance_id, prepared=prepared)
+        if lock_timing is not None:
+            self.emit('INGRESS_LOCK_TIMING', lock_timing)
         self.emit('SAFETY_PUBLICATION_BOUND', event_facts)
 
     def on_safety_state(self, msg):
