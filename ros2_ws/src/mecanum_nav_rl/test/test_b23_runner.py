@@ -8606,17 +8606,21 @@ def test_w1_pause_dispatch_notifier_runs_before_slow_writer_fence():
     receipt.final_command.linear.y = 0.
     receipt.final_command.angular.z = 0.
     notified, ack_order, events = [], [], []
+    clock_ns = [50_000_000]
     application = {'state':NS(applied_receipt_valid=True, local_zero_override=False,
         fault_flags=0, applied_final_publisher_instance_id=55,
         applied_final_publish_sequence=20, applied_physics_iteration=11,
         physics_iteration=11, applied_sim_stamp=NS(sec=1, nanosec=270_000_000),
-        header=NS(stamp=NS(sec=1, nanosec=270_000_000))), 'received_ns':123}
+        header=NS(stamp=NS(sec=1, nanosec=270_000_000))), 'received_ns':0}
     def writer_ack(_timeout):
         ack_order.append(bool(notified))
+        # A redundant second fence would consume the exact application's
+        # unchanged 100 ms freshness budget in the production close path.
+        clock_ns[0] += 45_000_000
         return True
     adapter = NS(last_output=output, set_stream_enabled=lambda _enabled: None,
         node=NS(_accepted_pub=NS(wait_for_all_acked=writer_ack)))
-    io = NS(now=lambda:100, final=NS(publisher_instance_id=55,
+    io = NS(now=lambda:clock_ns[0], final=NS(publisher_instance_id=55,
         latest_publication_for_output=lambda _output:receipt),
         ingress=NS(application_for_receipt=lambda _receipt:application),
         emit=lambda event, facts:events.append((event,facts)),
@@ -8635,6 +8639,8 @@ def test_w1_pause_dispatch_notifier_runs_before_slow_writer_fence():
     assert result.final_publish_sequence == 20
     assert notified == [receipt]
     assert ack_order and all(ack_order), 'W1 callback must start before publisher fence waits'
+    assert len(ack_order) == 1, 'a frozen exact receipt needs only the pre-join writer fence'
+    assert clock_ns[0] - application['received_ns'] <= 100_000_000
 
 
 def test_final_output_drain_keeps_policy_stream_live_until_exact_application():

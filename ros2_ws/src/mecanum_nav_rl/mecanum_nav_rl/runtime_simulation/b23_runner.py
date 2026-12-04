@@ -4213,6 +4213,31 @@ async def drain_final_publication_before_close(
                         or state.applied_final_publish_sequence
                             != current_receipt.final_publish_sequence):
                     raise RuntimeError('latest Safety output lacks exact clean native application')
+            if (output_frozen and current_application is not None
+                    and output_identity(current_output) == output_identity(output)
+                    and current_receipt.final_publish_sequence
+                        == receipt.final_publish_sequence):
+                # freeze_zero() closed the Safety selector under its lock
+                # before this function took the bound output snapshot. The
+                # writer ACK above fences that immutable output, and the exact
+                # receipt-keyed native application below proves it reached the
+                # backend. A second writer ACK cannot reveal a newer output
+                # after the selector lock, but can age this unchanged 100 ms
+                # receipt proof while the world is paused. Return the same
+                # exact proof without weakening its freshness check.
+                io.emit(event_name, {
+                    'source':current_receipt.source,
+                    'source_sequence':current_receipt.sequence,
+                    'final_publish_sequence':current_receipt.final_publish_sequence,
+                    'output_stream_maintained_until_application':True,
+                    'frozen_output_identity_matched_application':True,
+                    'receipt_publish_stamp_ns':stamp_ns(current_receipt.header.stamp),
+                    'application_received_ns':current_application.get('received_ns'),
+                    'writer_fence_count':1,
+                    'exact_application_joined_after_fence':True,
+                    'second_writer_fence_skipped_after_selector_lock':True,
+                    'steady_ns':io.now()})
+                return current_receipt
             if (parallel_quiesced_policy and current_application is not None
                     and quiesced_writer_ack_task is not None):
                 acknowledged = await quiesced_writer_ack_task
