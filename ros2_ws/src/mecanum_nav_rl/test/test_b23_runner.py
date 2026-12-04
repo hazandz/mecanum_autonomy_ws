@@ -627,6 +627,33 @@ def test_delayed_ground_truth_uses_original_dds_receive_steady_timestamp():
     assert "'/mecanum/final_issued_command'" in raw_source
 
 
+def test_production_final_receipt_receiver_passes_original_dds_receive_steady_time(monkeypatch):
+    from collections import deque
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+    from rclpy.serialization import serialize_message
+
+    worker = object.__new__(TrainingWorkerIO)
+    worker.now = lambda:2_000_000_000
+    worker.ros_now = lambda:1_000_000_000
+    worker.emit = lambda _event, _facts: None
+    worker.fault_hooks = ()
+    worker._pending_future_receipts = deque()
+    worker._pending_future_receipts_lock = threading.Lock()
+    worker._receipt_max_age_ns = 500_000_000
+    monkeypatch.setattr(runner_module.time, 'time_ns', lambda:12_000_000_000)
+    message = FinalIssuedCommandReceipt()
+    message.header.stamp.sec = 0
+    message.header.stamp.nanosec = 900_000_000
+    received = []
+    receive = worker.observed_callback(FinalIssuedCommandReceipt,
+        '/mecanum/final_issued_command',
+        lambda _message, *, received_ns: received.append(received_ns))
+
+    receive(serialize_message(message), {'received_timestamp':11_740_000_000})
+
+    assert received == [1_740_000_000]
+
+
 @pytest.mark.parametrize(('callback_steady', 'callback_system', 'dds_received'), [
     (100, 20, 21),  # system clock says the DDS receive is in the future
     (10, 30, 1),    # derived queue age predates this monotonic clock origin
