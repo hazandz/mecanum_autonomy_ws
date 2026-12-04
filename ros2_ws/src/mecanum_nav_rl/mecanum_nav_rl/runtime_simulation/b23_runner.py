@@ -8051,6 +8051,7 @@ class TrainingWorkerIO:
         """Dispatch the one reset pause as soon as native accepts the exact W1 zero."""
         from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
         from mecanum_nav_rl.runtime_simulation.local_training_coordinator import lifecycle_request_fields
+        from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
 
         acceptance = await self.until(
             lambda: self.native_safe_stop_gate_acceptance_for_receipt(receipt),
@@ -8060,7 +8061,71 @@ class TrainingWorkerIO:
         now_ns = self.now()
         if gate_steady_ns > now_ns or now_ns - gate_steady_ns > 100_000_000:
             raise TimeoutError('native W1 receipt acceptance exceeded zero watchdog freshness')
-        budget_ms = min(100, max(0, (deadline_ns - now_ns) // 1_000_000))
+
+        # Pause only after the exact accepted SAFE_STOP application is visible
+        # and ROS time has caught up to its physics stamp. Otherwise the native
+        # pause can freeze /clock one tick behind the already-applied status,
+        # causing the reset validator to (correctly) reject a future proof.
+        # Both joins remain inside the original gate-acceptance watchdog age.
+        application = await self.until(
+            lambda: self.ingress.application_for_receipt(receipt),
+            deadline_ns=min(deadline_ns, gate_steady_ns + 100_000_000),
+            phase='native W1 exact SAFE_STOP application')
+        state = application.get('state') if isinstance(application, dict) else None
+        application_received_ns = application.get('received_ns') if isinstance(application, dict) else None
+        application_stamp_ns = (stamp_ns(state.applied_sim_stamp)
+            if state is not None and getattr(state, 'applied_sim_stamp', None) is not None else None)
+        if (state is None or type(application_received_ns) is not int
+                or application_received_ns < 0
+                or not state.applied_receipt_valid or state.local_zero_override
+                or state.fault_flags != 0
+                or state.applied_final_publisher_instance_id != receipt.final_publisher_instance_id
+                or state.applied_final_publish_sequence != receipt.final_publish_sequence
+                or type(application_stamp_ns) is not int or application_stamp_ns <= 0
+                or type(state.applied_physics_iteration) is not int
+                or state.applied_physics_iteration <= 0):
+            raise RuntimeError('native W1 SAFE_STOP application does not match its exact receipt')
+        now_ns = self.now()
+        if (application_received_ns > now_ns or now_ns - application_received_ns > 100_000_000
+                or now_ns - gate_steady_ns > 100_000_000):
+            raise TimeoutError('native W1 application exceeded zero watchdog freshness')
+        clock_deadline_ns = min(deadline_ns, gate_steady_ns + 100_000_000,
+            application_received_ns + 100_000_000)
+        ros_now_before_wait_ns = self.ros_now()
+        self.emit('W1_APPLICATION_AWAITING_ROS_CLOCK', {
+            'final_publish_sequence':receipt.final_publish_sequence,
+            'source_sequence':receipt.sequence,
+            'application_received_steady_ns':application_received_ns,
+            'application_stamp_ns':application_stamp_ns,
+            'application_physics_iteration':state.applied_physics_iteration,
+            'ros_now_ns':ros_now_before_wait_ns,
+            'clock_lag_ns':max(0, application_stamp_ns-ros_now_before_wait_ns),
+            'gate_age_ns':now_ns-gate_steady_ns,
+            'application_age_ns':now_ns-application_received_ns,
+            'clock_catchup_deadline_ns':clock_deadline_ns,
+            'steady_ns':now_ns})
+        ros_now_ns = await self.until(
+            lambda: (clock if (clock := self.ros_now()) >= application_stamp_ns else None),
+            deadline_ns=clock_deadline_ns,
+            phase='native W1 applied SAFE_STOP ROS clock catch-up')
+        now_ns = self.now()
+        if (now_ns - gate_steady_ns > 100_000_000
+                or now_ns - application_received_ns > 100_000_000
+                or ros_now_ns < application_stamp_ns):
+            raise TimeoutError('native W1 application/clock catch-up exceeded zero watchdog freshness')
+        self.emit('W1_APPLICATION_AND_CLOCK_READY_FOR_PAUSE', {
+            'final_publish_sequence':receipt.final_publish_sequence,
+            'source_sequence':receipt.sequence,
+            'gate_accepted_steady_ns':gate_steady_ns,
+            'application_received_steady_ns':application_received_ns,
+            'application_stamp_ns':application_stamp_ns,
+            'application_physics_iteration':state.applied_physics_iteration,
+            'ros_now_ns':ros_now_ns,
+            'gate_age_ns':now_ns-gate_steady_ns,
+            'application_age_ns':now_ns-application_received_ns,
+            'steady_ns':now_ns})
+        budget_ms = min(100, max(0, (deadline_ns - now_ns) // 1_000_000),
+            max(0, (gate_steady_ns + 100_000_000 - now_ns) // 1_000_000))
         if budget_ms == 0:
             raise TimeoutError('native pause enter has no remaining budget')
         # Keep the established service-response allowance separate from the

@@ -8318,7 +8318,7 @@ def test_w1_pause_dispatch_uses_accepted_receipt_and_preserves_100ms_budget(nati
     from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
 
     receipt = NS(final_publisher_instance_id=55, final_publish_sequence=12,
-        source_sequence=7, publish_stamp_ns=300_000_000)
+        source_sequence=7, sequence=7, publish_stamp_ns=300_000_000)
     ingress = dict(kind='B23_SAFE_STOP_RECEIPT_INGRESS', run_id='B23_TEST',
         fields=dict(publisher='55', key='12', source_sequence='7',
             stamp_ns='300000000', receive_ns='400000000'),
@@ -8328,7 +8328,7 @@ def test_w1_pause_dispatch_uses_accepted_receipt_and_preserves_100ms_budget(nati
             sim_ns='1190000000', source='4', source_sequence='7', steady_ns='999000000'),
         server_leader_pid=777, invocation_id='inv-1')
     path.write_text(json.dumps(ingress) + '\n' + json.dumps(accepted) + '\n')
-    calls, transitions, confirmations = [], [], []
+    calls, transitions, confirmations, ordering = [], [], [], []
     life = SafetyLifecycleState()
     life.episode_generation, life.reset_epoch, life.runtime_generation = 3, 2, 4
     life.sequence = 8
@@ -8341,13 +8341,31 @@ def test_w1_pause_dispatch_uses_accepted_receipt_and_preserves_100ms_budget(nati
     ack = NS(request_bytes=b'pause-request', response_bytes=b'pause-response')
 
     async def transact(operation, **kwargs):
+        ordering.append('pause_request')
         calls.append((operation, kwargs))
         return ack
 
     value.control = NS(transact=transact)
     value.check = lambda **_kwargs: None
     value.deadline_ns = 2_000_000_000
+    application = {'state':NS(applied_receipt_valid=True, local_zero_override=False,
+        fault_flags=0, applied_final_publisher_instance_id=55,
+        applied_final_publish_sequence=12, applied_physics_iteration=11,
+        applied_sim_stamp=NS(sec=1, nanosec=190_000_000)), 'received_ns':1_000_000_000}
+    value.now = lambda:1_000_000_000
+    value.ros_now = lambda:ordering.append('clock_read') or 1_190_000_000
+
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        ordering.append('wait:'+phase)
+        result = predicate()
+        if result is None:
+            raise AssertionError('unexpected wait: '+phase)
+        return result
+
+    value.until = until
     value.ingress = NS(lifecycle=life,
+        application_for_receipt=lambda exact: ordering.append('application_lookup') or
+            (application if exact is receipt else None),
         begin_pause_transition=lambda **kwargs: transitions.append(kwargs),
         confirm_pause_transition=lambda result: confirmations.append(result))
     value.final = NS(publisher_instance_id=55)
@@ -8361,10 +8379,12 @@ def test_w1_pause_dispatch_uses_accepted_receipt_and_preserves_100ms_budget(nati
     assert len(calls) == len(transitions) == len(confirmations) == 1
     assert calls[0][0] == Control.Request.OP_PREPARE_RESET_PAUSE
     assert calls[0][1]['pause_fence_final_publish_sequence'] == 12
-    assert calls[0][1]['pause_enter_budget_ms'] == 100
+    assert calls[0][1]['pause_enter_budget_ms'] == 99
     assert 0 < calls[0][1]['deadline_ns'] <= 1_900_000_000
     assert transitions[0]['final_sequence'] == 12
     assert confirmations == [ack]
+    assert ordering.index('application_lookup') < ordering.index('pause_request')
+    assert ordering.index('clock_read') < ordering.index('pause_request')
 
 
 def test_w1_pause_dispatch_refuses_native_receipt_past_watchdog(native_reader):
@@ -8391,6 +8411,46 @@ def test_w1_pause_dispatch_refuses_native_receipt_past_watchdog(native_reader):
     with pytest.raises(TimeoutError, match='zero watchdog freshness'):
         asyncio.run(value.dispatch_w1_pause_after_native_acceptance(
             receipt, deadline_ns=1_500_000_000, published_ns=800_000_000))
+
+
+def test_w1_pause_dispatch_does_not_freeze_future_application_clock(native_reader):
+    value, path, _record = native_reader
+    receipt = NS(final_publisher_instance_id=55, final_publish_sequence=12,
+        source_sequence=7, sequence=7, publish_stamp_ns=300_000_000)
+    ingress = dict(kind='B23_SAFE_STOP_RECEIPT_INGRESS', run_id='B23_TEST',
+        fields=dict(publisher='55', key='12', source_sequence='7',
+            stamp_ns='300000000', receive_ns='400000000'),
+        server_leader_pid=777, invocation_id='inv-1')
+    accepted = dict(kind='B23_RECEIPT_GATE_RESULT', run_id='B23_TEST',
+        fields=dict(disposition='3', key='12', reason='accepted_once',
+            sim_ns='1190000000', source='4', source_sequence='7', steady_ns='999000000'),
+        server_leader_pid=777, invocation_id='inv-1')
+    path.write_text(json.dumps(ingress) + '\n' + json.dumps(accepted) + '\n')
+    application = {'state':NS(applied_receipt_valid=True, local_zero_override=False,
+        fault_flags=0, applied_final_publisher_instance_id=55,
+        applied_final_publish_sequence=12, applied_physics_iteration=11,
+        applied_sim_stamp=NS(sec=1, nanosec=190_000_000)), 'received_ns':1_000_000_000}
+    value.now = lambda:1_000_000_000
+    value.ros_now = lambda:1_180_000_000
+    value.ingress = NS(application_for_receipt=lambda exact:application)
+    value.control = NS(transact=lambda *_args, **_kwargs:pytest.fail(
+        'native pause must not freeze simulation before ROS clock catches up'))
+    value.final = NS(publisher_instance_id=55)
+    value.fault_hooks = set()
+    value.check = lambda **_kwargs:None
+
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        result = predicate()
+        if result is not None:
+            return result
+        if phase == 'native W1 applied SAFE_STOP ROS clock catch-up':
+            raise TimeoutError('clock did not catch up before unchanged watchdog cutoff')
+        raise AssertionError('unexpected wait: '+phase)
+
+    value.until = until
+    with pytest.raises(TimeoutError, match='clock did not catch up'):
+        asyncio.run(value.dispatch_w1_pause_after_native_acceptance(
+            receipt, deadline_ns=1_500_000_000, published_ns=900_000_000))
 
 
 @pytest.mark.parametrize('key,bad', [('invocation_id', 'inv-2'), ('server_leader_pid', 888)])
