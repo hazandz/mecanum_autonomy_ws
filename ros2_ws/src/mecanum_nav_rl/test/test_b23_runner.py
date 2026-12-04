@@ -14759,6 +14759,9 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
     value.emit=lambda name,facts:events.append((name,facts))
 
     async def return_if_ready(predicate, *, deadline_ns, phase, poll_interval_s=0.002):
+        if phase == 'aligned SAFE_STOP ROS receipt':
+            await asyncio.sleep(0.01)
+            events.append(('ROS_RECEIPT_CALLBACK_DELIVERED', {}))
         if phase == 'post-bind admission prepared during exact zero application':
             value.ingress.last_published_sample_sequence = 11
             value.ingress.frozen_policy_admission_sequence = 11
@@ -14868,6 +14871,9 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
         < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')
     assert names.index('CONTROL_BIND_STARTED') \
         < names.index('PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION')
+    if not receipt_cached:
+        assert names.index('CONTROL_BIND_STARTED') \
+            < names.index('ROS_RECEIPT_CALLBACK_DELIVERED')
     assert names.index('ADMISSION_ARMED') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert names.index('POLICY_PUBLISHER_SENT') \

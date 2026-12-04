@@ -11406,14 +11406,31 @@ class TrainingWorkerIO:
                                 return {'retry_alignment':True, 'selected_receipt':selected,
                                     'native_receive_ns':native_receive_ns}
                         receipt = selected
+                        receipt_task = None
                         if receipt is None:
-                            receipt = await self.until(
+                            # The native plugin has already queued this exact
+                            # SAFE_STOP key. Do not spend its 100 ms watchdog
+                            # budget waiting for the Python ROS observer to
+                            # dispatch the same publication. Start that proof
+                            # wait now and overlap it with B1/native bind; the
+                            # receipt remains mandatory before application or
+                            # admission can be accepted.
+                            self.emit('POLICY_STEP_NATIVE_ZERO_RECEIPT_OBSERVER_WAIT', {
+                                'source_sequence':expected_sequence,
+                                'final_publish_sequence':expected_publish_sequence,
+                                'native_receive_ns':native_receive_ns,
+                                'watchdog_deadline_ns':native_receive_ns + 100_000_000,
+                                'steady_ns':self.now(),
+                            })
+                            receipt_task = asyncio.create_task(self.until(
                                 lambda:self.ingress.receipt_for_publication_sequence(
                                     expected_publish_sequence),
                                 deadline_ns=deadline,
                                 phase='aligned SAFE_STOP ROS receipt',
-                                poll_interval_s=0.0005)
-                        if (receipt.source is not ReceiptSource.SAFE_STOP
+                                poll_interval_s=0.0005))
+                            early_bind['receipt_task'] = receipt_task
+                        if receipt is not None and (
+                                receipt.source is not ReceiptSource.SAFE_STOP
                                 or receipt.final_publisher_instance_id
                                     != self.final.publisher_instance_id
                                 or receipt.source_sequence != expected_sequence
@@ -11422,11 +11439,12 @@ class TrainingWorkerIO:
                                 or receipt.lifecycle != lifecycle_identity(life)
                                 or not is_zero_final_receipt_command(receipt)):
                             raise RuntimeError('aligned native zero lacks its exact ROS receipt')
-                        latest_zero = {'final_publish_sequence':receipt.final_publish_sequence,
-                            'source_sequence':receipt.source_sequence,
+                        latest_zero = {'final_publish_sequence':expected_publish_sequence,
+                            'source_sequence':expected_sequence,
                             'native_receive_ns':native_receive_ns,
                             'native_ingress':direct, 'receipt':receipt}
-                        aligned['receipt'] = receipt
+                        if receipt is not None:
+                            aligned['receipt'] = receipt
                         token = b1.begin_step()
                         barrier = self.ros_now()
                         if barrier <= stamp_ns(self.ingress.lifecycle.barrier_stamp):
@@ -11553,11 +11571,41 @@ class TrainingWorkerIO:
                                 and zero_witness.get('receipt') is not None else None),
                             'steady_ns':started,'ros_ns':barrier,
                         })
+                        async def await_exact_receipt_and_application():
+                            exact_receipt = receipt
+                            if exact_receipt is None:
+                                exact_receipt = await receipt_task
+                            if (exact_receipt.source is not ReceiptSource.SAFE_STOP
+                                    or exact_receipt.final_publisher_instance_id
+                                        != self.final.publisher_instance_id
+                                    or exact_receipt.source_sequence != expected_sequence
+                                    or exact_receipt.final_publish_sequence != expected_publish_sequence
+                                    or exact_receipt.publish_stamp_ns != expected_stamp_ns
+                                    or exact_receipt.lifecycle != lifecycle_identity(life)
+                                    or not is_zero_final_receipt_command(exact_receipt)):
+                                raise RuntimeError(
+                                    'aligned native zero lacks its exact ROS receipt')
+                            self.emit('POLICY_STEP_NATIVE_ZERO_ROS_RECEIPT_OBSERVED', {
+                                'source_sequence':exact_receipt.source_sequence,
+                                'final_publish_sequence':exact_receipt.final_publish_sequence,
+                                'native_receive_ns':native_receive_ns,
+                                'observer_age_ns':self.now() - native_receive_ns,
+                                'watchdog_deadline_ns':native_receive_ns + 100_000_000,
+                                'steady_ns':self.now(),
+                            })
+                            aligned['receipt'] = exact_receipt
+                            exact_zero = await self.await_exact_r08_zero_application(
+                                exact_receipt, deadline_ns=step_deadline,
+                                close_stream=False, prebind_in_flight=True)
+                            return exact_receipt, exact_zero
+
+                        receipt_application_task = None
                         try:
-                            candidate, prepared = await asyncio.gather(
-                                self.await_exact_r08_zero_application(receipt,
-                                    deadline_ns=step_deadline, close_stream=False,
-                                    prebind_in_flight=True), admission_task)
+                            receipt_application_task = asyncio.create_task(
+                                await_exact_receipt_and_application())
+                            (receipt, candidate), prepared = await asyncio.gather(
+                                receipt_application_task, admission_task)
+                            latest_zero['receipt'] = receipt
                         except BaseException:
                             if not bind_task.done():
                                 bind_task.cancel()
@@ -11565,8 +11613,16 @@ class TrainingWorkerIO:
                                 bind_ack_armed_task.cancel()
                             if not admission_task.done():
                                 admission_task.cancel()
+                            if (receipt_application_task is not None
+                                    and not receipt_application_task.done()):
+                                receipt_application_task.cancel()
+                            if receipt_task is not None and not receipt_task.done():
+                                receipt_task.cancel()
                             await asyncio.gather(bind_task, bind_ack_armed_task,
                                 admission_task,
+                                *(tuple([receipt_application_task])
+                                    if receipt_application_task is not None else ()),
+                                *(tuple([receipt_task]) if receipt_task is not None else ()),
                                 return_exceptions=True)
                             raise
                         zero_witness = self.reuse_exact_zero_before_pending_bind(
