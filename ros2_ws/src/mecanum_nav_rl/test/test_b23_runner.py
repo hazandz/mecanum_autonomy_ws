@@ -2501,6 +2501,9 @@ def test_r08_selected_receipt_freshness_expiry_returns_for_realignment():
     assert result['freshness_expired'] is True
     assert result['native_age_ns']==110_000_000
     assert events[-1][0]=='R08_SELECTED_SAFE_STOP_APPLICATION_EXPIRED_BEFORE_JOIN'
+    assert events[-1][1]['last_observation']['rejection'] == (
+        'selected_safe_stop_freshness_expired_before_exact_application_join')
+    assert events[-1][1]['last_observation']['freshness_deadline_ns'] == 190_000_000
     assert worker.ingress.r08_selected_application_callback is None
 
 

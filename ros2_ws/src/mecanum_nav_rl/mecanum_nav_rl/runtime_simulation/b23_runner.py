@@ -10611,6 +10611,17 @@ class TrainingWorkerIO:
             if (native_age_ns < 0 or native_age_ns > 100_000_000
                     or receipt_age_ns < 0 or receipt_age_ns > 100_000_000):
                 if native_age_ns > 100_000_000 or receipt_age_ns > 100_000_000:
+                    last_observation.update(
+                        rejection='selected_safe_stop_freshness_expired_before_exact_application_join',
+                        freshness_deadline_ns=native_receive_ns + 100_000_000,
+                        receipt_deadline_ns=receipt.received_steady_ns + 100_000_000,
+                        application_present=False,
+                        current_backend_status_sequence=(
+                            None if self.ingress.backend_state is None else
+                            self.ingress.backend_state.status_sequence),
+                        current_backend_received_ns=getattr(
+                            self.ingress, 'backend_received_ns', None),
+                    )
                     return {'freshness_expired':True,'receipt':receipt,
                         'selected_receipt':receipt,'native_receive_ns':native_receive_ns,
                         'native_age_ns':native_age_ns,'application':None,
@@ -10693,6 +10704,16 @@ class TrainingWorkerIO:
             if rejected:
                 last_observation['rejection'] = 'current_or_selected_application_state_mismatch'
                 last_observation['rejected_by'] = rejected
+                last_observation['application_received_ns'] = (
+                    None if application is None else application.get('received_ns'))
+                last_observation['application_status_sequence'] = (
+                    None if applied is None else getattr(applied, 'status_sequence', None))
+                last_observation['current_backend_received_ns'] = getattr(
+                    self.ingress, 'backend_received_ns', None)
+                last_observation['current_backend_applied_sequence'] = (
+                    None if state is None else getattr(state, 'applied_final_publish_sequence', None))
+                last_observation['current_backend_zero_override'] = (
+                    None if state is None else getattr(state, 'local_zero_override', None))
                 return None
             last_observation['rejection'] = None
             return {'receipt':receipt,'publication':publication,'application':application,
@@ -10721,6 +10742,7 @@ class TrainingWorkerIO:
                 'final_publish_sequence':receipt.final_publish_sequence,
                 'native_receive_ns':witness['native_receive_ns'],
                 'native_age_ns':witness['native_age_ns'],
+                'last_observation':dict(last_observation),
                 'deadline_ns':deadline_ns,'steady_ns':self.now(),
             })
             return witness
