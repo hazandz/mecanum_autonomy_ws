@@ -241,6 +241,34 @@ def dds_publication_sequence_gap(topic, previous_sequence, message_info, *,
     }
 
 
+def dds_receive_steady_timestamp(*, callback_steady_ns, callback_system_ns,
+                                 dds_received_system_ns):
+    """Translate a DDS system-clock receive stamp to the callback's monotonic clock.
+
+    MessageInfo timestamps share the system clock, while freshness checks use
+    monotonic time. Preserve the measured queue age instead of treating a late
+    executor dispatch as a new sample. Invalid or future DDS stamps fail closed.
+    """
+    values = (callback_steady_ns, callback_system_ns, dds_received_system_ns)
+    if any(type(value) is not int or value < 0 for value in values):
+        raise ValueError('DDS receive clock stamps must be nonnegative integers')
+    if callback_system_ns < dds_received_system_ns:
+        raise ValueError('DDS receive timestamp is later than callback system time')
+    queue_age_ns = callback_system_ns - dds_received_system_ns
+    if queue_age_ns > callback_steady_ns:
+        raise ValueError('DDS queue age predates the local monotonic clock origin')
+    return callback_steady_ns - queue_age_ns
+
+
+def physics_join_gap_with_ingress_window(facts, recent_ingress):
+    """Attach bounded source receive facts only when an exact join fails."""
+    if not isinstance(facts, dict) or not isinstance(recent_ingress, (list, tuple)):
+        raise TypeError('physics join gap evidence requires mapping and bounded records')
+    if len(recent_ingress) > 64 or any(not isinstance(row, dict) for row in recent_ingress):
+        raise ValueError('physics join ingress window exceeds its bounded record contract')
+    return {**facts, 'recent_physics_source_ingress':[dict(row) for row in recent_ingress]}
+
+
 def ros_service_event_evidence(event, received_steady_ns):
     """Record ROS client introspection metadata without changing service behavior."""
     info = event.info
@@ -5658,10 +5686,15 @@ class TrainingWorkerIO:
             self.safety_publisher = self.node.create_publisher(LocalTrainingSafetyInput,
                 '/mecanum/local_training/safety_input', reliable)
             self.policy_publisher = self.node.create_publisher(CommandEnvelope, '/mecanum/cmd_policy', reliable)
+            def emit_ingress_evidence(event, facts):
+                if event == 'PHYSICS_ITERATION_JOIN_GAP':
+                    facts = physics_join_gap_with_ingress_window(facts,
+                        getattr(self, '_physics_source_ingress_recent', ()))
+                self.emit(event, facts)
             self.ingress = LocalTrainingIngress(identity, document['training']['local_training'],
                 final_publisher_id=self.final.publisher_instance_id, policy_source_id=self.policy_source_id,
                 safe_stop_source_id=self.safe_stop_source_id, safety_publish=self._publish_safety_input,
-                emit=self.emit, now_ros_ns=self.ros_now)
+                emit=emit_ingress_evidence, now_ros_ns=self.ros_now)
             self.final.ingress = self.ingress
             for message, topic, callback, qos in (
                 (LaserScan, '/scan', self.ingress.on_scan, sensor_qos),
@@ -5944,7 +5977,7 @@ class TrainingWorkerIO:
                 'quarantined_before_ingress_validation':True})
             return True
 
-        def process(message, wire, received_ns):
+        def process(message, wire, received_ns, *, receive_time_valid=True):
             try:
                 if quarantine_r07c_restart_epoch(message, wire, received_ns):
                     return None
@@ -5994,6 +6027,11 @@ class TrainingWorkerIO:
                             'quarantined_before_ingress_validation':True,
                             'detected_ns':self.now()})
                         return None
+                if (topic in ('/mecanum/internal/ground_truth/odom',
+                        '/mecanum/local_training/backend_state',
+                        '/mecanum/final_issued_command')
+                        and not receive_time_valid):
+                    raise RuntimeError('DDS receive timestamp is unavailable for freshness input')
                 if (topic == '/mecanum/local_training/backend_state'
                         and 'time_only_rollback_after_contact_proof' in getattr(self, 'fault_hooks', ())
                         and self._r07b_rollback_observed is not None
@@ -6134,6 +6172,8 @@ class TrainingWorkerIO:
                     return callback(message, received_ns=received_ns)
                 if topic == '/mecanum/internal/ground_truth/odom':
                     return callback(message, received_steady_ns=received_ns)
+                if topic == '/mecanum/local_training/backend_state':
+                    return callback(message, received_steady_ns=received_ns)
                 return callback(message)
             except BaseException as error:
                 self.emit('INGRESS_CALLBACK_ERROR', {'topic':topic,'error':repr(error),
@@ -6163,6 +6203,21 @@ class TrainingWorkerIO:
             dds_to_callback_ns = (
                 callback_system_ns - received_system_ns
                 if type(received_system_ns) is int else None)
+            ingress_received_ns = received_ns
+            dds_receive_valid = False
+            freshness_topics = (
+                '/mecanum/internal/ground_truth/odom',
+                '/mecanum/local_training/backend_state',
+                '/mecanum/final_issued_command')
+            if topic in freshness_topics:
+                if type(received_system_ns) is int and received_system_ns > 0:
+                    ingress_received_ns = dds_receive_steady_timestamp(
+                        callback_steady_ns=received_ns,
+                        callback_system_ns=callback_system_ns,
+                        dds_received_system_ns=received_system_ns)
+                    dds_receive_valid = True
+            delivery_process = lambda message, raw_wire, steady_ns: process(
+                message, raw_wire, steady_ns, receive_time_valid=dds_receive_valid)
             backend_status_topic = '/mecanum/local_training/backend_state'
             # The 100 Hz backend status stream is consumed by the exact
             # physics/application join below. Emitting and hashing a generic
@@ -6179,6 +6234,73 @@ class TrainingWorkerIO:
                     'dds_to_callback_system_ns':dds_to_callback_ns})
             try:
                 message = deserialize_message(wire,message_type)
+                if topic in ('/mecanum/internal/ground_truth/odom',
+                        '/mecanum/local_training/backend_state'):
+                    recent = getattr(self, '_physics_source_ingress_recent', None)
+                    if recent is None:
+                        from collections import deque
+                        recent = self._physics_source_ingress_recent = deque(maxlen=64)
+                    header = getattr(message, 'header', None)
+                    source_stamp_ns = (None if header is None else
+                        int(header.stamp.sec)*1_000_000_000
+                        + int(header.stamp.nanosec))
+                    recent.append({
+                        'topic':topic,
+                        'source_stamp_ns':source_stamp_ns,
+                        'physics_iteration':getattr(message, 'physics_iteration', None),
+                        'status_sequence':getattr(message, 'status_sequence', None),
+                        'publication_sequence_number':publication_sequence,
+                        'source_timestamp_system_ns':source_system_ns,
+                        'dds_received_system_ns':received_system_ns,
+                        'callback_system_ns':callback_system_ns,
+                        'callback_steady_ns':received_ns,
+                        'dds_receive_steady_ns':ingress_received_ns,
+                        'dds_to_callback_ns':dds_to_callback_ns,
+                        'wire_sha256':hashlib.sha256(wire).hexdigest(),
+                        'thread_name':threading.current_thread().name,
+                        'thread_native_id':threading.get_native_id()})
+                if (topic in ('/mecanum/internal/ground_truth/odom',
+                        '/mecanum/local_training/backend_state')
+                        and type(dds_to_callback_ns) is int
+                        and dds_to_callback_ns >= 10_000_000):
+                    header = getattr(message, 'header', None)
+                    source_stamp_ns = (None if header is None else
+                        int(header.stamp.sec)*1_000_000_000
+                        + int(header.stamp.nanosec))
+                    event = ('ORACLE_DDS_RECEIVE_AGE'
+                        if topic == '/mecanum/internal/ground_truth/odom'
+                        else 'BACKEND_STATUS_DDS_RECEIVE_AGE')
+                    self.emit(event, {
+                        'publication_sequence_number':publication_sequence,
+                        'source_stamp_ns':source_stamp_ns,
+                        'physics_iteration':getattr(message, 'physics_iteration', None),
+                        'status_sequence':getattr(message, 'status_sequence', None),
+                        'source_timestamp_system_ns':source_system_ns,
+                        'dds_received_system_ns':received_system_ns,
+                        'callback_system_ns':callback_system_ns,
+                        'callback_steady_ns':received_ns,
+                        'estimated_dds_received_steady_ns':ingress_received_ns,
+                        'dds_to_callback_system_ns':dds_to_callback_ns,
+                        'wire_sha256':hashlib.sha256(wire).hexdigest()})
+                if (topic == '/mecanum/final_issued_command'
+                        and type(dds_to_callback_ns) is int
+                        and dds_to_callback_ns >= 10_000_000):
+                    self.emit('FINAL_RECEIPT_DDS_RECEIVE_AGE', {
+                        'publication_sequence_number':publication_sequence,
+                        'receipt_source_sequence':int(message.sequence),
+                        'receipt_final_publish_sequence':int(message.final_publish_sequence),
+                        'receipt_source':int(message.source),
+                        'transition_id':str(message.transition_id),
+                        'lifecycle_identity':[int(message.episode_generation),
+                            int(message.reset_epoch),int(message.runtime_generation)],
+                        'source_stamp_ns':int(message.header.stamp.sec)*1_000_000_000
+                            + int(message.header.stamp.nanosec),
+                        'dds_received_system_ns':received_system_ns,
+                        'callback_system_ns':callback_system_ns,
+                        'callback_steady_ns':received_ns,
+                        'estimated_dds_received_steady_ns':ingress_received_ns,
+                        'dds_to_callback_system_ns':dds_to_callback_ns,
+                        'wire_sha256':hashlib.sha256(wire).hexdigest()})
                 if sequence_gap is not None:
                     header = getattr(message, 'header', None)
                     source_stamp_ns = (None if header is None else
@@ -6303,15 +6425,15 @@ class TrainingWorkerIO:
                     with self._pending_future_receipts_lock:
                         queue_behind_pending = bool(pending_receipts)
                         if source_stamp_ns > ros_now_ns or queue_behind_pending:
-                            if received_ns > self.now():
+                            if ingress_received_ns > self.now():
                                 raise ValueError('receipt receive timestamp moved backward')
                             if len(pending_receipts) >= 128:
                                 raise ValueError('future receipt deferral queue capacity exceeded')
                             pending_receipts.append(
-                                (source_stamp_ns, received_ns, process, message, wire))
+                                (source_stamp_ns, ingress_received_ns, delivery_process, message, wire))
                             self.emit('RECEIPT_CLOCK_CATCHUP_DEFERRED', {
                                 'source_stamp_ns':source_stamp_ns, 'observed_ros_now_ns':ros_now_ns,
-                                'received_steady_ns':received_ns, 'deferred_steady_ns':self.now(),
+                                'received_steady_ns':ingress_received_ns, 'deferred_steady_ns':self.now(),
                                 'wire_sha256':hashlib.sha256(wire).hexdigest(),
                                 'reason':('behind_prior_future_receipt' if queue_behind_pending
                                     and source_stamp_ns <= ros_now_ns else 'source_stamp_in_future'),
@@ -6328,13 +6450,13 @@ class TrainingWorkerIO:
                         raise RuntimeError('GroundTruth clock catch-up queue is unavailable')
                     deferred = enqueue_ros_clock_catchup(queue, lock,
                         source_stamp_ns=source_stamp_ns, ros_now_ns=ros_now_ns,
-                        received_steady_ns=received_ns, now_steady_ns=self.now(),
-                        process=process, message=message, wire=wire)
+                        received_steady_ns=ingress_received_ns, now_steady_ns=self.now(),
+                        process=delivery_process, message=message, wire=wire)
                     if deferred is not None:
                         self.emit('ORACLE_CLOCK_CATCHUP_DEFERRED', {
                             'source_stamp_ns':source_stamp_ns,
                             'observed_ros_now_ns':ros_now_ns,
-                            'received_steady_ns':received_ns,
+                            'received_steady_ns':ingress_received_ns,
                             'deferred_steady_ns':self.now(),
                             'wire_sha256':hashlib.sha256(wire).hexdigest(),
                             **deferred,
@@ -6344,7 +6466,7 @@ class TrainingWorkerIO:
                 self.emit('INGRESS_CALLBACK_ERROR', {'topic':topic,'error':repr(error),
                     'wire_sha256':hashlib.sha256(wire).hexdigest(),'detected_ns':self.now()})
                 raise
-            return process(message, wire, received_ns)
+            return delivery_process(message, wire, ingress_received_ns)
         def receive(raw, info):
             started_ns = time.monotonic_ns()
             cpu_started_ns, process_cpu_started_ns = time.thread_time_ns(), time.process_time_ns()

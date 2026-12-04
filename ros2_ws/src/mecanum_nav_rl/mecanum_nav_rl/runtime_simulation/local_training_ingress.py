@@ -475,7 +475,10 @@ class LocalTrainingIngress:
             if type(received) is not int or received < 0:
                 self._fail('oracle receive timestamp invalid')
             raw = serialize_message(msg)
-            received_ros = self.ros_now()
+            # The DDS receive steady time may be backdated from MessageInfo
+            # after executor queue delay. Pair it with the GroundTruth source
+            # ROS stamp, not the later ROS clock sampled when its callback ran.
+            received_ros = stamp
             if msg.header.frame_id != 'world' or msg.child_frame_id != 'base_link':
                 self._fail('oracle frame mismatch')
             if stamp < self._last_gt_stamp:
@@ -622,11 +625,12 @@ class LocalTrainingIngress:
                 'lifecycle': lifecycle_identity(sample.lifecycle),
             })
 
-    def on_backend(self, msg):
+    def on_backend(self, msg, *, received_steady_ns=None):
         pair_evidence = []
         deferred_events = []
         try:
-            result = self._on_backend(msg, pair_evidence, deferred_events)
+            result = self._on_backend(msg, pair_evidence, deferred_events,
+                received_steady_ns=received_steady_ns)
             callback = self.r08_selected_application_callback
             if callback is not None:
                 callback(msg)
@@ -637,15 +641,19 @@ class LocalTrainingIngress:
             for event, facts in pair_evidence:
                 self.emit(event, facts)
 
-    def _on_backend(self, msg, pair_evidence, deferred_events):
+    def _on_backend(self, msg, pair_evidence, deferred_events, *,
+            received_steady_ns=None):
         if not isinstance(msg, SimulationContactState):
             self._fail('backend state type mismatch')
         with self._timed_ingress_lock('backend_status', {
                 'status_sequence':int(msg.status_sequence),
                 'physics_iteration':int(msg.physics_iteration),
                 'stamp_ns':stamp_ns(msg.header.stamp)}):
-            raw, received = serialize_message(msg), self.now()
-            received_ros = self.ros_now()
+            raw = serialize_message(msg)
+            received = self.now() if received_steady_ns is None else received_steady_ns
+            if type(received) is not int or received < 0 or received > self.now():
+                self._fail('backend receive timestamp is invalid')
+            received_ros = stamp_ns(msg.header.stamp)
             self._record_receive_clock(received, received_ros)
             if (msg.schema_version != msg.SCHEMA_VERSION or msg.session_id != self.identity.session_id
                     or msg.config_hash != self.identity.config_hash
@@ -860,7 +868,7 @@ class LocalTrainingIngress:
                 received_ns = self.now()
             if type(received_ns) is not int or received_ns > self.now():
                 self._fail('receipt receive timestamp is invalid')
-            self._record_receive_clock(received_ns, self.ros_now())
+            self._record_receive_clock(received_ns, published_ns)
             is_policy = msg.source == msg.SOURCE_POLICY
             if msg.source not in (msg.SOURCE_POLICY, msg.SOURCE_SAFE_STOP):
                 self._fail('receipt source not allowed in LOCAL_TRAINING')

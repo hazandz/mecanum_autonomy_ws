@@ -53,12 +53,19 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     spin_backend_status_executor_until_stopped,
     node_is_owned_by_worker_executor,
     enqueue_ros_clock_catchup,
+    dds_receive_steady_timestamp,
+    physics_join_gap_with_ingress_window,
     ingress_receipt_snapshot, ingress_physics_pair_snapshot,
     instrument_executor_waits,
     r08_final_callback_diagnostic,
     is_zero_final_receipt_command,
     b23_local_training_receipt_qos,
 )
+
+
+def raw_dds_message_info(monkeypatch, system_ns=1_000_000_000):
+    monkeypatch.setattr(runner_module.time, 'time_ns', lambda:system_ns)
+    return {'source_timestamp':system_ns, 'received_timestamp':system_ns}
 
 
 def test_final_receipt_zero_check_reads_twist_axes_not_message_truthiness():
@@ -595,6 +602,53 @@ def test_ground_truth_subscription_uses_dedicated_executor_node():
         and isinstance(node.value, ast.Name) and node.value.id == 'self'
         and node.attr == 'oracle_executor_thread'
         for node in ast.walk(initializer))
+
+
+def test_delayed_ground_truth_uses_original_dds_receive_steady_timestamp():
+    # MessageInfo timestamps use system time; translate the measured queue age
+    # into the local monotonic clock before the production ingress sees it.
+    assert dds_receive_steady_timestamp(
+        callback_steady_ns=2_000_000_000,
+        callback_system_ns=12_000_000_000,
+        dds_received_system_ns=11_740_000_000) == 1_740_000_000
+    source = Path(runner_module.__file__).read_text()
+    tree = ast.parse(source)
+    worker = next(node for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == 'TrainingWorkerIO')
+    observed = next(node for node in worker.body
+        if isinstance(node, ast.FunctionDef) and node.name == 'observed_callback')
+    raw_receiver = next(node for node in ast.walk(observed)
+        if isinstance(node, ast.FunctionDef) and node.name == 'receive_unmeasured')
+    raw_source = ast.get_source_segment(source, raw_receiver)
+    assert 'dds_receive_steady_timestamp(' in raw_source
+    assert "'received_timestamp'" in raw_source
+    assert 'return delivery_process(message, wire, ingress_received_ns)' in raw_source
+    assert "'/mecanum/local_training/backend_state'" in raw_source
+    assert "'/mecanum/final_issued_command'" in raw_source
+
+
+@pytest.mark.parametrize(('callback_steady', 'callback_system', 'dds_received'), [
+    (100, 20, 21),  # system clock says the DDS receive is in the future
+    (10, 30, 1),    # derived queue age predates this monotonic clock origin
+    (-1, 30, 1),    # invalid monotonic stamp
+])
+def test_dds_receive_steady_timestamp_fails_closed_for_unusable_clocks(
+        callback_steady, callback_system, dds_received):
+    with pytest.raises(ValueError):
+        dds_receive_steady_timestamp(callback_steady_ns=callback_steady,
+            callback_system_ns=callback_system,
+            dds_received_system_ns=dds_received)
+
+
+def test_physics_join_gap_carries_only_bounded_source_ingress_context():
+    base = {'expected_iteration':205, 'received_iteration':220}
+    recent = [{'topic':'/mecanum/internal/ground_truth/odom',
+        'physics_iteration':None, 'source_stamp_ns':2_040_000_000,
+        'publication_sequence_number':204}]
+    result = physics_join_gap_with_ingress_window(base, recent)
+    assert result == {**base, 'recent_physics_source_ingress':recent}
+    with pytest.raises(ValueError, match='bounded record contract'):
+        physics_join_gap_with_ingress_window(base, [{}] * 65)
 
 
 def test_oracle_clock_catchup_queue_preserves_order_and_original_receive_age():
@@ -2151,7 +2205,7 @@ def test_local_training_ingress_dispatches_r08_application_hook_after_state_call
     events=[]
     ingress.now=lambda:10
     ingress.emit=lambda name,facts:events.append((name,facts))
-    ingress._on_backend=lambda _msg,pair_evidence,_deferred_events: (
+    ingress._on_backend=lambda _msg,pair_evidence,_deferred_events,**_kwargs: (
         events.append(('backend_state_updated',{})), 'processed')[1]
     ingress.r08_selected_application_callback=lambda _msg:events.append(
         ('selected_application_callback',{}))
@@ -4636,7 +4690,7 @@ def test_r07b_replacement_query_uses_real_control_session_before_terminal_inhibi
     assert len(client.requests) == 2
 
 
-def test_r07b_callback_records_replacement_status_and_expected_future_receipt_without_killing_pump():
+def test_r07b_callback_records_replacement_status_and_expected_future_receipt_without_killing_pump(monkeypatch):
     from mecanum_nav_rl_interfaces.msg import SimulationContactState, FinalIssuedCommandReceipt
     from rclpy.serialization import serialize_message
     worker = object.__new__(TrainingWorkerIO)
@@ -4665,7 +4719,7 @@ def test_r07b_callback_records_replacement_status_and_expected_future_receipt_wi
     status.actuator_inhibited = True
     result = worker.observed_callback(SimulationContactState,
         '/mecanum/local_training/backend_state', lambda _: pytest.fail('old ingress must remain pinned'))(
-            serialize_message(status), {})
+            serialize_message(status), raw_dds_message_info(monkeypatch))
     assert result.backend_instance_id == 202
     assert worker._r07b_replacement_backend_statuses[0]['backend_instance_id'] == 202
     assert events[-1][0] == 'B23_R07B_REPLACEMENT_BACKEND_STATUS'
@@ -4704,7 +4758,7 @@ def test_r07b_callback_records_replacement_status_and_expected_future_receipt_wi
         worker.observed_callback(FinalIssuedCommandReceipt,
             '/mecanum/final_issued_command',
             lambda _, **_kwargs: (_ for _ in ()).throw(ValueError('unrelated receipt failure')))(
-                serialize_message(receipt), {})
+                serialize_message(receipt), raw_dds_message_info(monkeypatch))
 
 
 def test_r07b_quarantines_deferred_receipts_when_clock_epoch_rolls_back():
@@ -4747,7 +4801,7 @@ def test_r07b_quarantines_deferred_receipts_when_clock_epoch_rolls_back():
     assert facts['max_original_receive_age_ns'] == 500_000_000
 
 
-def test_r07c_callback_records_replacement_backend_without_fault_hook():
+def test_r07c_callback_records_replacement_backend_without_fault_hook(monkeypatch):
     from mecanum_nav_rl_interfaces.msg import SimulationContactState
     from rclpy.serialization import serialize_message
 
@@ -4771,8 +4825,8 @@ def test_r07c_callback_records_replacement_backend_without_fault_hook():
 
     result = worker.observed_callback(SimulationContactState,
         '/mecanum/local_training/backend_state',
-        lambda message: (callback_calls.append(message), message)[1])(
-            serialize_message(status), {})
+        lambda message, **_kwargs: (callback_calls.append(message), message)[1])(
+            serialize_message(status), raw_dds_message_info(monkeypatch))
 
     assert callback_calls == []
     assert result.backend_instance_id == 202
@@ -4781,7 +4835,7 @@ def test_r07c_callback_records_replacement_backend_without_fault_hook():
     assert events[-1][0] == 'B23_R07C_REPLACEMENT_BACKEND_STATUS'
 
 
-def test_r07b_callback_records_and_drops_only_the_rollback_oracle_sample():
+def test_r07b_callback_records_and_drops_only_the_rollback_oracle_sample(monkeypatch):
     from collections import deque
     from nav_msgs.msg import Odometry
     from rclpy.serialization import serialize_message
@@ -4824,10 +4878,10 @@ def test_r07b_callback_records_and_drops_only_the_rollback_oracle_sample():
         worker.observed_callback(Odometry,
             '/mecanum/internal/ground_truth/odom',
             lambda _, **_kwargs: (_ for _ in ()).throw(ValueError('unrelated oracle failure')))(
-                serialize_message(oracle), {})
+                serialize_message(oracle), raw_dds_message_info(monkeypatch))
 
 
-def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingress():
+def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingress(monkeypatch):
     from collections import OrderedDict, deque
     from nav_msgs.msg import Odometry
     from rclpy.serialization import serialize_message
@@ -4902,8 +4956,8 @@ def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingres
     callback_calls = []
     result = worker.observed_callback(SimulationContactState,
         '/mecanum/local_training/backend_state',
-        lambda message: (callback_calls.append(message), message)[1])(
-            serialize_message(current), {})
+        lambda message, **_kwargs: (callback_calls.append(message), message)[1])(
+            serialize_message(current), raw_dds_message_info(monkeypatch))
 
     assert result.backend_instance_id == 12
     assert len(callback_calls) == 1
@@ -4924,7 +4978,8 @@ def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingres
         'request_baseline_ns':359_000_000}
     worker.observed_callback(SimulationContactState,
         '/mecanum/local_training/backend_state',
-        lambda message: message)(serialize_message(current), {})
+        lambda message, **_kwargs: message)(serialize_message(current),
+            raw_dds_message_info(monkeypatch))
     assert worker._r07b_pair_epoch_reset is False
     assert sum(name == 'B23_R07B_PHYSICS_PAIR_EPOCH_RESET' for name, _facts in events) == 1
 
@@ -6528,8 +6583,10 @@ def test_r04a_next_policy_slot_requires_safety_rejection_and_no_commit_or_receip
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
         and node.func.id == 'LocalTrainingIngress')
     emitter_arg = next(item.value for item in ingress_call.keywords if item.arg == 'emit')
-    assert (isinstance(emitter_arg, ast.Attribute) and emitter_arg.attr == 'emit'
-        and isinstance(emitter_arg.value, ast.Name) and emitter_arg.value.id == 'self')
+    assert isinstance(emitter_arg, ast.Name) and emitter_arg.id == 'emit_ingress_evidence'
+    assert any(isinstance(node, ast.FunctionDef) and node.name == 'emit_ingress_evidence'
+        for node in ast.walk(constructor))
+    assert 'physics_join_gap_with_ingress_window' in inspect.getsource(TrainingWorkerIO.__init__)
     receipt = FinalIssuedCommandReceipt()
     receipt.source = FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
     receipt.source_instance_id = 70
@@ -11505,7 +11562,7 @@ def test_subscription_keeps_actual_wire_before_decode_and_callback_failure():
     assert events[-1][1]['wire_sha256']==hashlib.sha256(wire).hexdigest()
 
 
-def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash():
+def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash(monkeypatch):
     from mecanum_nav_rl_interfaces.msg import SimulationContactState
     from rclpy.serialization import serialize_message
     import hashlib
@@ -11522,7 +11579,7 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash():
     wire = serialize_message(message)
     receive = value.observed_callback(
         SimulationContactState, '/mecanum/local_training/backend_state',
-        lambda _message: 'consumed')
+        lambda _message, **_kwargs: 'consumed')
     received_system_ns = time.time_ns()
     assert receive(wire, {'source_timestamp':received_system_ns-1,
         'received_timestamp':received_system_ns}) == 'consumed'
@@ -11538,7 +11595,7 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash():
     value.ingress.r08_selected_application_sequence = 8
     receive = value.observed_callback(
         SimulationContactState, '/mecanum/local_training/backend_state',
-        lambda _message: 'consumed')
+        lambda _message, **_kwargs: 'consumed')
     received_system_ns = time.time_ns()
     assert receive(wire, {'source_timestamp':received_system_ns-1,
         'received_timestamp':received_system_ns}) == 'consumed'
@@ -11548,7 +11605,7 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash():
     value.ingress.r08_selected_application_sequence = 9
     receive = value.observed_callback(
         SimulationContactState, '/mecanum/local_training/backend_state',
-        lambda _message: 'consumed')
+        lambda _message, **_kwargs: 'consumed')
     received_system_ns = time.time_ns()
     assert receive(wire, {'source_timestamp':received_system_ns-1,
         'received_timestamp':received_system_ns}) == 'consumed'
@@ -11560,7 +11617,7 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash():
     assert facts['dds_received_system_ns'] == received_system_ns
 
 
-def test_future_receipt_waits_for_owned_ros_clock_and_keeps_original_receive_age():
+def test_future_receipt_waits_for_owned_ros_clock_and_keeps_original_receive_age(monkeypatch):
     from collections import deque
     from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
     from rclpy.serialization import serialize_message
@@ -11585,7 +11642,7 @@ def test_future_receipt_waits_for_owned_ros_clock_and_keeps_original_receive_age
 
     receive = value.observed_callback(FinalIssuedCommandReceipt,
         '/mecanum/final_issued_command', consume)
-    assert receive(wire, {}) is None
+    assert receive(wire, raw_dds_message_info(monkeypatch)) is None
     assert delivered == [] and len(value._pending_future_receipts) == 1
     assert events[-1][0] == 'RECEIPT_CLOCK_CATCHUP_DEFERRED'
     assert events[-1][1]['received_steady_ns'] == received_ns
@@ -11596,7 +11653,7 @@ def test_future_receipt_waits_for_owned_ros_clock_and_keeps_original_receive_age
     assert not value._pending_future_receipts
 
 
-def test_receipt_after_future_receipt_stays_behind_it_until_fifo_drain():
+def test_receipt_after_future_receipt_stays_behind_it_until_fifo_drain(monkeypatch):
     """A caught-up newer receipt cannot overtake an older clock-deferred one."""
     from collections import deque
     from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
@@ -11626,14 +11683,15 @@ def test_receipt_after_future_receipt_stays_behind_it_until_fifo_drain():
         '/mecanum/final_issued_command', consume)
     first = receipt(29, 1_010_000_000)
     first_received_ns = clock.ns
-    assert receive(serialize_message(first), {}) is None
+    dds_info = raw_dds_message_info(monkeypatch)
+    assert receive(serialize_message(first), dds_info) is None
     assert delivered == [] and len(value._pending_future_receipts) == 1
 
     # The source clock catches up past receipt 30 before the pump drains 29.
     ros_now[0] = 1_020_000_000
     second = receipt(30, 1_020_000_000)
     second_received_ns = clock.ns
-    assert receive(serialize_message(second), {}) is None
+    assert receive(serialize_message(second), dds_info) is None
     assert delivered == [] and len(value._pending_future_receipts) == 2
     assert events[-1][0] == 'RECEIPT_CLOCK_CATCHUP_DEFERRED'
     assert events[-1][1]['reason'] == 'behind_prior_future_receipt'
@@ -11643,7 +11701,7 @@ def test_receipt_after_future_receipt_stays_behind_it_until_fifo_drain():
     assert not value._pending_future_receipts
 
 
-def test_future_receipt_deferral_expires_at_original_freshness_budget():
+def test_future_receipt_deferral_expires_at_original_freshness_budget(monkeypatch):
     from collections import deque
     from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
     from rclpy.serialization import serialize_message
@@ -11660,14 +11718,14 @@ def test_future_receipt_deferral_expires_at_original_freshness_budget():
     message.final_publish_sequence = 7
     receive = value.observed_callback(FinalIssuedCommandReceipt,
         '/mecanum/final_issued_command', lambda _msg, **_kwargs: pytest.fail('future receipt dispatched'))
-    assert receive(serialize_message(message), {}) is None
+    assert receive(serialize_message(message), raw_dds_message_info(monkeypatch)) is None
     clock.ns += 500_000_001
     with pytest.raises(TimeoutError, match='original B1 receipt freshness age'):
         value._deliver_future_receipts_after_clock()
     assert events[-1][0] == 'RECEIPT_CLOCK_CATCHUP_EXPIRED'
 
 
-def test_r06c_withholds_receipt_only_from_b1_after_real_ingress_callback():
+def test_r06c_withholds_receipt_only_from_b1_after_real_ingress_callback(monkeypatch):
     from collections import deque
     from threading import Lock
     from rclpy.serialization import serialize_message
@@ -11702,7 +11760,7 @@ def test_r06c_withholds_receipt_only_from_b1_after_real_ingress_callback():
     wire=serialize_message(message)
     receive=value.observed_callback(FinalIssuedCommandReceipt,
         '/mecanum/final_issued_command',production_receipt_consumer)
-    returned=receive(wire,{})
+    returned=receive(wire,raw_dds_message_info(monkeypatch))
 
     assert delivered==[26]
     assert returned is receipt_views[26]

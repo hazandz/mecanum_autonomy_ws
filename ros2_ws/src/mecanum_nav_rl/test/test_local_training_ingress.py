@@ -140,6 +140,30 @@ def test_ground_truth_clock_catchup_keeps_original_receive_timestamp(source):
     assert event['steady_ns'] == original_received_ns
 
 
+def test_backend_physics_pair_keeps_original_dds_receive_timestamp(source):
+    f = source
+    f.ingress.on_ground_truth(f.gt())
+    backend = f.backend(iteration=1, sequence=1)
+    original_received_ns = f.clock.steady - 5_000_000
+
+    f.ingress.on_backend(backend, received_steady_ns=original_received_ns)
+
+    pair = f.ingress.physics_pairs[-1]
+    assert pair.backend_received_steady_ns == original_received_ns
+    assert f.ingress.ros_time_at_receive(original_received_ns) == f.clock.ros
+
+
+def test_final_receipt_pairs_original_receive_time_with_source_ros_stamp(source):
+    f = source
+    receipt = f.receipt()
+    original_received_ns = f.clock.steady - 5_000_000
+
+    accepted = f.ingress.on_receipt(receipt, received_ns=original_received_ns)
+
+    assert accepted.received_steady_ns == original_received_ns
+    assert f.ingress.ros_time_at_receive(original_received_ns) == f.clock.ros
+
+
 def test_duplicate_unpaused_backend_stamp_keeps_both_status_identities(source):
     f = source
     first = f.backend(iteration=283, sequence=1975)
@@ -292,6 +316,25 @@ def test_pending_ack_requires_new_sample_before_build_and_publish(source):
     assert not hasattr(value, 'pose')
 
 
+def test_dds_queue_delay_still_expires_safety_admission_at_receive_freshness_limit(source):
+    f = source; ingress = f.ingress
+    ingress.on_ground_truth(f.gt())
+    ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
+    pending = f.ack(Control.Request.OP_BIND_PENDING_STEP, 2)
+    ingress.arm_pending(pending)
+    f.advance(261_000_000)
+    stale_receive_ns = pending.observed_steady_ns + 1
+
+    ingress.on_ground_truth(f.gt(), received_steady_ns=stale_receive_ns)
+
+    assert not f.sent
+    rejected = next(data for event, data in f.events
+        if event == 'ADMISSION_SAMPLE_REJECTED'
+        and data.get('reason') == 'stale dual-clock freshness while admission is open')
+    assert rejected['steady_age_ns'] == f.clock.steady - stale_receive_ns
+    assert rejected['max_age_ns'] == 250_000_000
+
+
 def test_pending_admission_can_freeze_atomically_on_first_post_ack_sample(source):
     f = source; ingress = f.ingress
     ingress.on_ground_truth(f.gt())
@@ -411,6 +454,7 @@ def test_stale_sensor_during_policy_open_is_rejected_and_ingress_recovers(source
     assert rejected[0][1]['ros_age_ns'] > rejected[0][1]['max_age_ns']
     assert rejected[0][1]['steady_age_ns'] <= rejected[0][1]['max_age_ns']
 
+    f.advance(1)
     fresh = f.ingress.on_ground_truth(f.gt())
     assert fresh is not None
     assert len(f.sent) == sent_before_stale + 1
@@ -449,8 +493,30 @@ def test_physics_pair_uses_exact_source_stamp_and_real_status_iteration(source, 
 def test_status_cannot_supply_or_invent_oracle_iteration(source):
     f = source
     f.ingress.on_ground_truth(f.gt())
+    f.clock.steady += 1
     f.ingress.on_backend(f.backend(f.clock.ros + 1))
     assert not f.ingress.physics_pairs
+
+
+def test_exact_physics_join_fails_closed_when_oracle_iteration_is_absent(source):
+    f = source
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.on_backend(f.backend(iteration=1, sequence=1))
+    f.advance()
+    f.ingress.on_backend(f.backend(iteration=2, sequence=2))
+    f.advance()
+    f.ingress.on_backend(f.backend(iteration=3, sequence=3))
+
+    with pytest.raises(ValueError, match='physics iteration missing or gap'):
+        f.ingress.on_ground_truth(f.gt())
+
+    gap = next(data for event, data in f.events
+        if event == 'PHYSICS_ITERATION_JOIN_GAP')
+    assert gap['expected_iteration'] == 2
+    assert gap['last_joined_iteration'] == 1
+    assert gap['received_iteration'] == 3
+    assert gap['pending_backend_stamps_ns'] == [1_010_000_000]
+    assert gap['pending_oracle_stamps_ns'] == []
 
 
 def test_receipt_replay_keeps_original_bytes_receive_time_and_sequence(source):
