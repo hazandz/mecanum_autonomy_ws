@@ -2207,6 +2207,22 @@ def test_r08_forced_zero_tick_is_once_in_early_post_cutoff_window():
         window_ns=window) is None
 
 
+def test_r08_forced_tick_compensates_safety_clock_lead_without_changing_acceptance():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import (
+        R08_POLICY_BIND_WINDOW_NS, policy_bind_forced_tick_schedule_window,
+    )
+
+    assert R08_POLICY_BIND_WINDOW_NS == (25_000_000, 35_000_000)
+    assert policy_bind_forced_tick_schedule_window(
+        R08_POLICY_BIND_WINDOW_NS, 20_000_000, 100_000_000) == (
+            45_000_000, 55_000_000)
+    assert policy_bind_forced_tick_schedule_window(
+        R08_POLICY_BIND_WINDOW_NS, 0, 100_000_000) == R08_POLICY_BIND_WINDOW_NS
+    with pytest.raises(ValueError, match='clock-phase inputs'):
+        policy_bind_forced_tick_schedule_window(
+            R08_POLICY_BIND_WINDOW_NS, 70_000_000, 100_000_000)
+
+
 def test_r08_alignment_realignment_preserves_forced_safe_stop_tick_window():
     import inspect
     import re

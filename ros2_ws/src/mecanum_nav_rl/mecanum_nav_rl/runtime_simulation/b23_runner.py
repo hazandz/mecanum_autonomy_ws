@@ -2175,6 +2175,28 @@ def policy_bind_forced_safe_stop_tick_window(ros_ns, target_cutoff_ns, period_ns
     return current_window if window_ns[0] <= remaining_ns <= window_ns[1] else None
 
 
+def policy_bind_forced_tick_schedule_window(acceptance_window_ns, safety_clock_lead_ns,
+        period_ns):
+    """Schedule a real Safety tick early by the measured Safety/worker ROS-clock lead.
+
+    The emitted receipt is stamped by Safety's node clock. The worker's clock
+    callback can lag that clock, so scheduling a tick at the receipt acceptance
+    phase can publish one Safety tick later and miss the same cutoff window.
+    This shifts only the internal tick trigger; receipt acceptance bounds stay
+    unchanged.
+    """
+    if (not isinstance(acceptance_window_ns, (tuple, list))
+            or len(acceptance_window_ns) != 2
+            or any(type(value) is not int or value < 0 for value in acceptance_window_ns)
+            or acceptance_window_ns[0] > acceptance_window_ns[1]
+            or type(safety_clock_lead_ns) is not int or safety_clock_lead_ns < 0
+            or type(period_ns) is not int or period_ns <= 0
+            or acceptance_window_ns[1] + safety_clock_lead_ns >= period_ns):
+        raise ValueError('forced tick clock-phase inputs are invalid')
+    return (acceptance_window_ns[0] + safety_clock_lead_ns,
+        acceptance_window_ns[1] + safety_clock_lead_ns)
+
+
 def r05_contact_coverage_mask_event(path):
     """Poll the delayed native event without treating its not-yet-created file as fatal."""
     try:
@@ -9963,9 +9985,17 @@ class TrainingWorkerIO:
                     'native_ingress':native_ingress, 'native_receive_ns':native_receive_ns,
                     'remaining_to_cutoff_ns':current_remaining_ns,
                     'aligned_at_steady_ns':self.now()}
+            adapter_node = getattr(adapter, 'node', None)
+            safety_clock_getter = getattr(adapter_node, 'get_clock', None)
+            safety_clock = (safety_clock_getter().now().nanoseconds
+                if callable(safety_clock_getter) else current_ros_ns)
+            safety_clock_lead_ns = max(0, safety_clock - current_ros_ns)
+            force_schedule_window = policy_bind_forced_tick_schedule_window(
+                force_safe_stop_tick_window_ns, safety_clock_lead_ns, period_ns
+                ) if force_safe_stop_tick_window_ns is not None else None
             forced_window = (policy_bind_forced_safe_stop_tick_window(
                 current_ros_ns, target_cutoff_ns, period_ns,
-                window_ns=force_safe_stop_tick_window_ns,
+                window_ns=force_schedule_window,
                 already_ticked_window=forced_tick_window)
                 if force_safe_stop_tick_window_ns is not None else None)
             if forced_window is not None:
@@ -9987,8 +10017,11 @@ class TrainingWorkerIO:
                 self.emit('POLICY_BIND_ALIGNMENT_FORCED_REAL_SAFE_STOP_TICK', {
                     'scan_window':current_window,
                     'ros_ns':current_ros_ns,
+                    'safety_ros_ns_before_tick':safety_clock,
+                    'safety_clock_lead_ns':safety_clock_lead_ns,
                     'remaining_to_cutoff_ns':current_remaining_ns,
                     'requested_window_ns':list(force_safe_stop_tick_window_ns),
+                    'scheduled_tick_window_ns':list(force_schedule_window),
                     'safe_stop_sequence':adapter.safe_stop_sequence,
                     'steady_ns':self.now()})
             return None
