@@ -684,7 +684,7 @@ def test_backend_control_client_uses_dedicated_executor_node():
         for node in ast.walk(port_calls[0]))
 
 
-def test_backend_status_subscription_uses_physics_ingress_executor_node():
+def test_backend_status_subscription_uses_its_dedicated_executor_thread():
     source = Path(runner_module.__file__).read_text()
     tree = ast.parse(source)
     worker = next(node for node in tree.body
@@ -706,11 +706,11 @@ def test_backend_status_subscription_uses_physics_ingress_executor_node():
             and node_arg.attr == 'backend_status_executor_node')
     assert any(isinstance(node, ast.Attribute)
         and isinstance(node.value, ast.Name) and node.value.id == 'self'
-        and node.attr == 'physics_ingress_executor_thread'
+        and node.attr == 'backend_status_executor_thread'
         for node in ast.walk(initializer))
 
 
-def test_ground_truth_subscription_uses_physics_ingress_executor_node():
+def test_ground_truth_subscription_uses_its_dedicated_executor_thread():
     source = Path(runner_module.__file__).read_text()
     tree = ast.parse(source)
     worker = next(node for node in tree.body
@@ -732,12 +732,12 @@ def test_ground_truth_subscription_uses_physics_ingress_executor_node():
             and node_arg.attr == 'oracle_executor_node')
     assert any(isinstance(node, ast.Attribute)
         and isinstance(node.value, ast.Name) and node.value.id == 'self'
-        and node.attr == 'physics_ingress_executor_thread'
+        and node.attr == 'oracle_executor_thread'
         for node in ast.walk(initializer))
 
 
-def test_physics_sources_share_one_serial_executor_for_exact_join():
-    """Oracle/status callbacks share their state-machine serialization owner."""
+def test_physics_sources_have_independent_executor_owners_for_exact_join():
+    """A slow oracle callback cannot queue the watchdog-critical status callback."""
     source = Path(runner_module.__file__).read_text()
     tree = ast.parse(source)
     worker = next(node for node in tree.body
@@ -762,23 +762,24 @@ def test_physics_sources_share_one_serial_executor_for_exact_join():
         assert len({call.func.value.attr for call in calls}) == 1
     assert owners['ground_truth_topic'] == 'oracle_executor_node'
     assert owners['backend_status_topic'] == 'backend_status_executor_node'
-    executor_adds = [node for node in ast.walk(initializer)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr == 'add_node'
-        and isinstance(node.func.value, ast.Attribute)
-        and node.func.value.attr == 'physics_ingress_executor']
-    added_nodes = {call.args[0].attr for call in executor_adds
-        if call.args and isinstance(call.args[0], ast.Attribute)
-        and isinstance(call.args[0].value, ast.Name) and call.args[0].value.id == 'self'}
-    assert added_nodes == {'oracle_executor_node', 'backend_status_executor_node'}
-    assert any(isinstance(node, ast.Attribute)
-        and isinstance(node.value, ast.Name) and node.value.id == 'self'
-        and node.attr == 'physics_ingress_executor_thread'
-        for node in ast.walk(initializer))
-    assert any(isinstance(node, ast.Attribute)
-        and isinstance(node.value, ast.Name) and node.value.id == 'self'
-        and node.attr == 'physics_ingress_executor'
-        for node in ast.walk(initializer))
+    assert owners['ground_truth_topic'] != owners['backend_status_topic']
+    executor_owners = {}
+    for executor in ('oracle_executor', 'backend_status_executor'):
+        executor_owners[executor] = {call.args[0].attr for call in ast.walk(initializer)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            and call.func.attr == 'add_node'
+            and isinstance(call.func.value, ast.Attribute)
+            and call.func.value.attr == executor
+            and call.args and isinstance(call.args[0], ast.Attribute)
+            and isinstance(call.args[0].value, ast.Name) and call.args[0].value.id == 'self'}
+    assert executor_owners == {
+        'oracle_executor':{'oracle_executor_node'},
+        'backend_status_executor':{'backend_status_executor_node'},
+    }
+    for thread in ('oracle_executor_thread', 'backend_status_executor_thread'):
+        assert any(isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name) and node.value.id == 'self'
+            and node.attr == thread for node in ast.walk(initializer))
 
 
 def test_delayed_ground_truth_uses_original_dds_receive_steady_timestamp():
@@ -7750,11 +7751,11 @@ def test_receipt_executor_cleanup_joins_before_destroying_its_node():
     assert order[1:] == [('remove', node), ('destroy', node)]
 
 
-def test_physics_ingress_executor_cleanup_joins_before_destroying_its_node():
+def test_backend_status_and_oracle_executor_cleanup_join_before_destroying_nodes():
     import threading
 
     order = []
-    stop = threading.Event()
+    status_stop, oracle_stop = threading.Event(), threading.Event()
 
     class Executor:
         def shutdown(self, timeout_sec):
@@ -7768,28 +7769,38 @@ def test_physics_ingress_executor_cleanup_joins_before_destroying_its_node():
         def destroy_node(self):
             order.append(('destroy', self))
 
-    node = Node()
-    executor = Executor()
+    status_node, oracle_node = Node(), Node()
+    status_executor, oracle_executor = Executor(), Executor()
     worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
-    worker.physics_ingress_executor_stop = stop
-    worker.physics_ingress_executor = executor
-    worker.physics_ingress_executor_thread = threading.Thread(
-        target=stop.wait, daemon=False)
-    worker.physics_ingress_executor_thread.start()
-    worker.oracle_executor_node = node
-    worker.backend_status_executor_node = None
+    worker.backend_status_executor_stop = status_stop
+    worker.backend_status_executor = status_executor
+    worker.backend_status_executor_thread = threading.Thread(
+        target=status_stop.wait, daemon=False)
+    worker.backend_status_executor_thread.start()
+    worker.oracle_executor_stop = oracle_stop
+    worker.oracle_executor = oracle_executor
+    worker.oracle_executor_thread = threading.Thread(
+        target=oracle_stop.wait, daemon=False)
+    worker.oracle_executor_thread.start()
+    worker.oracle_executor_node = oracle_node
+    worker.backend_status_executor_node = status_node
     worker.safety_executor = None
     worker.safety_thread = None
     worker.executor = None
     worker.context = NS(ok=lambda: False)
-    worker.nodes = [node]
+    worker.nodes = [oracle_node, status_node]
     worker.safety = None
     worker.emit = lambda *_args, **_kwargs: None
 
     errors = worker.close_context()
     assert errors == [], errors
-    assert not worker.physics_ingress_executor_thread.is_alive()
-    assert order == [('shutdown', 1.0), ('remove', node), ('destroy', node)]
+    assert not worker.backend_status_executor_thread.is_alive()
+    assert not worker.oracle_executor_thread.is_alive()
+    assert order == [
+        ('shutdown', 1.0), ('shutdown', 1.0),
+        ('remove', status_node), ('destroy', status_node),
+        ('remove', oracle_node), ('destroy', oracle_node),
+    ]
 
 
 def test_receipt_subscription_isolated_without_changing_approved_qos():
