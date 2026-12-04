@@ -47,7 +47,7 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     exception_cause_chain,
     safety_executor_cycle_diagnostic,
     parse_worker_scheduler_snapshot, worker_thread_identity_snapshot,
-    reserve_backend_status_delay_snapshot, reserve_oracle_callback_delay_snapshot,
+    reserve_oracle_callback_delay_snapshot,
     worker_async_task_snapshot, spin_ready_callback_batch,
     spin_worker_executor_until_stopped, spin_receipt_executor_until_stopped,
     spin_backend_status_executor_until_stopped,
@@ -249,6 +249,61 @@ def test_backend_slow_callback_records_stage_timing_with_status_identity(monkeyp
     assert slow['callback_stages']['deserialize_ns'] > 0
     assert slow['callback_stages']['pre_dispatch_ns'] > 0
     assert slow['callback_stages']['state_machine_dispatch_ns'] > 0
+
+
+def test_delayed_backend_status_diagnostics_run_after_production_dispatch(monkeypatch):
+    from collections import deque
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    from rclpy.serialization import serialize_message
+
+    worker = object.__new__(TrainingWorkerIO)
+    worker.now = lambda:2_000_000_000
+    events = []
+    order = []
+    def record_event(event, facts):
+        events.append((event, facts))
+        if event in ('BACKEND_STATUS_DDS_RECEIVE_AGE',
+                'R08_APPLIED_STATUS_CLOCK_JOIN'):
+            order.append(event)
+    worker.emit = record_event
+    worker._last_dds_publication_sequences = {}
+    worker._physics_source_ingress_recent = deque(maxlen=64)
+    worker.fault_hooks = set()
+    worker.descriptor = {'backend_instance_id':41}
+    worker.ingress = NS(backend_state=NS(
+        status_sequence=26, physics_iteration=18),
+        r08_selected_application_sequence=7)
+    worker._r07c_restart_started_ns = None
+    monkeypatch.setattr(runner_module.time, 'monotonic_ns', iter(range(1, 100)).__next__)
+    monkeypatch.setattr(runner_module.time, 'time_ns', lambda:1_000_000_000)
+    monkeypatch.setattr(runner_module, 'worker_thread_identity_snapshot',
+        lambda **_kwargs:pytest.fail('backend callback captured thread stacks'))
+
+    status = SimulationContactState()
+    status.backend_instance_id = 41
+    status.status_sequence = 27
+    status.physics_iteration = 19
+    status.applied_receipt_valid = True
+    status.applied_final_publish_sequence = 7
+    status.applied_physics_iteration = 18
+    status.header.stamp.nanosec = 190_000_000
+    def production_dispatch(*_args, **_kwargs):
+        order.append('production_dispatch')
+    worker.observed_callback(SimulationContactState,
+        '/mecanum/local_training/backend_state', production_dispatch)(
+            serialize_message(status), {
+                'source_timestamp':900_000_000,
+                'received_timestamp':900_000_000,
+                'publication_sequence_number':19})
+
+    age = next(facts for event, facts in events
+        if event == 'BACKEND_STATUS_DDS_RECEIVE_AGE')
+    join = next(facts for event, facts in events
+        if event == 'R08_APPLIED_STATUS_CLOCK_JOIN')
+    assert age['status_sequence'] == 27
+    assert join['publish_sequence'] == 7
+    assert order == ['production_dispatch',
+        'BACKEND_STATUS_DDS_RECEIVE_AGE', 'R08_APPLIED_STATUS_CLOCK_JOIN']
 
 
 def test_backend_delay_diagnostics_are_bounded_per_topic_and_not_duplicated(monkeypatch):
@@ -574,22 +629,6 @@ def test_worker_scheduler_snapshot_binds_cgroup_and_normalizes_cpu_pressure():
         schedstat_text='',cpu_stat_text='',cpu_max_text='bad',cpu_pressure_text='')
     assert incomplete['cgroup_path'] is None
     assert set(incomplete['errors']) == {'cgroup','schedstat','cpu_stat','cpu_max','cpu_pressure'}
-
-
-def test_backend_status_delay_thread_snapshots_are_bounded():
-    owner = type('Owner', (), {})()
-    assert [reserve_backend_status_delay_snapshot(owner, delay_ns=value)
-        for value in (49_999_999, 50_000_000, 60_000_000, 70_000_000,
-            80_000_000, 90_000_000)] == [
-        False, True, True, True, False, False]
-    assert owner._backend_status_delay_snapshots == 3
-
-
-def test_backend_status_delay_thread_snapshots_reject_invalid_delay():
-    owner = type('Owner', (), {})()
-    assert reserve_backend_status_delay_snapshot(owner, delay_ns=None) is False
-    assert reserve_backend_status_delay_snapshot(owner, delay_ns=-1) is False
-    assert getattr(owner, '_backend_status_delay_snapshots', 0) == 0
 
 
 def test_oracle_delay_thread_snapshot_is_bounded_at_watchdog_age():

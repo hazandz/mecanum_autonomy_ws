@@ -489,7 +489,6 @@ def worker_scheduler_snapshot():
     return normalized
 
 
-BACKEND_STATUS_DELAY_SNAPSHOT_THRESHOLD_NS = 50_000_000
 INGRESS_DELAY_DIAGNOSTIC_THRESHOLD_NS = 10_000_000
 
 
@@ -517,26 +516,6 @@ def reserve_ingress_delay_diagnostic(owner, *, topic, delay_ns, limit=4,
     if count >= limit:
         return False
     counts[topic] = count + 1
-    return True
-
-
-def reserve_backend_status_delay_snapshot(owner, *, delay_ns, limit=3,
-        threshold_ns=BACKEND_STATUS_DELAY_SNAPSHOT_THRESHOLD_NS):
-    """Bound thread-stack sampling for delayed backend status callbacks."""
-    if type(delay_ns) is not int or delay_ns < 0:
-        return False
-    if type(threshold_ns) is not int or threshold_ns < 0:
-        raise ValueError('backend status delay snapshot threshold must be nonnegative')
-    if type(limit) is not int or limit < 0:
-        raise ValueError('backend status delay snapshot limit must be nonnegative')
-    if delay_ns < threshold_ns:
-        return False
-    count = getattr(owner, '_backend_status_delay_snapshots', 0)
-    if type(count) is not int or count < 0:
-        raise ValueError('backend status delay snapshot count is invalid')
-    if count >= limit:
-        return False
-    owner._backend_status_delay_snapshots = count + 1
     return True
 
 
@@ -6302,6 +6281,7 @@ class TrainingWorkerIO:
             delivery_process = lambda message, raw_wire, steady_ns: process(
                 message, raw_wire, steady_ns, receive_time_valid=dds_receive_valid)
             backend_status_topic = '/mecanum/local_training/backend_state'
+            post_dispatch_events = []
             # The 100 Hz backend status stream is consumed by the exact
             # physics/application join below. Emitting and hashing a generic
             # wire event for every status adds synchronous evidence I/O before
@@ -6366,7 +6346,7 @@ class TrainingWorkerIO:
                         else 'BACKEND_STATUS_DDS_RECEIVE_AGE')
                     if reserve_ingress_delay_diagnostic(
                             self, topic=topic, delay_ns=dds_to_callback_ns):
-                        self.emit(event, {
+                        post_dispatch_events.append((event, {
                             'publication_sequence_number':publication_sequence,
                             'source_stamp_ns':source_stamp_ns,
                             'physics_iteration':getattr(message, 'physics_iteration', None),
@@ -6377,7 +6357,7 @@ class TrainingWorkerIO:
                             'callback_steady_ns':received_ns,
                             'estimated_dds_received_steady_ns':ingress_received_ns,
                             'dds_to_callback_system_ns':dds_to_callback_ns,
-                            'wire_sha256':hashlib.sha256(wire).hexdigest()})
+                            'wire_sha256':hashlib.sha256(wire).hexdigest()}))
                 if (topic == '/mecanum/internal/ground_truth/odom'
                         and type(dds_to_callback_ns) is int
                         and reserve_oracle_callback_delay_snapshot(
@@ -6442,7 +6422,7 @@ class TrainingWorkerIO:
                     if (publish_sequence == selected_sequence
                             or (type(dds_to_callback_ns) is int
                                 and dds_to_callback_ns >= 100_000_000)):
-                        self.emit('R08_APPLIED_STATUS_CLOCK_JOIN', {
+                        post_dispatch_events.append(('R08_APPLIED_STATUS_CLOCK_JOIN', {
                             'publish_sequence':int(message.applied_final_publish_sequence),
                             'physics_iteration':int(message.applied_physics_iteration),
                             'status_sequence':int(message.status_sequence),
@@ -6460,31 +6440,7 @@ class TrainingWorkerIO:
                                 received_system_ns-source_system_ns
                                 if type(received_system_ns) is int
                                 and type(source_system_ns) is int else None),
-                        })
-                if (topic == backend_status_topic
-                        and reserve_backend_status_delay_snapshot(
-                            self, delay_ns=dds_to_callback_ns)):
-                    ingress = getattr(self, 'ingress', None)
-                    state = getattr(ingress, 'backend_state', None)
-                    self.emit('B23_BACKEND_STATUS_DELAY_THREAD_SNAPSHOT', {
-                        'status_sequence':int(message.status_sequence),
-                        'physics_iteration':int(message.physics_iteration),
-                        'source_stamp_ns':int(message.header.stamp.sec)*1_000_000_000
-                            +int(message.header.stamp.nanosec),
-                        'publication_sequence_number':publication_sequence,
-                        'dds_received_system_ns':received_system_ns,
-                        'callback_system_ns':callback_system_ns,
-                        'callback_steady_ns':received_ns,
-                        'dds_to_callback_system_ns':dds_to_callback_ns,
-                        'snapshot_threshold_ns':BACKEND_STATUS_DELAY_SNAPSHOT_THRESHOLD_NS,
-                        'ingress_status_sequence':getattr(state, 'status_sequence', None),
-                        'ingress_physics_iteration':getattr(state, 'physics_iteration', None),
-                        'selected_application_sequence':getattr(ingress,
-                            'r08_selected_application_sequence', None),
-                        'scheduler':worker_scheduler_snapshot(),
-                        'threads':worker_thread_identity_snapshot(
-                            capture_python_stacks=True),
-                    })
+                        }))
                 if quarantine_r07c_restart_epoch(message, wire, received_ns):
                     return None
                 rollback_active = (
@@ -6577,6 +6533,8 @@ class TrainingWorkerIO:
             finally:
                 callback_stages['state_machine_dispatch_ns'] = (
                     time.monotonic_ns() - stage_started_ns)
+                for event, facts in post_dispatch_events:
+                    self.emit(event, facts)
         def receive(raw, info):
             started_ns = time.monotonic_ns()
             cpu_started_ns, process_cpu_started_ns = time.thread_time_ns(), time.process_time_ns()
