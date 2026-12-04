@@ -6555,10 +6555,11 @@ class TrainingWorkerIO:
                 self.emit('INGRESS_CALLBACK_ERROR', {'topic':topic,'error':repr(error),
                     'wire_sha256':hashlib.sha256(wire).hexdigest(),'detected_ns':self.now()})
                 raise
-            result = delivery_process(message, wire, ingress_received_ns)
-            callback_stages['state_machine_dispatch_ns'] = (
-                time.monotonic_ns() - stage_started_ns)
-            return result
+            try:
+                return delivery_process(message, wire, ingress_received_ns)
+            finally:
+                callback_stages['state_machine_dispatch_ns'] = (
+                    time.monotonic_ns() - stage_started_ns)
         def receive(raw, info):
             started_ns = time.monotonic_ns()
             cpu_started_ns, process_cpu_started_ns = time.thread_time_ns(), time.process_time_ns()
