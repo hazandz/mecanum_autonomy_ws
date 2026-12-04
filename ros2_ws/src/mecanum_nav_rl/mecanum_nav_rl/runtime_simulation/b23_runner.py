@@ -5698,6 +5698,13 @@ class TrainingWorkerIO:
             self.safety_executor = _new_local_training_safety_executor(self.context)
             self.safety_executor_wait_snapshot = instrument_executor_waits(self.safety_executor)
             base_params = [Parameter('use_sim_time', value=True)]
+            # Raw exact-ingress subscribers validate DDS receive age against
+            # steady time and read simulation time through the coordinator
+            # node. Keeping their own ROS clock subscription here adds a
+            # continuously ready /clock entity to the same executor as the
+            # bounded physics streams; the ingress callbacks need no ROS-time
+            # timer and must service those streams directly.
+            steady_ingress_params = [Parameter('use_sim_time', value=False)]
             mode_params = base_params + [Parameter('navigation_mode', value='LOCAL_TRAINING')]
             self.node = Node('b23_coordinator_ingress', context=self.context, parameter_overrides=base_params)
             self.nodes.append(self.node)
@@ -5765,7 +5772,7 @@ class TrainingWorkerIO:
             ground_truth_topic = '/mecanum/internal/ground_truth/odom'
             self.oracle_executor_node = Node(
                 'b23_oracle_ingress', context=self.context,
-                parameter_overrides=base_params)
+                parameter_overrides=steady_ingress_params)
             self.nodes.append(self.oracle_executor_node)
             ground_truth_observed = self.observed_callback(
                 Odometry, ground_truth_topic, self.ingress.on_ground_truth)
@@ -5797,7 +5804,7 @@ class TrainingWorkerIO:
             backend_status_topic = '/mecanum/local_training/backend_state'
             self.backend_status_executor_node = Node(
                 'b23_backend_status_ingress', context=self.context,
-                parameter_overrides=base_params)
+                parameter_overrides=steady_ingress_params)
             self.nodes.append(self.backend_status_executor_node)
             backend_status_observed = self.observed_callback(
                 SimulationContactState, backend_status_topic, self.ingress.on_backend)

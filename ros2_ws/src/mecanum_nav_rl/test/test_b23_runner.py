@@ -782,6 +782,36 @@ def test_physics_sources_have_independent_executor_owners_for_exact_join():
             and node.attr == thread for node in ast.walk(initializer))
 
 
+def test_exact_ingress_executor_nodes_do_not_subscribe_to_sim_clock():
+    """Raw ingress consumers use DDS receive steady time, not hidden /clock callbacks."""
+    source = Path(runner_module.__file__).read_text()
+    tree = ast.parse(source)
+    worker = next(node for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == 'TrainingWorkerIO')
+    initializer = next(node for node in worker.body
+        if isinstance(node, ast.FunctionDef) and node.name == '__init__')
+    node_calls = [node for node in ast.walk(initializer)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == 'Node' and any(keyword.arg == 'parameter_overrides'
+            and isinstance(keyword.value, ast.Name)
+            and keyword.value.id == 'steady_ingress_params'
+            for keyword in node.keywords)]
+    assert len(node_calls) == 2
+    params = next(node for node in ast.walk(initializer)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name)
+            and target.id == 'steady_ingress_params' for target in node.targets))
+    assert isinstance(params.value, ast.List) and len(params.value.elts) == 1
+    parameter = params.value.elts[0]
+    assert isinstance(parameter, ast.Call) and isinstance(parameter.func, ast.Name)
+    assert parameter.func.id == 'Parameter'
+    assert parameter.args and isinstance(parameter.args[0], ast.Constant)
+    assert parameter.args[0].value == 'use_sim_time'
+    value = next(keyword.value for keyword in parameter.keywords
+        if keyword.arg == 'value')
+    assert isinstance(value, ast.Constant) and value.value is False
+
+
 def test_delayed_ground_truth_uses_original_dds_receive_steady_timestamp():
     # MessageInfo timestamps use system time; translate the measured queue age
     # into the local monotonic clock before the production ingress sees it.
