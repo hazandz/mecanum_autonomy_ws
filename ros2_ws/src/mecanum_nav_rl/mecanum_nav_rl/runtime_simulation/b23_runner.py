@@ -6432,10 +6432,6 @@ class TrainingWorkerIO:
                             capture_python_stacks=True)
                         callback_stages['backend_status_thread_snapshot_capture_ns'] = (
                             time.monotonic_ns() - snapshot_started_ns)
-                        scheduler_started_ns = time.monotonic_ns()
-                        scheduler = worker_scheduler_snapshot()
-                        callback_stages['backend_status_scheduler_snapshot_ns'] = (
-                            time.monotonic_ns() - scheduler_started_ns)
                         snapshot_event_started_ns = time.monotonic_ns()
                         self.emit('B23_BACKEND_STATUS_CALLBACK_DELAY_THREAD_SNAPSHOT', {
                             **exact_ingress,
@@ -6454,7 +6450,6 @@ class TrainingWorkerIO:
                             'pending_backend_count':(None if ingress is None
                                 else len(ingress._states)),
                             'threads':threads,
-                            'scheduler':scheduler,
                             'wire_sha256':hashlib.sha256(wire).hexdigest(),
                         })
                         callback_stages['backend_status_thread_snapshot_emit_ns'] = (
@@ -6531,10 +6526,6 @@ class TrainingWorkerIO:
                         capture_python_stacks=True)
                     callback_stages['oracle_thread_snapshot_capture_ns'] = (
                         time.monotonic_ns() - snapshot_started_ns)
-                    scheduler_started_ns = time.monotonic_ns()
-                    scheduler = worker_scheduler_snapshot()
-                    callback_stages['oracle_scheduler_snapshot_ns'] = (
-                        time.monotonic_ns() - scheduler_started_ns)
                     snapshot_event_started_ns = time.monotonic_ns()
                     self.emit('B23_ORACLE_CALLBACK_DELAY_THREAD_SNAPSHOT', {
                         'publication_sequence_number':publication_sequence,
@@ -6547,7 +6538,6 @@ class TrainingWorkerIO:
                         'executor_thread_name':threading.current_thread().name,
                         'executor_thread_cpu_ns':time.thread_time_ns(),
                         'threads':threads,
-                        'scheduler':scheduler,
                         'wire_sha256':hashlib.sha256(wire).hexdigest()})
                     callback_stages['oracle_thread_snapshot_emit_ns'] = (
                         time.monotonic_ns() - snapshot_event_started_ns)

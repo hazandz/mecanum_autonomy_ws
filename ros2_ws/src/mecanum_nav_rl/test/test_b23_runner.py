@@ -12088,6 +12088,43 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash(mon
     assert facts['dds_received_system_ns'] == received_system_ns
 
 
+def test_delayed_backend_diagnostic_does_not_read_scheduler_state_on_ingress_thread(monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    from rclpy.serialization import serialize_message
+
+    value, _clock = worker()
+    value._r07c_restart_started_ns = None
+    value.ingress = NS(r08_selected_application_sequence=9,
+        _oracles={}, _states={})
+    events = []
+    value.emit = lambda name, facts: events.append((name, facts))
+    # Scheduler inspection reads several procfs/cgroup files and was measured
+    # at 36-55 ms in the live callback. It must never run inline on the 100 Hz
+    # exact status/oracle ingress path.
+    monkeypatch.setattr(runner_module, 'worker_scheduler_snapshot',
+        lambda: pytest.fail('scheduler snapshot ran synchronously in ingress'))
+    monkeypatch.setattr(runner_module.time, 'time_ns', lambda: 1_100_000_000)
+
+    status = SimulationContactState()
+    status.applied_receipt_valid = True
+    status.applied_final_publisher_instance_id = 123
+    status.applied_final_publish_sequence = 9
+    status.applied_physics_iteration = 42
+    status.status_sequence = 77
+    receive = value.observed_callback(SimulationContactState,
+        '/mecanum/local_training/backend_state', lambda message, **_kwargs: message)
+    result = receive(serialize_message(status), {
+        'source_timestamp':1_078_000_000,
+        'received_timestamp':1_079_000_000})
+
+    assert result.status_sequence == 77
+    delayed = next(facts for name, facts in events
+        if name == 'B23_BACKEND_STATUS_CALLBACK_DELAY_THREAD_SNAPSHOT')
+    assert delayed['status_sequence'] == 77
+    assert delayed['physics_iteration'] == 42
+    assert 'scheduler' not in delayed
+
+
 def test_future_receipt_waits_for_owned_ros_clock_and_keeps_original_receive_age(monkeypatch):
     from collections import deque
     from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
