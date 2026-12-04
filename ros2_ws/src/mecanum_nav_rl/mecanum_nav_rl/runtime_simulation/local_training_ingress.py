@@ -620,7 +620,7 @@ class LocalTrainingIngress:
                     self._fail('backend status sequence conflict/replay')
                 return
             self.backend_state, self.backend_received_ns, self._last_status_bytes = copy.deepcopy(msg), received, raw
-            self._record_application(msg, raw, received)
+            self._record_application(msg, raw, received, deferred_events)
             stamp = stamp_ns(msg.header.stamp)
             if msg.paused:
                 return
@@ -801,6 +801,7 @@ class LocalTrainingIngress:
     def on_receipt(self, msg, *, received_ns=None):
         if not isinstance(msg, FinalIssuedCommandReceipt):
             self._fail('receipt generated type mismatch')
+        deferred_events = []
         with self.lock:
             raw = serialize_message(msg)
             if msg.final_publish_sequence in self._receipt_bytes:
@@ -836,15 +837,16 @@ class LocalTrainingIngress:
                 self._fail('receipt B1 transition identity or SAFE_STOP values mismatch')
             previous_sequence = self._last_receipt_sequence
             if previous_sequence > 0 and msg.final_publish_sequence > previous_sequence + 1:
-                self.emit('RECEIPT_COALESCED_GAP', {
+                deferred_events.append(('RECEIPT_COALESCED_GAP', {
                     'previous_sequence': previous_sequence,
                     'accepted_sequence': msg.final_publish_sequence,
                     'missing_count': msg.final_publish_sequence - previous_sequence - 1,
                     'publisher_instance_id': msg.final_publisher_instance_id,
-                    'steady_ns': self.now()})
+                    'steady_ns': self.now()}))
             self._retire_unjoinable_applications(
                 accepted_receipt_sequence=msg.final_publish_sequence,
-                publisher_instance_id=msg.final_publisher_instance_id)
+                publisher_instance_id=msg.final_publisher_instance_id,
+                deferred_events=deferred_events)
             receipt = IssuedCommandReceiptView(stamp_ns(msg.header.stamp), msg.final_publisher_instance_id,
                 msg.final_publish_sequence, ReceiptSource.POLICY if is_policy else ReceiptSource.SAFE_STOP,
                 source, msg.sequence, msg.step_index, msg.transition_id, lifecycle_identity(self.lifecycle),
@@ -872,19 +874,22 @@ class LocalTrainingIngress:
                 self._receipt_views.popitem(last=False)
             if msg.final_publish_sequence in self._unresolved_applications:
                 pending = self._unresolved_applications.pop(msg.final_publish_sequence)
-                self._resolve_application(receipt, *pending)
-            self.emit('RECEIPT_RECEIVED', {'receipt_key': receipt.receipt_key,
+                self._resolve_application(receipt, *pending, deferred_events=deferred_events)
+            deferred_events.append(('RECEIPT_RECEIVED', {'receipt_key': receipt.receipt_key,
                 'received_ns': receipt.received_steady_ns, 'accepted_ns': self.now(),
-                'message_cdr_hex': raw.hex()})
+                'message_cdr_hex': raw.hex()}))
             if revoked_pending_admission:
-                self.emit('POLICY_ADMISSION_REVOKED_BY_SAFE_STOP', {
+                deferred_events.append(('POLICY_ADMISSION_REVOKED_BY_SAFE_STOP', {
                     'receipt_key': receipt.receipt_key,
                     'pending_step_index': self.pending_ack.request.pending_step_index,
                     'pending_transition_id': self.pending_ack.request.pending_transition_id,
-                    'steady_ns': self.now()})
-            return receipt
+                    'steady_ns': self.now()}))
+        for event, facts in deferred_events:
+            self.emit(event, facts)
+        return receipt
 
-    def _retire_unjoinable_applications(self, *, accepted_receipt_sequence, publisher_instance_id):
+    def _retire_unjoinable_applications(self, *, accepted_receipt_sequence, publisher_instance_id,
+            deferred_events=None):
         """Close native applications whose exact receipt is now unobservable.
 
         A later monotonic receipt proves that any still-unmatched lower key can
@@ -898,7 +903,7 @@ class LocalTrainingIngress:
         for key in stale_keys:
             raw, received = self._unresolved_applications.pop(key)
             status_bytes = bytes(raw)
-            self.emit('NATIVE_APPLICATION_UNJOINABLE_RECEIPT_COALESCED', {
+            event = ('NATIVE_APPLICATION_UNJOINABLE_RECEIPT_COALESCED', {
                 'unmatched_final_publish_sequence': key,
                 'accepted_receipt_sequence': accepted_receipt_sequence,
                 'publisher_instance_id': publisher_instance_id,
@@ -909,6 +914,10 @@ class LocalTrainingIngress:
                 'status_cdr_sha256': hashlib.sha256(status_bytes).hexdigest(),
                 'status_cdr_hex': status_bytes.hex(),
             })
+            if deferred_events is None:
+                self.emit(*event)
+            else:
+                deferred_events.append(event)
 
     def bind_safety_publisher_gid(self, gid):
         """Pin endpoint DDS thực sau khi runner kiểm đúng một Safety publisher."""
@@ -960,11 +969,12 @@ class LocalTrainingIngress:
                 self._safety_publications[digest] = (semantic, self.now())
             if len(self._safety_publications) > 128:
                 self._safety_publications.popitem(last=False)
-            self.emit('SAFETY_PUBLICATION_BOUND', {'semantic_payload_sha256': digest,
+            event_facts = {'semantic_payload_sha256': digest,
                 'payload_encoding':'SafetyState full fields canonical JSON/v1',
                 'payload_sha256':hashlib.sha256(raw).hexdigest(),'message_cdr_hex':raw.hex(),
                 'source_instance_id': source_instance_id, 'publisher_gid_hex': self._safety_publisher_gid.hex(),
-                'published_ns': self._safety_publications[digest][1]})
+                'published_ns': self._safety_publications[digest][1]}
+        self.emit('SAFETY_PUBLICATION_BOUND', event_facts)
 
     def on_safety_state(self, msg):
         from mecanum_nav_rl_interfaces.msg import SafetyState
@@ -989,12 +999,16 @@ class LocalTrainingIngress:
                                            self.safety_received_ns,
                                            copy.deepcopy(msg)))
                 self._last_safety_payload = digest
-                self.emit('SAFETY_STATE_RECEIVED', {'semantic_payload_sha256': digest,
+                event_facts = {'semantic_payload_sha256': digest,
                     'payload_encoding':'SafetyState full fields canonical JSON/v1',
                     'payload_sha256':hashlib.sha256(raw).hexdigest(),'message_cdr_hex':raw.hex(),
-                    'published_ns': publication[1], 'received_ns': self.safety_received_ns})
+                    'published_ns': publication[1], 'received_ns': self.safety_received_ns}
+        # Evidence output can perform filesystem or serialization work. Keep
+        # it outside both ingress and producer-serialization locks so a slow
+        # sink cannot delay physics callbacks or the next Safety publication.
+        self.emit('SAFETY_STATE_RECEIVED', event_facts)
 
-    def _record_application(self, status, raw, received):
+    def _record_application(self, status, raw, received, deferred_events=None):
         if not status.applied_receipt_valid:
             if any((status.applied_final_publisher_instance_id, status.applied_final_publish_sequence,
                     status.applied_physics_iteration, stamp_ns(status.applied_sim_stamp))):
@@ -1014,13 +1028,14 @@ class LocalTrainingIngress:
             expired, _ = self._application_bytes.popitem(last=False)
             self._application_received_ns.pop(expired, None)
         if key in self._receipt_views:
-            self._resolve_application(self._receipt_views[key], raw, received)
+            self._resolve_application(self._receipt_views[key], raw, received,
+                deferred_events=deferred_events)
         else:
             if len(self._unresolved_applications) >= self.CAPACITY:
                 self._fail('native application waiting for receipt overflow')
             self._unresolved_applications[key] = (raw, received)
 
-    def _resolve_application(self, receipt, raw, received):
+    def _resolve_application(self, receipt, raw, received, *, deferred_events=None):
         from rclpy.serialization import deserialize_message
         status = deserialize_message(raw, SimulationContactState)
         if (lifecycle_identity(status) != receipt.lifecycle
@@ -1033,9 +1048,14 @@ class LocalTrainingIngress:
             'identity': [receipt.lifecycle.episode_generation, receipt.lifecycle.reset_epoch, receipt.lifecycle.runtime_generation],
             'iteration': status.applied_physics_iteration, 'stamp_ns': stamp_ns(status.applied_sim_stamp),
             'status_received_ns': received, 'steady_ns': self.now(), 'status_cdr_hex': raw.hex()}
-        self.emit('NATIVE_APPLICATION_JOINED', data)
+        events = [('NATIVE_APPLICATION_JOINED', data)]
         if receipt.source is ReceiptSource.POLICY:
-            self.emit('policy_backend_applied', data)
+            events.append(('policy_backend_applied', data))
+        if deferred_events is None:
+            for event, facts in events:
+                self.emit(event, facts)
+        else:
+            deferred_events.extend(events)
 
     def application_for_receipt(self, receipt):
         """Return retained exact native application evidence for one receipt key.

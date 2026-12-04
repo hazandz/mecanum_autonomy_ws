@@ -1064,6 +1064,120 @@ def test_safety_receiver_uses_jazzy_message_only_and_keeps_replay_receive_age(so
         f.ingress.on_safety_state(changed)
 
 
+def test_safety_receive_evidence_sink_does_not_block_physics_ingress(source):
+    import threading
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+
+    f = source
+    f.ingress.bind_safety_publisher_gid(bytes(range(24)))
+    state = SafetyState()
+    state.header.frame_id = 'base_link'
+    state.header.stamp = stamp(f.clock.ros)
+    f.ingress.register_safety_publication(state, source_instance_id=44)
+    event_entered, release_event, oracle_finished = (
+        threading.Event(), threading.Event(), threading.Event())
+
+    def blocking_emit(event, facts):
+        if event == 'SAFETY_STATE_RECEIVED':
+            event_entered.set()
+            release_event.wait(1.0)
+        f.events.append((event, facts))
+
+    f.ingress.emit = blocking_emit
+    safety_thread = threading.Thread(target=f.ingress.on_safety_state, args=(state,))
+    safety_thread.start()
+    assert event_entered.wait(1.0)
+    producer_lock_available = f.ingress._safety_publication_lock.acquire(blocking=False)
+    if producer_lock_available:
+        f.ingress._safety_publication_lock.release()
+    oracle_thread = threading.Thread(target=lambda: (
+        f.ingress.on_ground_truth(f.gt()), oracle_finished.set()))
+    oracle_thread.start()
+    try:
+        progressed_without_sink = oracle_finished.wait(0.05)
+    finally:
+        release_event.set()
+        safety_thread.join(1.0)
+        oracle_thread.join(1.0)
+
+    assert progressed_without_sink, (
+        'Safety evidence output held the shared lock needed by physics ingress')
+    assert producer_lock_available, (
+        'Safety evidence output held producer serialization after receive state update')
+    assert not safety_thread.is_alive() and not oracle_thread.is_alive()
+
+
+def test_safety_publication_evidence_sink_does_not_block_physics_ingress(source):
+    import threading
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+
+    f = source
+    f.ingress.bind_safety_publisher_gid(bytes(range(24)))
+    state = SafetyState()
+    state.header.frame_id = 'base_link'
+    state.header.stamp = stamp(f.clock.ros)
+    event_entered, release_event, oracle_finished = (
+        threading.Event(), threading.Event(), threading.Event())
+
+    def blocking_emit(event, facts):
+        if event == 'SAFETY_PUBLICATION_BOUND':
+            event_entered.set()
+            release_event.wait(1.0)
+        f.events.append((event, facts))
+
+    f.ingress.emit = blocking_emit
+    publication_thread = threading.Thread(target=f.ingress.register_safety_publication,
+        kwargs={'msg':state, 'source_instance_id':44})
+    publication_thread.start()
+    assert event_entered.wait(1.0)
+    oracle_thread = threading.Thread(target=lambda: (
+        f.ingress.on_ground_truth(f.gt()), oracle_finished.set()))
+    oracle_thread.start()
+    try:
+        progressed_without_sink = oracle_finished.wait(0.05)
+    finally:
+        release_event.set()
+        publication_thread.join(1.0)
+        oracle_thread.join(1.0)
+
+    assert progressed_without_sink, (
+        'Safety publication evidence output held the shared lock needed by physics ingress')
+    assert not publication_thread.is_alive() and not oracle_thread.is_alive()
+
+
+def test_receipt_evidence_sink_does_not_block_physics_ingress(source):
+    import threading
+
+    f = source
+    receipt = f.receipt()
+    event_entered, release_event, oracle_finished = (
+        threading.Event(), threading.Event(), threading.Event())
+
+    def blocking_emit(event, facts):
+        if event == 'RECEIPT_RECEIVED':
+            event_entered.set()
+            release_event.wait(1.0)
+        f.events.append((event, facts))
+
+    f.ingress.emit = blocking_emit
+    receipt_thread = threading.Thread(target=f.ingress.on_receipt, args=(receipt,))
+    receipt_thread.start()
+    assert event_entered.wait(1.0)
+    oracle_thread = threading.Thread(target=lambda: (
+        f.ingress.on_ground_truth(f.gt()), oracle_finished.set()))
+    oracle_thread.start()
+    try:
+        progressed_without_sink = oracle_finished.wait(0.05)
+    finally:
+        release_event.set()
+        receipt_thread.join(1.0)
+        oracle_thread.join(1.0)
+
+    assert progressed_without_sink, (
+        'Receipt evidence output held the shared lock needed by physics ingress')
+    assert not receipt_thread.is_alive() and not oracle_thread.is_alive()
+
+
 def test_safety_publish_records_provenance_before_concurrent_dds_receive(source):
     import threading
     from concurrent.futures import ThreadPoolExecutor
