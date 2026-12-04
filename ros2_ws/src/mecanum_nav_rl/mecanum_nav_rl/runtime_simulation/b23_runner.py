@@ -512,6 +512,26 @@ def reserve_backend_status_delay_snapshot(owner, *, delay_ns, limit=3,
     return True
 
 
+def reserve_oracle_callback_delay_snapshot(owner, *, delay_ns,
+        limit=1, threshold_ns=100_000_000):
+    """Capture one bounded thread snapshot when oracle dispatch crosses watchdog age."""
+    if type(delay_ns) is not int or delay_ns < 0:
+        return False
+    if type(threshold_ns) is not int or threshold_ns < 0:
+        raise ValueError('oracle callback delay snapshot threshold must be nonnegative')
+    if type(limit) is not int or limit < 0:
+        raise ValueError('oracle callback delay snapshot limit must be nonnegative')
+    if delay_ns < threshold_ns:
+        return False
+    count = getattr(owner, '_oracle_callback_delay_snapshots', 0)
+    if type(count) is not int or count < 0:
+        raise ValueError('oracle callback delay snapshot count is invalid')
+    if count >= limit:
+        return False
+    owner._oracle_callback_delay_snapshots = count + 1
+    return True
+
+
 def worker_thread_identity_snapshot(*, capture_python_stacks=False):
     """Map live native thread IDs to names/CPU clocks after a delay.
 
@@ -6307,6 +6327,23 @@ class TrainingWorkerIO:
                         'estimated_dds_received_steady_ns':ingress_received_ns,
                         'dds_to_callback_system_ns':dds_to_callback_ns,
                         'wire_sha256':hashlib.sha256(wire).hexdigest()})
+                    if (topic == '/mecanum/internal/ground_truth/odom'
+                            and reserve_oracle_callback_delay_snapshot(
+                                self, delay_ns=dds_to_callback_ns)):
+                        self.emit('B23_ORACLE_CALLBACK_DELAY_THREAD_SNAPSHOT', {
+                            'publication_sequence_number':publication_sequence,
+                            'source_stamp_ns':source_stamp_ns,
+                            'dds_received_system_ns':received_system_ns,
+                            'callback_system_ns':callback_system_ns,
+                            'callback_steady_ns':received_ns,
+                            'dds_to_callback_system_ns':dds_to_callback_ns,
+                            'executor_thread_native_id':threading.get_native_id(),
+                            'executor_thread_name':threading.current_thread().name,
+                            'executor_thread_cpu_ns':time.thread_time_ns(),
+                            'threads':worker_thread_identity_snapshot(
+                                capture_python_stacks=True),
+                            'scheduler':worker_scheduler_snapshot(),
+                            'wire_sha256':hashlib.sha256(wire).hexdigest()})
                 if (topic == '/mecanum/final_issued_command'
                         and type(dds_to_callback_ns) is int
                         and dds_to_callback_ns >= 10_000_000):

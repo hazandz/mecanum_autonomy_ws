@@ -47,7 +47,7 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     exception_cause_chain,
     safety_executor_cycle_diagnostic,
     parse_worker_scheduler_snapshot, worker_thread_identity_snapshot,
-    reserve_backend_status_delay_snapshot,
+    reserve_backend_status_delay_snapshot, reserve_oracle_callback_delay_snapshot,
     worker_async_task_snapshot, spin_ready_callback_batch,
     spin_worker_executor_until_stopped, spin_receipt_executor_until_stopped,
     spin_backend_status_executor_until_stopped,
@@ -511,6 +511,20 @@ def test_backend_status_delay_thread_snapshots_reject_invalid_delay():
     assert reserve_backend_status_delay_snapshot(owner, delay_ns=None) is False
     assert reserve_backend_status_delay_snapshot(owner, delay_ns=-1) is False
     assert getattr(owner, '_backend_status_delay_snapshots', 0) == 0
+
+
+def test_oracle_delay_thread_snapshot_is_bounded_at_watchdog_age():
+    owner = type('Owner', (), {})()
+    assert [reserve_oracle_callback_delay_snapshot(owner, delay_ns=value)
+        for value in (99_999_999, 100_000_000, 150_000_000)] == [False, True, False]
+    assert owner._oracle_callback_delay_snapshots == 1
+
+
+def test_oracle_delay_thread_snapshot_rejects_invalid_delay():
+    owner = type('Owner', (), {})()
+    assert reserve_oracle_callback_delay_snapshot(owner, delay_ns=None) is False
+    assert reserve_oracle_callback_delay_snapshot(owner, delay_ns=-1) is False
+    assert getattr(owner, '_oracle_callback_delay_snapshots', 0) == 0
 
 
 def test_backend_control_client_uses_dedicated_executor_node():
