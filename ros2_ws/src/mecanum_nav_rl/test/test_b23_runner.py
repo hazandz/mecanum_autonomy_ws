@@ -2179,6 +2179,21 @@ def test_r08_forced_zero_tick_is_once_in_early_post_cutoff_window():
         window_ns=window) is None
 
 
+def test_r08_alignment_realignment_preserves_forced_safe_stop_tick_window():
+    import inspect
+    import re
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+    source = inspect.getsource(TrainingWorkerIO.align_policy_step_launch_window)
+    starts = [match.start() for match in re.finditer(
+        'return await self.align_policy_step_launch_window\\(', source)]
+    assert len(starts) == 3
+    for call_start in starts:
+        call_end = source.index('after_native_ingress=after_native_ingress)', call_start)
+        retry_call = source[call_start:call_end]
+        assert 'force_safe_stop_tick_window_ns=force_safe_stop_tick_window_ns' in retry_call
+
+
 def test_r08_reuses_exact_applied_zero_without_refreshing_watchdog():
     from mecanum_nav_rl.core.issued_command_cutoff import (
         IssuedCommandReceiptView, ReceiptSource,

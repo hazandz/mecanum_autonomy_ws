@@ -10010,6 +10010,7 @@ class TrainingWorkerIO:
                     receipt_window_ns=receipt_window_ns,
                     force_alignment=True,
                     max_native_age_ns=max_native_age_ns,
+                    force_safe_stop_tick_window_ns=force_safe_stop_tick_window_ns,
                     after_native_ingress=after_native_ingress)
             if aligned.get('receipt') is None:
                 selected_receipt = (prebind_witness.get('selected_receipt')
@@ -10281,6 +10282,7 @@ class TrainingWorkerIO:
                 deadline_ns=deadline_ns, zero_witness=zero_witness,
                 launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
                 force_alignment=True, max_native_age_ns=max_native_age_ns,
+                force_safe_stop_tick_window_ns=force_safe_stop_tick_window_ns,
                 after_native_ingress=after_native_ingress)
         remaining_after_application = policy_bind_launch_window_remaining_ns(
             self.ros_now(), period_ns)
@@ -10331,6 +10333,7 @@ class TrainingWorkerIO:
                 deadline_ns=deadline_ns, zero_witness=applied_zero,
                 launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
                 max_native_age_ns=max_native_age_ns,
+                force_safe_stop_tick_window_ns=force_safe_stop_tick_window_ns,
                 after_native_ingress=after_native_ingress)
         self.emit('POLICY_STEP_BIND_WINDOW_ZERO_APPLIED', {
             'source_sequence': applied_zero['receipt'].source_sequence,
