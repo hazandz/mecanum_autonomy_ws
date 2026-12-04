@@ -4458,6 +4458,38 @@ private:
       msg.applied_final_publisher_instance_id = 0; msg.applied_final_publish_sequence = 0;
       msg.applied_physics_iteration = 0; msg.applied_sim_stamp.sec = 0; msg.applied_sim_stamp.nanosec = 0;
     }
+    if (!msg.paused && last_backend_state_ && !last_backend_state_->paused &&
+        last_backend_state_->physics_iteration == msg.physics_iteration &&
+        TimeNs(last_backend_state_->header.stamp) == stamp_ns)
+    {
+      const auto repeat_observed_steady_ns = steady_clock_now_();
+      const auto repeat_observed_system_ns = NowSystemNs();
+      const auto thread_id = std::hash<std::thread::id>{}(std::this_thread::get_id());
+      EmitStructuredDiagnostic([&]() {
+        gzmsg << "B23_BACKEND_STATUS_REPEAT_PHYSICS_TICK"
+            << " status_sequence=" << msg.status_sequence
+            << " previous_status_sequence=" << last_backend_state_->status_sequence
+            << " physics_iteration=" << msg.physics_iteration
+            << " sim_stamp_ns=" << stamp_ns
+            << " paused=" << msg.paused
+            << " previous_paused=" << last_backend_state_->paused
+            << " fault_flags=" << msg.fault_flags
+            << " previous_fault_flags=" << last_backend_state_->fault_flags
+            << " actuator_inhibited=" << msg.actuator_inhibited
+            << " previous_actuator_inhibited=" << last_backend_state_->actuator_inhibited
+            << " local_zero_override=" << msg.local_zero_override
+            << " previous_local_zero_override=" << last_backend_state_->local_zero_override
+            << " applied_receipt_valid=" << msg.applied_receipt_valid
+            << " applied_publish_sequence=" << msg.applied_final_publish_sequence
+            << " previous_applied_receipt_valid=" << last_backend_state_->applied_receipt_valid
+            << " previous_applied_publish_sequence=" << last_backend_state_->applied_final_publish_sequence
+            << " steady_ns=" << repeat_observed_steady_ns
+            << " system_ns=" << repeat_observed_system_ns
+            << " thread_hash=" << thread_id
+            << std::endl;
+        std::fflush(stdout);
+      });
+    }
     if (backend_state_sink_)
     {
       backend_state_sink_(msg);
