@@ -101,6 +101,7 @@ class LocalTrainingIngress:
             final_publisher_id, policy_source_id, safe_stop_source_id)
         self.publish, self.emit, self.now, self.ros_now = safety_publish, emit, now_ns, now_ros_ns
         self.lock = threading.RLock()
+        self._safety_publication_lock = threading.Lock()
         # Pair local receive time with the ROS clock observed in that same
         # callback. Historical goal-settle samples can be evaluated at their
         # actual collection point without substituting the later B1 decision
@@ -924,7 +925,7 @@ class LocalTrainingIngress:
         """Giữ biên nhận DDS sau publish thật và ghi nhận provenance."""
         started_ns = time.monotonic_ns()
         publish_started_ns = None
-        with self.lock:
+        with self._safety_publication_lock:
             publish_started_ns = time.monotonic_ns()
             publish(msg)
             self.register_safety_publication(msg, source_instance_id=source_instance_id)
@@ -932,12 +933,13 @@ class LocalTrainingIngress:
         lock_hold_ns = completed_ns - started_ns
         if lock_hold_ns >= 5_000_000:
             try:
-                self.emit('SAFETY_STATE_PUBLISH_LOCK_HOLD', {
-                    'lock_hold_ns':lock_hold_ns,
+                self.emit('SAFETY_STATE_PUBLICATION_SERIALIZATION_HOLD', {
+                    'serialization_lock_hold_ns':lock_hold_ns,
                     'publish_duration_ns':completed_ns-publish_started_ns,
                     'started_ns':started_ns,
                     'publish_started_ns':publish_started_ns,
                     'completed_ns':completed_ns,
+                    'shared_ingress_lock_held_during_publish':False,
                     'thread_name':threading.current_thread().name,
                     'thread_native_id':threading.get_native_id(),
                 })
@@ -967,26 +969,30 @@ class LocalTrainingIngress:
     def on_safety_state(self, msg):
         from mecanum_nav_rl_interfaces.msg import SafetyState
         import hashlib
-        with self.lock:
-            if not isinstance(msg, SafetyState):
-                self._fail('Safety state generated type mismatch')
-            raw, semantic = serialize_message(msg), safety_payload_bytes(msg)
-            digest = hashlib.sha256(semantic).hexdigest()
-            publication = self._safety_publications.get(digest)
-            if publication is None or publication[0] != semantic:
-                self._fail('Safety state has no matching actual producer publication')
-            if digest == self._last_safety_payload:
-                return  # DDS replay không làm mới receive time.
-            self.safety_state, self.safety_received_ns = copy.deepcopy(msg), self.now()
-            self._record_receive_clock(self.safety_received_ns, self.ros_now())
-            self.safety_states.append((stamp_ns(msg.header.stamp),
-                                       self.safety_received_ns,
-                                       copy.deepcopy(msg)))
-            self._last_safety_payload = digest
-            self.emit('SAFETY_STATE_RECEIVED', {'semantic_payload_sha256': digest,
-                'payload_encoding':'SafetyState full fields canonical JSON/v1',
-                'payload_sha256':hashlib.sha256(raw).hexdigest(),'message_cdr_hex':raw.hex(),
-                'published_ns': publication[1], 'received_ns': self.safety_received_ns})
+        # Serialize the DDS callback against its producer receipt, without
+        # holding the shared physics-ingress lock across a potentially blocking
+        # publisher call.
+        with self._safety_publication_lock:
+            with self.lock:
+                if not isinstance(msg, SafetyState):
+                    self._fail('Safety state generated type mismatch')
+                raw, semantic = serialize_message(msg), safety_payload_bytes(msg)
+                digest = hashlib.sha256(semantic).hexdigest()
+                publication = self._safety_publications.get(digest)
+                if publication is None or publication[0] != semantic:
+                    self._fail('Safety state has no matching actual producer publication')
+                if digest == self._last_safety_payload:
+                    return  # DDS replay không làm mới receive time.
+                self.safety_state, self.safety_received_ns = copy.deepcopy(msg), self.now()
+                self._record_receive_clock(self.safety_received_ns, self.ros_now())
+                self.safety_states.append((stamp_ns(msg.header.stamp),
+                                           self.safety_received_ns,
+                                           copy.deepcopy(msg)))
+                self._last_safety_payload = digest
+                self.emit('SAFETY_STATE_RECEIVED', {'semantic_payload_sha256': digest,
+                    'payload_encoding':'SafetyState full fields canonical JSON/v1',
+                    'payload_sha256':hashlib.sha256(raw).hexdigest(),'message_cdr_hex':raw.hex(),
+                    'published_ns': publication[1], 'received_ns': self.safety_received_ns})
 
     def _record_application(self, status, raw, received):
         if not status.applied_receipt_valid:

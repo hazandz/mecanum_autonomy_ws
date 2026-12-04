@@ -200,7 +200,7 @@ def test_ground_truth_records_shared_ingress_lock_wait(source):
     worker.start()
     try:
         assert entered.wait(1.0)
-        assert not completed.wait(0.02)
+        assert not completed.wait(0.1)
     finally:
         f.ingress.lock.release()
         worker.join(1.0)
@@ -1076,6 +1076,7 @@ def test_safety_publish_records_provenance_before_concurrent_dds_receive(source)
     state.header.stamp = stamp(f.clock.ros)
     published = threading.Event()
     receiver_ready = threading.Event()
+    oracle_progressed = threading.Event()
     receive_could_enter_early = []
 
     def receive():
@@ -1084,6 +1085,8 @@ def test_safety_publish_records_provenance_before_concurrent_dds_receive(source)
         receive_could_enter_early.append(entered)
         if entered:
             f.ingress.lock.release()
+        f.ingress.on_ground_truth(f.gt())
+        oracle_progressed.set()
         receiver_ready.set()
         f.ingress.on_safety_state(copy.deepcopy(state))
 
@@ -1091,6 +1094,8 @@ def test_safety_publish_records_provenance_before_concurrent_dds_receive(source)
         assert message is state
         assert not f.ingress._safety_publications
         published.set()
+        assert oracle_progressed.wait(2), (
+            'slow DDS publication blocked independent GroundTruth ingress')
         assert receiver_ready.wait(2)
 
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -1098,7 +1103,9 @@ def test_safety_publish_records_provenance_before_concurrent_dds_receive(source)
         f.ingress.publish_safety_state(state, publish=publish, source_instance_id=44)
         received.result(timeout=2)
 
-    assert receive_could_enter_early == [False]
+    assert receive_could_enter_early == [True], (
+        'DDS publish must not hold the shared physics-ingress lock')
+    assert oracle_progressed.is_set()
     assert f.ingress.safety_state == state
     newer = copy.deepcopy(state)
     newer.motion_permitted = True
