@@ -21,6 +21,7 @@ from mecanum_nav_rl.runtime_safety.safety_contract import (
 
 
 SAFETY_CALLBACK_QUEUE_SNAPSHOT_THRESHOLD_NS = 50_000_000
+SAFETY_INPUT_QUEUE_SNAPSHOT_THRESHOLD_NS = 100_000_000
 
 
 def reserve_safety_callback_queue_snapshot(owner, *, delay_ns, limit=3,
@@ -509,9 +510,9 @@ class SafetySupervisorNode(Node):
                         emit=self.local_training.emit,
                         limit=2 if policy_command else 3,
                         threshold_ns=(20_000_000 if policy_command else
-                            SAFETY_CALLBACK_QUEUE_SNAPSHOT_THRESHOLD_NS),
+                            SAFETY_INPUT_QUEUE_SNAPSHOT_THRESHOLD_NS),
                         counter_attribute=('_safety_callback_queue_snapshots_policy'
-                            if policy_command else '_safety_callback_queue_snapshots'))
+                            if policy_command else '_safety_callback_queue_snapshots_safety_input'))
                 try:
                     self.local_training.emit('SAFETY_CRITICAL_CALLBACK_INGRESS', facts)
                 except BaseException:

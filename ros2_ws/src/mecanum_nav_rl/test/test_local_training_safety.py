@@ -216,6 +216,31 @@ def test_safety_critical_callback_records_rmw_queue_timing(monkeypatch):
     assert facts['sample_sequence'] == 227
 
 
+def test_safety_input_queue_snapshot_targets_watchdog_scale_delay(monkeypatch):
+    import mecanum_nav_rl.runtime_safety.safety_supervisor_node as module
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
+
+    calls = []
+    node = object.__new__(SafetySupervisorNode)
+    node.local_training = NS(emit=lambda *_args: None)
+    monkeypatch.setattr(module.time, 'monotonic_ns', lambda: 1234)
+    monkeypatch.setattr(module.time, 'thread_time_ns', lambda: 5678)
+    monkeypatch.setattr(module.time, 'time_ns', lambda: 9_200_000_000)
+    monkeypatch.setattr(module, 'schedule_safety_thread_snapshot',
+        lambda owner, **kwargs: calls.append((owner, kwargs)) or True)
+    message = NS(sample_sequence=228)
+    callback = node._profile_local_training_callback(
+        '/mecanum/local_training/safety_input', lambda msg: msg)
+
+    assert callback(message, {'received_timestamp':9_000_000_000,
+        'source_timestamp':8_999_000_000,
+        'publication_sequence_number':8}) is message
+    assert calls[0][1]['delay_ns'] == 200_000_000
+    assert calls[0][1]['limit'] == 3
+    assert calls[0][1]['threshold_ns'] == 100_000_000
+    assert calls[0][1]['counter_attribute'] == '_safety_callback_queue_snapshots_safety_input'
+
+
 def test_safety_callback_queue_snapshot_is_bounded_and_preserves_callback(monkeypatch):
     import mecanum_nav_rl.runtime_safety.safety_supervisor_node as module
     from mecanum_nav_rl.runtime_safety.safety_supervisor_node import (
