@@ -8,8 +8,9 @@ from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
 from mecanum_nav_rl_interfaces.msg import SafetyLifecycleState
 from mecanum_nav_rl.runtime_simulation.local_training_ports import LocalTrainingBackendControlPort
 from mecanum_nav_rl.runtime_simulation.local_training_coordinator import (
-    BackendSessionIdentity, BackendControlSession, BackendControlError,
+    BackendSessionIdentity, BackendControlAck, BackendControlSession, BackendControlError,
     LocalTrainingB1Adapter, B1SnapshotPending, lifecycle_request_fields,
+    validate_applied_ack_handoff,
 )
 from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
 from mecanum_nav_rl.runtime_safety.safety_contract import SafetyLifecycleCore
@@ -259,6 +260,49 @@ def test_applied_control_ack_hook_runs_at_future_completion_before_polling_resum
     assert any(hook_calls[0][1])
     assert hook_calls[0][2] != threading.current_thread().name
     assert hook_calls[0][3] < ack.observed_steady_ns
+
+
+def test_applied_ack_callback_handoff_joins_without_rearming_and_rejects_semantic_change():
+    """The waiter joins the executor ACK; only that callback mutates admission."""
+    session, client, clock, _events = setup()
+    callback_acks = []
+    ack = asyncio.run(session.transact(
+        Control.Request.OP_BIND_PENDING_STEP,
+        deadline_ns=clock.ns + 1_000_000_000,
+        on_applied=callback_acks.append,
+        pending_step_index=1, pending_source_sequence=1,
+        pending_transition_id='step-1'))
+
+    assert len(callback_acks) == 1
+    callback_ack = callback_acks[0]
+    waiter_ack = BackendControlAck(ack.request_bytes, ack.response_bytes,
+        ack.observed_steady_ns + 1)
+    assert validate_applied_ack_handoff(callback_ack, waiter_ack) is True
+
+    changed = callback_ack.response
+    changed.applied_physics_iteration += 1
+    changed_ack = BackendControlAck(callback_ack.request_bytes,
+        serialize_message(changed), callback_ack.observed_steady_ns + 2)
+    with pytest.raises(BackendControlError, match='semantics changed'):
+        validate_applied_ack_handoff(callback_ack, changed_ack)
+
+
+def test_applied_ack_callback_handoff_rejects_different_request_bytes():
+    session, client, clock, _events = setup()
+    callback_acks = []
+    ack = asyncio.run(session.transact(
+        Control.Request.OP_BIND_PENDING_STEP,
+        deadline_ns=clock.ns + 1_000_000_000,
+        on_applied=callback_acks.append,
+        pending_step_index=1, pending_source_sequence=1,
+        pending_transition_id='step-1'))
+    changed_request = Control.Request()
+    changed_request.schema_version = changed_request.SCHEMA_VERSION
+    changed_request.request_sequence = ack.request.request_sequence + 1
+    changed = BackendControlAck(serialize_message(changed_request),
+        ack.response_bytes, ack.observed_steady_ns)
+    with pytest.raises(BackendControlError, match='request identity changed'):
+        validate_applied_ack_handoff(callback_acks[0], changed)
 
 
 @pytest.mark.parametrize('field, value, reason', [

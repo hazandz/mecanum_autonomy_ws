@@ -11261,7 +11261,8 @@ class TrainingWorkerIO:
         """Một issuance thật qua Safety, application thật rồi transaction B1."""
         from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput
         from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
-        from mecanum_nav_rl.runtime_simulation.local_training_coordinator import B1SnapshotPending
+        from mecanum_nav_rl.runtime_simulation.local_training_coordinator import (
+            B1SnapshotPending, validate_applied_ack_handoff)
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity, stamp_ns
         if (not isinstance(action, (tuple, list)) or len(action) != 3
                 or any(type(v) not in (float, int) or not math.isfinite(v) or not -1 <= v <= 1 for v in action)):
@@ -11540,7 +11541,34 @@ class TrainingWorkerIO:
 
                         async def bind_and_arm_pending_admission():
                             ack = await bind_task
-                            post_ack_floor = arm_pending_policy_admission(ack)
+                            # BackendControlSession invokes the validated
+                            # APPLIED callback before this waiter resumes.
+                            # Join that handoff; do not run the admission
+                            # mutation a second time on the worker thread.
+                            with early_bind_admission_lock:
+                                callback_ack = early_bind.get('admission_ack')
+                            if callback_ack is None:
+                                # Test ports and compatible Future adapters
+                                # without a done-callback may invoke on_applied
+                                # synchronously only after their waiter returns.
+                                post_ack_floor = arm_pending_policy_admission(ack)
+                            else:
+                                response_bytes_identical = validate_applied_ack_handoff(
+                                    callback_ack, ack)
+                                post_ack_floor = early_bind['post_ack_floor']
+                            if callback_ack is not None and not response_bytes_identical:
+                                self.emit(
+                                    'PENDING_ADMISSION_ACK_CALLBACK_WAITER_CDR_DIFFERENCE', {
+                                        'request_sequence':ack.request.request_sequence,
+                                        'callback_observed_ns':callback_ack.observed_steady_ns,
+                                        'waiter_observed_ns':ack.observed_steady_ns,
+                                        'callback_response_sha256':hashlib.sha256(
+                                            callback_ack.response_bytes).hexdigest(),
+                                        'waiter_response_sha256':hashlib.sha256(
+                                            ack.response_bytes).hexdigest(),
+                                        'semantics_match':True,
+                                        'steady_ns':self.now(),
+                                    })
                             return ack, post_ack_floor
 
                         bind_ack_armed_task = asyncio.create_task(

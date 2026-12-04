@@ -54,6 +54,36 @@ class BackendControlAck:
         return deserialize_message(self.request_bytes, Control.Request)
 
 
+def validate_applied_ack_handoff(callback_ack: BackendControlAck,
+                                 transaction_ack: BackendControlAck) -> bool:
+    """Verify that the executor callback and waiter observed one APPLIED ACK.
+
+    The callback opens pending admission before the worker coroutine resumes.
+    The transaction waiter later joins that already completed response. Compare
+    contract fields, not CDR padding, and fail closed if either observation
+    changes the request identity or the backend's application fact.
+    Returns whether the two serialized response payloads were byte-identical.
+    """
+    if (not isinstance(callback_ack, BackendControlAck)
+            or not isinstance(transaction_ack, BackendControlAck)
+            or callback_ack.request_bytes != transaction_ack.request_bytes):
+        raise BackendControlError('backend callback/waiter ACK request identity changed')
+    left, right = callback_ack.response, transaction_ack.response
+    fields = (
+        'schema_version', 'backend_instance_id', 'request_sequence', 'result',
+        'reason_code', 'binding_revision', 'applied_binding_revision',
+        'applied_physics_iteration',
+    )
+    if any(getattr(left, field) != getattr(right, field) for field in fields):
+        raise BackendControlError('backend callback/waiter APPLIED ACK semantics changed')
+    if bytes(left.pending_admission_token) != bytes(right.pending_admission_token):
+        raise BackendControlError('backend callback/waiter admission token changed')
+    if (left.applied_sim_stamp.sec != right.applied_sim_stamp.sec
+            or left.applied_sim_stamp.nanosec != right.applied_sim_stamp.nanosec):
+        raise BackendControlError('backend callback/waiter application timestamp changed')
+    return callback_ack.response_bytes == transaction_ack.response_bytes
+
+
 def lifecycle_request_fields(snapshot: SafetyLifecycleState) -> dict:
     """Sao chép facts nguồn, gồm motion_permitted; không đổi READY thành hold giả."""
     if not isinstance(snapshot, SafetyLifecycleState):
