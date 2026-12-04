@@ -12125,6 +12125,70 @@ def test_delayed_backend_diagnostic_does_not_read_scheduler_state_on_ingress_thr
     assert 'scheduler' not in delayed
 
 
+def test_future_receipt_drain_does_not_hold_queue_lock_while_processing_new_receipt(monkeypatch):
+    from collections import deque
+    from threading import Event, Thread
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+    from rclpy.serialization import serialize_message
+
+    value, clock = worker()
+    value._pending_future_receipts = deque()
+    value._receipt_max_age_ns = 500_000_000
+    value._future_receipt_dispatch_active = False
+    ros_now = [clock.ns]
+    value.ros_now = lambda: ros_now[0]
+    deferred = Event()
+    process_entered, release_process = Event(), Event()
+    events, delivered = [], []
+    def emit(name, facts):
+        events.append((name, facts))
+        if name == 'RECEIPT_CLOCK_CATCHUP_DEFERRED':
+            deferred.set()
+    value.emit = emit
+
+    def prior_process(_message, _wire, _received_ns, **_kwargs):
+        process_entered.set()
+        if not release_process.wait(1):
+            raise TimeoutError('test did not release prior receipt processing')
+        delivered.append('prior')
+    prior = (clock.ns, clock.ns, prior_process, object(), b'prior-wire')
+    value._pending_future_receipts.append(prior)
+    drain = Thread(target=value._deliver_future_receipts_after_clock)
+    drain.start()
+    assert process_entered.wait(.5)
+
+    message = FinalIssuedCommandReceipt()
+    message.header.frame_id = 'base_link'
+    message.header.stamp.sec, message.header.stamp.nanosec = divmod(
+        clock.ns + 10_000_000, 1_000_000_000)
+    message.source = message.SOURCE_SAFE_STOP
+    message.sequence = 2
+    message.final_publish_sequence = 2
+    receive = value.observed_callback(FinalIssuedCommandReceipt,
+        '/mecanum/final_issued_command',
+        lambda receipt, *, received_ns: delivered.append(
+            ('later', receipt.final_publish_sequence, received_ns)))
+    received_system_ns = runner_module.time.time_ns()
+    incoming = Thread(target=lambda: receive(serialize_message(message), {
+        'source_timestamp':received_system_ns,
+        'received_timestamp':received_system_ns}))
+    incoming.start()
+    enqueued_while_processing = deferred.wait(.1)
+    release_process.set()
+    drain.join(1)
+    incoming.join(1)
+
+    assert enqueued_while_processing, 'new receipt callback blocked behind drain consumer'
+    assert not drain.is_alive() and not incoming.is_alive()
+    assert delivered[0] == 'prior'
+    assert len(value._pending_future_receipts) == 1
+    ros_now[0] = clock.ns + 10_000_000
+    value._deliver_future_receipts_after_clock()
+    assert [item[0] if isinstance(item, tuple) else item for item in delivered] == [
+        'prior', 'later']
+    assert not value._pending_future_receipts
+
+
 def test_future_receipt_waits_for_owned_ros_clock_and_keeps_original_receive_age(monkeypatch):
     from collections import deque
     from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt

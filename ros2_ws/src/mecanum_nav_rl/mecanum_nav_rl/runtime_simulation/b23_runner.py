@@ -5724,6 +5724,7 @@ class TrainingWorkerIO:
         self._receipt_max_age_ns = int(
             document['training']['local_training']['b1_receipt_max_age_ms']) * 1_000_000
         self._pending_future_receipts_lock = threading.Lock()
+        self._future_receipt_dispatch_active = False
         self._pending_future_ground_truth = deque()
         self._pending_future_ground_truth_lock = threading.Lock()
         self._ground_truth_max_age_ns = int(
@@ -6641,26 +6642,30 @@ class TrainingWorkerIO:
                     pending_receipts = getattr(self, '_pending_future_receipts', None)
                     if pending_receipts is None:
                         raise RuntimeError('receipt deferral queue is unavailable')
+                    deferred_facts = None
                     with self._pending_future_receipts_lock:
                         queue_behind_pending = bool(pending_receipts)
-                        if source_stamp_ns > ros_now_ns or queue_behind_pending:
+                        if (source_stamp_ns > ros_now_ns or queue_behind_pending
+                                or getattr(self, '_future_receipt_dispatch_active', False)):
                             if ingress_received_ns > self.now():
                                 raise ValueError('receipt receive timestamp moved backward')
                             if len(pending_receipts) >= 128:
                                 raise ValueError('future receipt deferral queue capacity exceeded')
                             pending_receipts.append(
                                 (source_stamp_ns, ingress_received_ns, delivery_process, message, wire))
-                            self.emit('RECEIPT_CLOCK_CATCHUP_DEFERRED', {
+                            deferred_facts = {
                                 'source_stamp_ns':source_stamp_ns, 'observed_ros_now_ns':ros_now_ns,
                                 'received_steady_ns':ingress_received_ns, 'deferred_steady_ns':self.now(),
                                 'wire_sha256':hashlib.sha256(wire).hexdigest(),
                                 'reason':('behind_prior_future_receipt' if queue_behind_pending
                                     and source_stamp_ns <= ros_now_ns else 'source_stamp_in_future'),
                                 'queue_size':len(pending_receipts),
-                                'max_original_receive_age_ns':self._receipt_max_age_ns})
-                            callback_stages['state_machine_dispatch_ns'] = (
-                                time.monotonic_ns() - stage_started_ns)
-                            return None
+                                'max_original_receive_age_ns':self._receipt_max_age_ns}
+                    if deferred_facts is not None:
+                        self.emit('RECEIPT_CLOCK_CATCHUP_DEFERRED', deferred_facts)
+                        callback_stages['state_machine_dispatch_ns'] = (
+                            time.monotonic_ns() - stage_started_ns)
+                        return None
                 if topic == '/mecanum/internal/ground_truth/odom':
                     source_stamp_ns = (int(message.header.stamp.sec) * 1_000_000_000
                         + int(message.header.stamp.nanosec))
@@ -6721,51 +6726,78 @@ class TrainingWorkerIO:
 
     def _deliver_future_receipts_after_clock(self):
         """Process only after the owned ROS clock catches up, retaining DDS receive age."""
-        with self._pending_future_receipts_lock:
-            rollback_observed = getattr(self, '_r07b_rollback_observed', None)
-            rollback_before_ns = getattr(self, '_r07b_rollback_pending_before_ns', None)
-            rollback_active = (
-                'time_only_rollback_after_contact_proof' in getattr(self, 'fault_hooks', ())
-                and rollback_observed is not None
-                and type(rollback_before_ns) is int)
-            if rollback_active and self._pending_future_receipts:
-                # A time_only reset changes the ROS-time epoch. Receipts already
-                # waiting for clock catch-up cannot be delivered across that
-                # boundary without confusing the old and new simulation epochs.
-                quarantined_ns = self.now()
-                while self._pending_future_receipts:
-                    source_stamp_ns, received_ns, _process, _message, wire = (
-                        self._pending_future_receipts.popleft())
-                    self.emit('B23_R07B_DEFERRED_RECEIPT_QUARANTINED_ON_ROLLBACK', {
-                        'reason':'pending_receipt_crossed_simulation_clock_epoch',
-                        'source_stamp_ns':source_stamp_ns,
-                        'received_steady_ns':received_ns,
-                        'quarantined_steady_ns':quarantined_ns,
-                        'original_receive_age_ns':max(0, quarantined_ns-received_ns),
-                        'max_original_receive_age_ns':self._receipt_max_age_ns,
-                        'pre_rollback_clock_baseline_ns':rollback_before_ns,
-                        'rollback_observed_steady_ns':rollback_observed.get('observed_steady_ns'),
-                        'wire_sha256':hashlib.sha256(wire).hexdigest(),
-                        'quarantined_before_ingress_validation':True})
-            while self._pending_future_receipts:
-                source_stamp_ns, received_ns, process, message, wire = self._pending_future_receipts[0]
-                now_ns = self.now()
-                ros_now_ns = self.ros_now()
-                if type(now_ns) is not int or now_ns < received_ns:
-                    raise RuntimeError('steady clock invalid while receipt waits for ROS clock')
-                age_ns = now_ns - received_ns
-                if age_ns > self._receipt_max_age_ns:
-                    self.emit('RECEIPT_CLOCK_CATCHUP_EXPIRED', {
-                        'source_stamp_ns':source_stamp_ns, 'ros_now_ns':ros_now_ns,
-                        'received_steady_ns':received_ns, 'checked_steady_ns':now_ns,
-                        'original_receive_age_ns':age_ns,
-                        'max_original_receive_age_ns':self._receipt_max_age_ns,
-                        'wire_sha256':hashlib.sha256(wire).hexdigest()})
-                    raise TimeoutError('receipt clock catch-up exceeded original B1 receipt freshness age')
-                if source_stamp_ns > ros_now_ns:
-                    return
-                self._pending_future_receipts.popleft()
+        queue_lock = self._pending_future_receipts_lock
+        while True:
+            quarantined = []
+            selected = None
+            expired = None
+            with queue_lock:
+                rollback_observed = getattr(self, '_r07b_rollback_observed', None)
+                rollback_before_ns = getattr(self, '_r07b_rollback_pending_before_ns', None)
+                rollback_active = (
+                    'time_only_rollback_after_contact_proof' in getattr(self, 'fault_hooks', ())
+                    and rollback_observed is not None
+                    and type(rollback_before_ns) is int)
+                if rollback_active and self._pending_future_receipts:
+                    # A time_only reset changes the ROS-time epoch. Receipts
+                    # waiting for catch-up are removed here, but evidence I/O
+                    # stays outside the queue lock.
+                    quarantined_ns = self.now()
+                    while self._pending_future_receipts:
+                        source_stamp_ns, received_ns, _process, _message, wire = (
+                            self._pending_future_receipts.popleft())
+                        quarantined.append({
+                            'reason':'pending_receipt_crossed_simulation_clock_epoch',
+                            'source_stamp_ns':source_stamp_ns,
+                            'received_steady_ns':received_ns,
+                            'quarantined_steady_ns':quarantined_ns,
+                            'original_receive_age_ns':max(0, quarantined_ns-received_ns),
+                            'max_original_receive_age_ns':self._receipt_max_age_ns,
+                            'pre_rollback_clock_baseline_ns':rollback_before_ns,
+                            'rollback_observed_steady_ns':rollback_observed.get('observed_steady_ns'),
+                            'wire_sha256':hashlib.sha256(wire).hexdigest(),
+                            'quarantined_before_ingress_validation':True})
+                if (not getattr(self, '_future_receipt_dispatch_active', False)
+                        and self._pending_future_receipts):
+                    entry = self._pending_future_receipts[0]
+                    source_stamp_ns, received_ns, _process, _message, wire = entry
+                    now_ns = self.now()
+                    ros_now_ns = self.ros_now()
+                    if type(now_ns) is not int or now_ns < received_ns:
+                        raise RuntimeError('steady clock invalid while receipt waits for ROS clock')
+                    age_ns = now_ns - received_ns
+                    if age_ns > self._receipt_max_age_ns:
+                        expired = {
+                            'source_stamp_ns':source_stamp_ns, 'ros_now_ns':ros_now_ns,
+                            'received_steady_ns':received_ns, 'checked_steady_ns':now_ns,
+                            'original_receive_age_ns':age_ns,
+                            'max_original_receive_age_ns':self._receipt_max_age_ns,
+                            'wire_sha256':hashlib.sha256(wire).hexdigest()}
+                    elif source_stamp_ns <= ros_now_ns:
+                        # Keep the head visible while dispatch runs outside the
+                        # lock. New receipts append behind it and cannot pass it.
+                        self._future_receipt_dispatch_active = True
+                        selected = entry
+            for facts in quarantined:
+                self.emit('B23_R07B_DEFERRED_RECEIPT_QUARANTINED_ON_ROLLBACK', facts)
+            if expired is not None:
+                self.emit('RECEIPT_CLOCK_CATCHUP_EXPIRED', expired)
+                raise TimeoutError('receipt clock catch-up exceeded original B1 receipt freshness age')
+            if selected is None:
+                return
+            source_stamp_ns, received_ns, process, message, wire = selected
+            try:
                 process(message, wire, received_ns)
+            except BaseException:
+                with queue_lock:
+                    self._future_receipt_dispatch_active = False
+                raise
+            with queue_lock:
+                self._future_receipt_dispatch_active = False
+                if (not self._pending_future_receipts
+                        or self._pending_future_receipts[0] is not selected):
+                    raise RuntimeError('future receipt queue head changed during FIFO dispatch')
+                self._pending_future_receipts.popleft()
 
     def _deliver_future_ground_truth_after_clock(self):
         """Apply queued oracle samples after clock catch-up, retaining DDS receive age."""
