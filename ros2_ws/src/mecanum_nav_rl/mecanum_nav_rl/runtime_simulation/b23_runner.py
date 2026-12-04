@@ -6356,6 +6356,7 @@ class TrainingWorkerIO:
                             + int(message.applied_sim_stamp.nanosec)),
                     }
                 if exact_ingress is not None:
+                    event_started_ns = time.monotonic_ns()
                     self.emit('B23_EXACT_INGRESS_CALLBACK', {
                         **exact_ingress,
                         'topic':topic,
@@ -6366,6 +6367,8 @@ class TrainingWorkerIO:
                         'executor_thread_name':threading.current_thread().name,
                         'executor_thread_native_id':threading.get_native_id(),
                     })
+                    callback_stages['exact_ingress_evidence_emit_ns'] = (
+                        time.monotonic_ns() - event_started_ns)
                     if (topic == backend_status_topic
                             and type(dds_to_callback_ns) is int
                             and reserve_backend_status_callback_delay_snapshot(
@@ -6374,6 +6377,12 @@ class TrainingWorkerIO:
                         # Read only scalar queue counts here. Taking the ingress
                         # lock at this diagnostic site could itself delay the
                         # exact status/application callback being measured.
+                        snapshot_started_ns = time.monotonic_ns()
+                        threads = worker_thread_identity_snapshot(
+                            capture_python_stacks=True)
+                        callback_stages['backend_status_thread_snapshot_capture_ns'] = (
+                            time.monotonic_ns() - snapshot_started_ns)
+                        snapshot_event_started_ns = time.monotonic_ns()
                         self.emit('B23_BACKEND_STATUS_CALLBACK_DELAY_THREAD_SNAPSHOT', {
                             **exact_ingress,
                             'publication_sequence_number':publication_sequence,
@@ -6390,11 +6399,12 @@ class TrainingWorkerIO:
                                 else len(ingress._oracles)),
                             'pending_backend_count':(None if ingress is None
                                 else len(ingress._states)),
-                            'threads':worker_thread_identity_snapshot(
-                                capture_python_stacks=True),
+                            'threads':threads,
                             'scheduler':worker_scheduler_snapshot(),
                             'wire_sha256':hashlib.sha256(wire).hexdigest(),
                         })
+                        callback_stages['backend_status_thread_snapshot_emit_ns'] = (
+                            time.monotonic_ns() - snapshot_event_started_ns)
                 if topic == backend_status_topic:
                     callback_stages['message_identity'] = {
                         'status_sequence':int(message.status_sequence),
@@ -6462,6 +6472,12 @@ class TrainingWorkerIO:
                     source_stamp_ns = (None if header is None else
                         int(header.stamp.sec)*1_000_000_000
                         + int(header.stamp.nanosec))
+                    snapshot_started_ns = time.monotonic_ns()
+                    threads = worker_thread_identity_snapshot(
+                        capture_python_stacks=True)
+                    callback_stages['oracle_thread_snapshot_capture_ns'] = (
+                        time.monotonic_ns() - snapshot_started_ns)
+                    snapshot_event_started_ns = time.monotonic_ns()
                     self.emit('B23_ORACLE_CALLBACK_DELAY_THREAD_SNAPSHOT', {
                         'publication_sequence_number':publication_sequence,
                         'source_stamp_ns':source_stamp_ns,
@@ -6472,10 +6488,11 @@ class TrainingWorkerIO:
                         'executor_thread_native_id':threading.get_native_id(),
                         'executor_thread_name':threading.current_thread().name,
                         'executor_thread_cpu_ns':time.thread_time_ns(),
-                        'threads':worker_thread_identity_snapshot(
-                            capture_python_stacks=True),
+                        'threads':threads,
                         'scheduler':worker_scheduler_snapshot(),
                         'wire_sha256':hashlib.sha256(wire).hexdigest()})
+                    callback_stages['oracle_thread_snapshot_emit_ns'] = (
+                        time.monotonic_ns() - snapshot_event_started_ns)
                 if (topic == '/mecanum/final_issued_command'
                         and type(dds_to_callback_ns) is int
                         and reserve_ingress_delay_diagnostic(
@@ -6647,6 +6664,9 @@ class TrainingWorkerIO:
                 if diagnostic is not None:
                     self.emit('B23_INGRESS_CALLBACK_SLOW', {
                         'topic':topic, **diagnostic,
+                        'callback_entry_steady_ns':started_ns,
+                        'callback_completed_steady_ns':time.monotonic_ns(),
+                        'message_identity':callback_stages.get('message_identity'),
                         'callback_stages':callback_stages,
                         'observed_ns':self.now()})
         return receive
