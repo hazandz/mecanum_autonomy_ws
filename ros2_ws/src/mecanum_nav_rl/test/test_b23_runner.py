@@ -11926,7 +11926,7 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash(mon
     assert type(exact['dds_receive_steady_ns']) is int
     assert type(exact['callback_steady_ns']) is int
     assert exact['executor_thread_name']
-    facts = events[0][1]
+    facts = events[1][1]
     assert facts['wire_bytes'] == len(wire)
     assert facts['wire_sha256'] == hashlib.sha256(wire).hexdigest()
     assert facts['source_system_ns'] == received_system_ns-1
