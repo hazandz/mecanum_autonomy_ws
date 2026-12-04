@@ -184,6 +184,34 @@ def test_ground_truth_event_sink_does_not_hold_backend_ingress_lock(source):
     assert not gt_thread.is_alive() and not backend_thread.is_alive()
 
 
+def test_ground_truth_records_shared_ingress_lock_wait(source):
+    """A delayed GroundTruth callback exposes real lock contention for diagnosis."""
+    f = source
+    entered = threading.Event()
+    completed = threading.Event()
+    f.ingress.lock.acquire()
+
+    def receive_ground_truth():
+        entered.set()
+        f.ingress.on_ground_truth(f.gt())
+        completed.set()
+
+    worker = threading.Thread(target=receive_ground_truth, name='oracle-lock-regression')
+    worker.start()
+    try:
+        assert entered.wait(1.0)
+        assert not completed.wait(0.02)
+    finally:
+        f.ingress.lock.release()
+        worker.join(1.0)
+
+    assert completed.is_set() and not worker.is_alive()
+    event = next(data for name, data in f.events if name == 'ORACLE_INGRESS_LOCK_WAIT')
+    assert event['lock_wait_ns'] >= 5_000_000
+    assert event['thread_name'] == 'oracle-lock-regression'
+    assert event['thread_native_id'] > 0
+
+
 @pytest.mark.parametrize('complete_on', ['backend', 'ground_truth'])
 def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source, complete_on):
     f = source; ingress = f.ingress

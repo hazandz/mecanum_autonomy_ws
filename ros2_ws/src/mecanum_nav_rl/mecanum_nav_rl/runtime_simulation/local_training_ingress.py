@@ -403,10 +403,27 @@ class LocalTrainingIngress:
     def on_ground_truth(self, msg, *, received_steady_ns=None):
         pair_evidence = []
         deferred_events = []
+        lock_wait_started_ns = time.monotonic_ns()
+        self.lock.acquire()
+        lock_acquired_ns = time.monotonic_ns()
         try:
             return self._on_ground_truth(msg, pair_evidence, deferred_events,
                 received_steady_ns=received_steady_ns)
         finally:
+            self.lock.release()
+            lock_wait_ns = lock_acquired_ns - lock_wait_started_ns
+            if lock_wait_ns >= 5_000_000:
+                try:
+                    self.emit('ORACLE_INGRESS_LOCK_WAIT', {
+                        'lock_wait_ns':lock_wait_ns,
+                        'lock_wait_started_ns':lock_wait_started_ns,
+                        'lock_acquired_ns':lock_acquired_ns,
+                        'received_steady_ns':received_steady_ns,
+                        'thread_name':threading.current_thread().name,
+                        'thread_native_id':threading.get_native_id(),
+                    })
+                except BaseException:
+                    pass
             for event, facts in deferred_events:
                 self.emit(event, facts)
             for event, facts in pair_evidence:
@@ -905,9 +922,27 @@ class LocalTrainingIngress:
 
     def publish_safety_state(self, msg, *, publish, source_instance_id):
         """Giữ biên nhận DDS sau publish thật và ghi nhận provenance."""
+        started_ns = time.monotonic_ns()
+        publish_started_ns = None
         with self.lock:
+            publish_started_ns = time.monotonic_ns()
             publish(msg)
             self.register_safety_publication(msg, source_instance_id=source_instance_id)
+        completed_ns = time.monotonic_ns()
+        lock_hold_ns = completed_ns - started_ns
+        if lock_hold_ns >= 5_000_000:
+            try:
+                self.emit('SAFETY_STATE_PUBLISH_LOCK_HOLD', {
+                    'lock_hold_ns':lock_hold_ns,
+                    'publish_duration_ns':completed_ns-publish_started_ns,
+                    'started_ns':started_ns,
+                    'publish_started_ns':publish_started_ns,
+                    'completed_ns':completed_ns,
+                    'thread_name':threading.current_thread().name,
+                    'thread_native_id':threading.get_native_id(),
+                })
+            except BaseException:
+                pass
 
     def register_safety_publication(self, msg, *, source_instance_id):
         """Biên producer nội bộ sau publish thật; không dùng metadata GID không có ở Jazzy."""
