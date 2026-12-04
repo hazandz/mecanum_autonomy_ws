@@ -8504,6 +8504,8 @@ def test_w1_pause_dispatch_uses_accepted_receipt_and_preserves_100ms_budget(nati
     value.fault_hooks = set()
     value.pause_ack = None
     value.expected_paused = False
+    value.events = []
+    value.emit = lambda name, facts: value.events.append((name, facts))
     result = asyncio.run(value.dispatch_w1_pause_after_native_acceptance(
         receipt, deadline_ns=1_500_000_000, published_ns=900_000_000))
 
@@ -8517,6 +8519,12 @@ def test_w1_pause_dispatch_uses_accepted_receipt_and_preserves_100ms_budget(nati
     assert confirmations == [ack]
     assert ordering.index('application_lookup') < ordering.index('pause_request')
     assert ordering.index('clock_read') < ordering.index('pause_request')
+    stages = [name for name, _facts in value.events if name.startswith('W1_PAUSE_')]
+    assert stages == [
+        'W1_PAUSE_GATE_WAIT_STARTED', 'W1_PAUSE_GATE_ACCEPTANCE_OBSERVED',
+        'W1_PAUSE_APPLICATION_WAIT_STARTED', 'W1_PAUSE_APPLICATION_OBSERVED',
+        'W1_PAUSE_NATIVE_REQUEST_READY', 'W1_PAUSE_NATIVE_REQUEST_ACK',
+    ]
 
 
 def test_w1_pause_dispatch_refuses_native_receipt_past_watchdog(native_reader):

@@ -8099,12 +8099,26 @@ class TrainingWorkerIO:
         from mecanum_nav_rl.runtime_simulation.local_training_coordinator import lifecycle_request_fields
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
 
+        source_sequence = getattr(receipt, 'source_sequence',
+            getattr(receipt, 'sequence', None))
+        stage_started_ns = self.now()
+        self.emit('W1_PAUSE_GATE_WAIT_STARTED', {
+            'final_publish_sequence':receipt.final_publish_sequence,
+            'source_sequence':source_sequence,
+            'stage_started_ns':stage_started_ns,
+            'deadline_ns':min(deadline_ns, published_ns + 1_000_000_000)})
         acceptance = await self.until(
             lambda: self.native_safe_stop_gate_acceptance_for_receipt(receipt),
             deadline_ns=min(deadline_ns, published_ns + 1_000_000_000),
             phase='native W1 SAFE_STOP receipt acceptance')
         gate_steady_ns = int(acceptance['fields']['steady_ns'])
         now_ns = self.now()
+        self.emit('W1_PAUSE_GATE_ACCEPTANCE_OBSERVED', {
+            'final_publish_sequence':receipt.final_publish_sequence,
+            'source_sequence':source_sequence,
+            'gate_accepted_steady_ns':gate_steady_ns,
+            'observed_steady_ns':now_ns,
+            'wait_wall_ns':now_ns-stage_started_ns})
         if gate_steady_ns > now_ns or now_ns - gate_steady_ns > 100_000_000:
             raise TimeoutError('native W1 receipt acceptance exceeded zero watchdog freshness')
 
@@ -8113,6 +8127,13 @@ class TrainingWorkerIO:
         # pause can freeze /clock one tick behind the already-applied status,
         # causing the reset validator to (correctly) reject a future proof.
         # Both joins remain inside the original gate-acceptance watchdog age.
+        stage_started_ns = self.now()
+        self.emit('W1_PAUSE_APPLICATION_WAIT_STARTED', {
+            'final_publish_sequence':receipt.final_publish_sequence,
+            'source_sequence':source_sequence,
+            'gate_accepted_steady_ns':gate_steady_ns,
+            'stage_started_ns':stage_started_ns,
+            'deadline_ns':min(deadline_ns, gate_steady_ns + 100_000_000)})
         application = await self.until(
             lambda: self.ingress.application_for_receipt(receipt),
             deadline_ns=min(deadline_ns, gate_steady_ns + 100_000_000),
@@ -8132,6 +8153,14 @@ class TrainingWorkerIO:
                 or state.applied_physics_iteration <= 0):
             raise RuntimeError('native W1 SAFE_STOP application does not match its exact receipt')
         now_ns = self.now()
+        self.emit('W1_PAUSE_APPLICATION_OBSERVED', {
+            'final_publish_sequence':receipt.final_publish_sequence,
+            'source_sequence':source_sequence,
+            'application_received_steady_ns':application_received_ns,
+            'application_physics_iteration':state.applied_physics_iteration,
+            'application_stamp_ns':application_stamp_ns,
+            'observed_steady_ns':now_ns,
+            'wait_wall_ns':now_ns-stage_started_ns})
         if (application_received_ns > now_ns or now_ns - application_received_ns > 100_000_000
                 or now_ns - gate_steady_ns > 100_000_000):
             raise TimeoutError('native W1 application exceeded zero watchdog freshness')
@@ -8177,6 +8206,14 @@ class TrainingWorkerIO:
         # Keep the established service-response allowance separate from the
         # stricter native pause-entry budget carried in the request.
         pause_deadline = min(deadline_ns, now_ns + 1_000_000_000)
+        self.emit('W1_PAUSE_NATIVE_REQUEST_READY', {
+            'final_publish_sequence':receipt.final_publish_sequence,
+            'source_sequence':source_sequence,
+            'gate_accepted_steady_ns':gate_steady_ns,
+            'request_ready_steady_ns':now_ns,
+            'gate_age_ns':now_ns-gate_steady_ns,
+            'pause_enter_budget_ms':int(budget_ms),
+            'native_rpc_deadline_ns':pause_deadline})
         self.ingress.begin_pause_transition(
             final_sequence=receipt.final_publish_sequence, deadline_ns=pause_deadline)
         if 'external_pause_after_w1_before_native_dispatch' in self.fault_hooks:
@@ -8192,6 +8229,12 @@ class TrainingWorkerIO:
             final_publisher_instance_id=self.final.publisher_instance_id,
             pause_fence_final_publish_sequence=receipt.final_publish_sequence,
             pause_enter_budget_ms=int(budget_ms))
+        self.emit('W1_PAUSE_NATIVE_REQUEST_ACK', {
+            'final_publish_sequence':receipt.final_publish_sequence,
+            'source_sequence':source_sequence,
+            'request_ack_steady_ns':self.now(),
+            'gate_accepted_steady_ns':gate_steady_ns,
+            'pause_enter_budget_ms':int(budget_ms)})
         self.ingress.confirm_pause_transition(ack)
         self.pause_ack = ack
         self.emit('NATIVE_PAUSE_CONFIRMED', {'request_cdr_hex': ack.request_bytes.hex(),
