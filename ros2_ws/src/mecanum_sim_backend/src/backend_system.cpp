@@ -954,6 +954,8 @@ public:
               << " reason=" << decision.reason
               << " sim_ns=" << now_sim
               << " steady_ns=" << timed_decision.steady_now_ns
+              << " accepted_receive_steady_ns="
+              << (decision.accepted ? gate_->LastAcceptedSteadyNs() : 0)
               << " watermark=" << gate_->Watermark()
               << " next_safe_stop=" << gate_->ExpectedSafeStopSequence()
               << " key=" << key << " source=" << source

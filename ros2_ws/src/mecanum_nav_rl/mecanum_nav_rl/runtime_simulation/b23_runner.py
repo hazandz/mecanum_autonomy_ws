@@ -6294,6 +6294,47 @@ class TrainingWorkerIO:
             try:
                 message = deserialize_message(wire,message_type)
                 callback_stages['deserialize_ns'] = time.monotonic_ns() - stage_started_ns
+                exact_ingress = None
+                if (topic == '/mecanum/final_issued_command'
+                        and int(message.source) == int(message.SOURCE_SAFE_STOP)):
+                    exact_ingress = {
+                        'source':'SAFE_STOP',
+                        'publisher_instance_id':int(message.final_publisher_instance_id),
+                        'final_publish_sequence':int(message.final_publish_sequence),
+                        'source_sequence':int(message.sequence),
+                        'transition_id':str(message.transition_id),
+                        'source_stamp_ns':(
+                            int(message.header.stamp.sec)*1_000_000_000
+                            + int(message.header.stamp.nanosec)),
+                    }
+                elif (topic == backend_status_topic
+                        and bool(message.applied_receipt_valid)
+                        and int(message.applied_final_publisher_instance_id) > 0
+                        and int(message.applied_final_publish_sequence) > 0):
+                    exact_ingress = {
+                        'source':'backend_application',
+                        'publisher_instance_id':int(message.applied_final_publisher_instance_id),
+                        'final_publish_sequence':int(message.applied_final_publish_sequence),
+                        'physics_iteration':int(message.applied_physics_iteration),
+                        'status_sequence':int(message.status_sequence),
+                        'source_stamp_ns':(
+                            int(message.header.stamp.sec)*1_000_000_000
+                            + int(message.header.stamp.nanosec)),
+                        'application_stamp_ns':(
+                            int(message.applied_sim_stamp.sec)*1_000_000_000
+                            + int(message.applied_sim_stamp.nanosec)),
+                    }
+                if exact_ingress is not None:
+                    self.emit('B23_EXACT_INGRESS_CALLBACK', {
+                        **exact_ingress,
+                        'topic':topic,
+                        'publication_sequence_number':publication_sequence,
+                        'dds_receive_steady_ns':ingress_received_ns,
+                        'callback_steady_ns':received_ns,
+                        'dds_to_callback_system_ns':dds_to_callback_ns,
+                        'executor_thread_name':threading.current_thread().name,
+                        'executor_thread_native_id':threading.get_native_id(),
+                    })
                 if topic == backend_status_topic:
                     callback_stages['message_identity'] = {
                         'status_sequence':int(message.status_sequence),
@@ -8083,9 +8124,26 @@ class TrainingWorkerIO:
         if (fields['key'] != str(publish_sequence)
                 or fields['source'] != '4'
                 or fields['source_sequence'] != str(source_sequence)
-                or fields['reason'] != 'accepted_once'):
+                or fields['reason'] != 'accepted_once'
+                or not str(fields.get('accepted_receive_steady_ns', '')).isdigit()):
             return None
         return record
+
+    @staticmethod
+    def native_safe_stop_gate_acceptance_steady_ns(record):
+        """Return ReceiptGate's receive-time watchdog anchor, not its later physics tick."""
+        fields = record.get('fields') if isinstance(record, dict) else None
+        if not isinstance(fields, dict):
+            raise ValueError('native SAFE_STOP acceptance record has no fields')
+        raw = fields.get('accepted_receive_steady_ns')
+        tick = fields.get('steady_ns')
+        if (not isinstance(raw, str) or not raw.isdigit()
+                or not isinstance(tick, str) or not tick.isdigit()):
+            raise ValueError('native SAFE_STOP acceptance lacks receive-time watchdog anchor')
+        receive_ns, tick_ns = int(raw), int(tick)
+        if receive_ns <= 0 or tick_ns < receive_ns:
+            raise ValueError('native SAFE_STOP receive-time anchor is invalid')
+        return receive_ns
 
     async def dispatch_w1_pause_after_native_acceptance(
             self, receipt, *, deadline_ns, published_ns):
@@ -8106,12 +8164,14 @@ class TrainingWorkerIO:
             lambda: self.native_safe_stop_gate_acceptance_for_receipt(receipt),
             deadline_ns=min(deadline_ns, published_ns + 1_000_000_000),
             phase='native W1 SAFE_STOP receipt acceptance')
-        gate_steady_ns = int(acceptance['fields']['steady_ns'])
+        gate_steady_ns = self.native_safe_stop_gate_acceptance_steady_ns(acceptance)
+        gate_tick_ns = int(acceptance['fields']['steady_ns'])
         now_ns = self.now()
         self.emit('W1_PAUSE_GATE_ACCEPTANCE_OBSERVED', {
             'final_publish_sequence':receipt.final_publish_sequence,
             'source_sequence':source_sequence,
             'gate_accepted_steady_ns':gate_steady_ns,
+            'gate_acceptance_physics_tick_ns':gate_tick_ns,
             'observed_steady_ns':now_ns,
             'wait_wall_ns':now_ns-stage_started_ns})
         if gate_steady_ns > now_ns or now_ns - gate_steady_ns > 100_000_000:

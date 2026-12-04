@@ -8479,7 +8479,8 @@ def test_native_safe_stop_acceptance_is_bound_to_exact_published_receipt(native_
         server_leader_pid=777, invocation_id='inv-1')
     accepted = dict(kind='B23_RECEIPT_GATE_RESULT', run_id='B23_TEST',
         fields=dict(disposition='3', key='12', reason='accepted_once',
-            sim_ns='1190000000', source='4', source_sequence='7', steady_ns='999000000'),
+            sim_ns='1190000000', source='4', source_sequence='7', steady_ns='999000000',
+            accepted_receive_steady_ns='900000000'),
         server_leader_pid=777, invocation_id='inv-1')
     path.write_text(json.dumps(ingress) + '\n' + json.dumps(accepted) + '\n')
     record = value.native_safe_stop_gate_acceptance_for_receipt(receipt)
@@ -8490,7 +8491,26 @@ def test_native_safe_stop_acceptance_is_bound_to_exact_published_receipt(native_
     assert value.native_safe_stop_gate_acceptance_for_receipt(unbound) is None
 
 
-def test_w1_pause_dispatch_uses_accepted_receipt_and_preserves_100ms_budget(native_reader):
+def test_w1_watchdog_anchor_uses_native_receipt_receive_time_not_physics_tick(native_reader):
+    value, path, _record = native_reader
+    receipt = NS(final_publisher_instance_id=55, final_publish_sequence=12,
+        source_sequence=7, publish_stamp_ns=300_000_000)
+    ingress = dict(kind='B23_SAFE_STOP_RECEIPT_INGRESS', run_id='B23_TEST',
+        fields=dict(publisher='55', key='12', source_sequence='7',
+            stamp_ns='300000000', receive_ns='400000000'),
+        server_leader_pid=777, invocation_id='inv-1')
+    accepted = dict(kind='B23_RECEIPT_GATE_RESULT', run_id='B23_TEST',
+        fields=dict(disposition='3', key='12', reason='accepted_once',
+            sim_ns='1190000000', source='4', source_sequence='7',
+            steady_ns='999000000', accepted_receive_steady_ns='900000000'),
+        server_leader_pid=777, invocation_id='inv-1')
+    path.write_text(json.dumps(ingress) + '\n' + json.dumps(accepted) + '\n')
+    record = value.native_safe_stop_gate_acceptance_for_receipt(receipt)
+    assert record['fields']['steady_ns'] == '999000000'  # physics-tick diagnostic
+    assert value.native_safe_stop_gate_acceptance_steady_ns(record) == 900_000_000
+
+
+def test_w1_pause_dispatch_uses_receive_time_for_remaining_watchdog_budget(native_reader):
     value, path, _record = native_reader
     from mecanum_nav_rl_interfaces.msg import SafetyLifecycleState
     from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
@@ -8503,7 +8523,8 @@ def test_w1_pause_dispatch_uses_accepted_receipt_and_preserves_100ms_budget(nati
         server_leader_pid=777, invocation_id='inv-1')
     accepted = dict(kind='B23_RECEIPT_GATE_RESULT', run_id='B23_TEST',
         fields=dict(disposition='3', key='12', reason='accepted_once',
-            sim_ns='1190000000', source='4', source_sequence='7', steady_ns='999000000'),
+            sim_ns='1190000000', source='4', source_sequence='7', steady_ns='999000000',
+            accepted_receive_steady_ns='900000000'),
         server_leader_pid=777, invocation_id='inv-1')
     path.write_text(json.dumps(ingress) + '\n' + json.dumps(accepted) + '\n')
     calls, transitions, confirmations, ordering = [], [], [], []
@@ -8529,8 +8550,8 @@ def test_w1_pause_dispatch_uses_accepted_receipt_and_preserves_100ms_budget(nati
     application = {'state':NS(applied_receipt_valid=True, local_zero_override=False,
         fault_flags=0, applied_final_publisher_instance_id=55,
         applied_final_publish_sequence=12, applied_physics_iteration=11,
-        applied_sim_stamp=NS(sec=1, nanosec=190_000_000)), 'received_ns':1_000_000_000}
-    value.now = lambda:1_000_000_000
+        applied_sim_stamp=NS(sec=1, nanosec=190_000_000)), 'received_ns':980_000_000}
+    value.now = lambda:990_000_000
     value.ros_now = lambda:ordering.append('clock_read') or 1_190_000_000
 
     async def until(predicate, *, deadline_ns, phase, **_kwargs):
@@ -8559,12 +8580,16 @@ def test_w1_pause_dispatch_uses_accepted_receipt_and_preserves_100ms_budget(nati
     assert len(calls) == len(transitions) == len(confirmations) == 1
     assert calls[0][0] == Control.Request.OP_PREPARE_RESET_PAUSE
     assert calls[0][1]['pause_fence_final_publish_sequence'] == 12
-    assert calls[0][1]['pause_enter_budget_ms'] == 99
-    assert 0 < calls[0][1]['deadline_ns'] <= 1_900_000_000
+    assert calls[0][1]['pause_enter_budget_ms'] == 10
+    assert 0 < calls[0][1]['deadline_ns'] <= 1_990_000_000
     assert transitions[0]['final_sequence'] == 12
     assert confirmations == [ack]
     assert ordering.index('application_lookup') < ordering.index('pause_request')
     assert ordering.index('clock_read') < ordering.index('pause_request')
+    gate_observed = next(facts for name, facts in value.events
+        if name == 'W1_PAUSE_GATE_ACCEPTANCE_OBSERVED')
+    assert gate_observed['gate_accepted_steady_ns'] == 900_000_000
+    assert gate_observed['gate_acceptance_physics_tick_ns'] == 999_000_000
     stages = [name for name, _facts in value.events if name.startswith('W1_PAUSE_')]
     assert stages == [
         'W1_PAUSE_GATE_WAIT_STARTED', 'W1_PAUSE_GATE_ACCEPTANCE_OBSERVED',
@@ -8583,7 +8608,8 @@ def test_w1_pause_dispatch_refuses_native_receipt_past_watchdog(native_reader):
         server_leader_pid=777, invocation_id='inv-1')
     accepted = dict(kind='B23_RECEIPT_GATE_RESULT', run_id='B23_TEST',
         fields=dict(disposition='3', key='12', reason='accepted_once',
-            sim_ns='1190000000', source='4', source_sequence='7', steady_ns='899000000'),
+            sim_ns='1190000000', source='4', source_sequence='7', steady_ns='899000000',
+            accepted_receive_steady_ns='899000000'),
         server_leader_pid=777, invocation_id='inv-1')
     path.write_text(json.dumps(ingress) + '\n' + json.dumps(accepted) + '\n')
     value.ingress = NS(begin_pause_transition=lambda **_kwargs: pytest.fail(
@@ -8609,7 +8635,8 @@ def test_w1_pause_dispatch_does_not_freeze_future_application_clock(native_reade
         server_leader_pid=777, invocation_id='inv-1')
     accepted = dict(kind='B23_RECEIPT_GATE_RESULT', run_id='B23_TEST',
         fields=dict(disposition='3', key='12', reason='accepted_once',
-            sim_ns='1190000000', source='4', source_sequence='7', steady_ns='999000000'),
+            sim_ns='1190000000', source='4', source_sequence='7', steady_ns='999000000',
+            accepted_receive_steady_ns='999000000'),
         server_leader_pid=777, invocation_id='inv-1')
     path.write_text(json.dumps(ingress) + '\n' + json.dumps(accepted) + '\n')
     application = {'state':NS(applied_receipt_valid=True, local_zero_override=False,
@@ -11867,6 +11894,7 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash(mon
 
     events.clear()
     message.applied_receipt_valid = True
+    message.applied_final_publisher_instance_id = 123
     message.applied_final_publish_sequence = 9
     message.applied_physics_iteration = 42
     message.status_sequence = 77
@@ -11888,7 +11916,16 @@ def test_backend_status_omits_generic_wire_event_and_keeps_applied_join_hash(mon
     received_system_ns = time.time_ns()
     assert receive(wire, {'source_timestamp':received_system_ns-1,
         'received_timestamp':received_system_ns}) == 'consumed'
-    assert [name for name, _ in events] == ['R08_APPLIED_STATUS_CLOCK_JOIN']
+    assert [name for name, _ in events] == [
+        'B23_EXACT_INGRESS_CALLBACK', 'R08_APPLIED_STATUS_CLOCK_JOIN']
+    exact = events[0][1]
+    assert exact['source'] == 'backend_application'
+    assert exact['publisher_instance_id'] == 123
+    assert exact['final_publish_sequence'] == 9
+    assert exact['source_stamp_ns'] == 0
+    assert type(exact['dds_receive_steady_ns']) is int
+    assert type(exact['callback_steady_ns']) is int
+    assert exact['executor_thread_name']
     facts = events[0][1]
     assert facts['wire_bytes'] == len(wire)
     assert facts['wire_sha256'] == hashlib.sha256(wire).hexdigest()
