@@ -201,6 +201,31 @@ def test_reset_rejects_stale_identity_or_invalid_standstill(sample, match):
             LocalTrainingResetAdapter.validate_standstill_window(samples)
 
 
+def test_reset_freshness_failure_reports_exact_age_without_relaxing_limit():
+    sample = replace(
+        _measurement(11, 550_000_000),
+        receive_steady_ns=700_000_000,
+    )
+    adapter = LocalTrainingResetAdapter(
+        Services(), lambda pause, timeout: True,
+        lambda: [sample], expected_session_id='run-1',
+        expected_config_hash='a' * 64, expected_backend_instance_id=7,
+        expected_reset_epoch=2, expected_episode_generation=3,
+        expected_runtime_generation=4, expected_final_publisher_instance_id=11,
+        expected_safe_stop_source_instance_id=12,
+        expected_barrier_stamp_ns=100_000_000,
+        sleep=lambda _: None, monotonic=lambda: 1.0,
+    )
+    with pytest.raises(ValueError) as error:
+        adapter._validate_identity_and_freshness([sample], after_steady_s=0.5)
+    assert str(error.value) == (
+        'reset measurement exceeds receive freshness: iteration=11, '
+        'stamp_ns=550000000, receive_steady_ns=700000000, '
+        'now_steady_ns=1000000000, receive_age_ns=300000000, '
+        'max_receive_age_ns=200000000'
+    )
+
+
 def test_reset_rejects_large_twist_after_successful_pose_ack():
     """Pose ACK cannot substitute for measured post-resume standstill."""
     post = [

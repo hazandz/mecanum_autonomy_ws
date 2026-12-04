@@ -419,12 +419,17 @@ class LocalTrainingResetAdapter:
                 raise ValueError(
                     'reset measurement receive timestamp is stale or future'
                 )
-            if (
-                self._monotonic() - receive_s
-                > self.MEASUREMENT_MAX_RECEIVE_AGE_S
-            ):
+            now_s = self._monotonic()
+            if now_s - receive_s > self.MEASUREMENT_MAX_RECEIVE_AGE_S:
+                now_ns = round(now_s * 1_000_000_000)
+                receive_age_ns = now_ns - sample.receive_steady_ns
                 raise ValueError(
-                    'reset measurement exceeds receive freshness'
+                    'reset measurement exceeds receive freshness: '
+                    f'iteration={sample.iteration}, stamp_ns={sample.stamp_ns}, '
+                    f'receive_steady_ns={sample.receive_steady_ns}, '
+                    f'now_steady_ns={now_ns}, receive_age_ns={receive_age_ns}, '
+                    'max_receive_age_ns='
+                    f'{round(self.MEASUREMENT_MAX_RECEIVE_AGE_S * 1_000_000_000)}'
                 )
             if self._oracle_max_age_ns is not None:
                 now_ns = round(self._monotonic() * 1_000_000_000)
