@@ -212,6 +212,45 @@ def test_worker_latency_diagnostic_separates_wall_gap_from_thread_cpu():
             thread_cpu_started_ns=1, thread_cpu_completed_ns=2)
 
 
+def test_backend_slow_callback_records_stage_timing_with_status_identity(monkeypatch):
+    from collections import deque
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    from rclpy.serialization import serialize_message
+
+    worker = object.__new__(TrainingWorkerIO)
+    worker.now = lambda:100
+    events = []
+    worker.emit = lambda event, facts: events.append((event, facts))
+    worker._last_dds_publication_sequences = {}
+    worker._physics_source_ingress_recent = deque(maxlen=64)
+    worker.fault_hooks = set()
+    worker.descriptor = {'backend_instance_id':41}
+    worker.ingress = NS(backend_state=None)
+    worker._r07c_restart_started_ns = None
+    clock = {'ns':0}
+    monkeypatch.setattr(runner_module.time, 'monotonic_ns',
+        lambda: clock.__setitem__('ns', clock['ns'] + 5_000_000) or clock['ns'])
+
+    status = SimulationContactState()
+    status.backend_instance_id = 41
+    status.status_sequence = 27
+    status.physics_iteration = 19
+    status.header.stamp.nanosec = 190_000_000
+    worker.observed_callback(SimulationContactState,
+        '/mecanum/local_training/backend_state',
+        lambda _message, received_steady_ns=None: None)(
+            serialize_message(status), raw_dds_message_info(monkeypatch))
+
+    slow = next(facts for event, facts in events if event == 'B23_INGRESS_CALLBACK_SLOW')
+    assert slow['callback_stages']['message_identity'] == {
+        'status_sequence':27, 'physics_iteration':19,
+        'source_stamp_ns':190_000_000}
+    assert slow['callback_stages']['metadata_ns'] > 0
+    assert slow['callback_stages']['deserialize_ns'] > 0
+    assert slow['callback_stages']['pre_dispatch_ns'] > 0
+    assert slow['callback_stages']['state_machine_dispatch_ns'] > 0
+
+
 def test_policy_cutoff_attempt_batch_bounds_history_work_and_rotates_fallback():
     stamps = [10, 20, 30, 40]
     first, cursor = policy_cutoff_attempt_batch(stamps, 0)

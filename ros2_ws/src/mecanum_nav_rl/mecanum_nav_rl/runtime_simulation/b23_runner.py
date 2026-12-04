@@ -6225,7 +6225,9 @@ class TrainingWorkerIO:
                     'wire_sha256':hashlib.sha256(wire).hexdigest(),'detected_ns':self.now()})
                 raise
 
-        def receive_unmeasured(raw, info):
+        def receive_unmeasured(raw, info, callback_stages=None):
+            callback_stages = callback_stages if callback_stages is not None else {}
+            stage_started_ns = time.monotonic_ns()
             if not isinstance(raw,(bytes,bytearray,memoryview)):
                 raise TypeError('raw subscription did not return serialized bytes')
             wire=bytes(raw)
@@ -6248,8 +6250,14 @@ class TrainingWorkerIO:
             dds_to_callback_ns = (
                 callback_system_ns - received_system_ns
                 if type(received_system_ns) is int else None)
+            callback_stages['metadata_ns'] = time.monotonic_ns() - stage_started_ns
+            callback_stages['publication_sequence_number'] = publication_sequence
+            callback_stages['received_system_ns'] = received_system_ns
+            callback_stages['callback_system_ns'] = callback_system_ns
+            callback_stages['dds_to_callback_system_ns'] = dds_to_callback_ns
             ingress_received_ns = received_ns
             dds_receive_valid = False
+            stage_started_ns = time.monotonic_ns()
             freshness_topics = (
                 '/mecanum/internal/ground_truth/odom',
                 '/mecanum/local_training/backend_state',
@@ -6261,6 +6269,8 @@ class TrainingWorkerIO:
                         callback_system_ns=callback_system_ns,
                         dds_received_system_ns=received_system_ns)
                     dds_receive_valid = True
+            callback_stages['receive_steady_mapping_ns'] = (
+                time.monotonic_ns() - stage_started_ns)
             delivery_process = lambda message, raw_wire, steady_ns: process(
                 message, raw_wire, steady_ns, receive_time_valid=dds_receive_valid)
             backend_status_topic = '/mecanum/local_training/backend_state'
@@ -6277,8 +6287,19 @@ class TrainingWorkerIO:
                     'message_info':message_info,
                     'callback_system_ns':callback_system_ns,
                     'dds_to_callback_system_ns':dds_to_callback_ns})
+            stage_started_ns = time.monotonic_ns()
             try:
                 message = deserialize_message(wire,message_type)
+                callback_stages['deserialize_ns'] = time.monotonic_ns() - stage_started_ns
+                if topic == backend_status_topic:
+                    callback_stages['message_identity'] = {
+                        'status_sequence':int(message.status_sequence),
+                        'physics_iteration':int(message.physics_iteration),
+                        'source_stamp_ns':(
+                            int(message.header.stamp.sec)*1_000_000_000
+                            + int(message.header.stamp.nanosec)),
+                    }
+                stage_started_ns = time.monotonic_ns()
                 if topic in ('/mecanum/internal/ground_truth/odom',
                         '/mecanum/local_training/backend_state'):
                     recent = getattr(self, '_physics_source_ingress_recent', None)
@@ -6471,6 +6492,8 @@ class TrainingWorkerIO:
                             'quarantined_before_ingress_validation':True,
                             'detected_ns':self.now()})
                         return None
+                callback_stages['pre_dispatch_ns'] = time.monotonic_ns() - stage_started_ns
+                stage_started_ns = time.monotonic_ns()
                 if topic == '/mecanum/final_issued_command':
                     source_stamp_ns = (int(message.header.stamp.sec) * 1_000_000_000
                         + int(message.header.stamp.nanosec))
@@ -6501,6 +6524,8 @@ class TrainingWorkerIO:
                                     and source_stamp_ns <= ros_now_ns else 'source_stamp_in_future'),
                                 'queue_size':len(pending_receipts),
                                 'max_original_receive_age_ns':self._receipt_max_age_ns})
+                            callback_stages['state_machine_dispatch_ns'] = (
+                                time.monotonic_ns() - stage_started_ns)
                             return None
                 if topic == '/mecanum/internal/ground_truth/odom':
                     source_stamp_ns = (int(message.header.stamp.sec) * 1_000_000_000
@@ -6523,17 +6548,23 @@ class TrainingWorkerIO:
                             'wire_sha256':hashlib.sha256(wire).hexdigest(),
                             **deferred,
                             'max_original_receive_age_ns':self._ground_truth_max_age_ns})
+                        callback_stages['state_machine_dispatch_ns'] = (
+                            time.monotonic_ns() - stage_started_ns)
                         return None
             except BaseException as error:
                 self.emit('INGRESS_CALLBACK_ERROR', {'topic':topic,'error':repr(error),
                     'wire_sha256':hashlib.sha256(wire).hexdigest(),'detected_ns':self.now()})
                 raise
-            return delivery_process(message, wire, ingress_received_ns)
+            result = delivery_process(message, wire, ingress_received_ns)
+            callback_stages['state_machine_dispatch_ns'] = (
+                time.monotonic_ns() - stage_started_ns)
+            return result
         def receive(raw, info):
             started_ns = time.monotonic_ns()
             cpu_started_ns, process_cpu_started_ns = time.thread_time_ns(), time.process_time_ns()
+            callback_stages = {}
             try:
-                return receive_unmeasured(raw, info)
+                return receive_unmeasured(raw, info, callback_stages)
             finally:
                 diagnostic = worker_latency_diagnostic(
                     started_ns=started_ns, completed_ns=time.monotonic_ns(),
@@ -6543,7 +6574,9 @@ class TrainingWorkerIO:
                     process_cpu_completed_ns=time.process_time_ns())
                 if diagnostic is not None:
                     self.emit('B23_INGRESS_CALLBACK_SLOW', {
-                        'topic':topic, **diagnostic, 'observed_ns':self.now()})
+                        'topic':topic, **diagnostic,
+                        'callback_stages':callback_stages,
+                        'observed_ns':self.now()})
         return receive
 
     def _deliver_future_receipts_after_clock(self):
