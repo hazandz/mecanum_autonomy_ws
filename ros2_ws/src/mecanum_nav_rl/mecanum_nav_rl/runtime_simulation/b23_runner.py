@@ -5698,12 +5698,12 @@ class TrainingWorkerIO:
             self.safety_executor = _new_local_training_safety_executor(self.context)
             self.safety_executor_wait_snapshot = instrument_executor_waits(self.safety_executor)
             base_params = [Parameter('use_sim_time', value=True)]
-            # Raw exact-ingress subscribers validate DDS receive age against
-            # steady time and read simulation time through the coordinator
-            # node. Keeping their own ROS clock subscription here adds a
-            # continuously ready /clock entity to the same executor as the
-            # bounded physics streams; the ingress callbacks need no ROS-time
-            # timer and must service those streams directly.
+            # Raw receipt/oracle/status ingress validates DDS receive age
+            # against steady time and reads simulation time through the
+            # coordinator node. Keeping a ROS clock subscription on these
+            # executors adds a continuously ready /clock entity alongside the
+            # exact streams; the ingress callbacks need no ROS-time timer and
+            # must service those receipts and physics rows directly.
             steady_ingress_params = [Parameter('use_sim_time', value=False)]
             mode_params = base_params + [Parameter('navigation_mode', value='LOCAL_TRAINING')]
             self.node = Node('b23_coordinator_ingress', context=self.context, parameter_overrides=base_params)
@@ -5835,7 +5835,7 @@ class TrainingWorkerIO:
             # unchanged.
             self.receipt_executor_node = Node(
                 'b23_receipt_ingress', context=self.context,
-                parameter_overrides=base_params)
+                parameter_overrides=steady_ingress_params)
             self.nodes.append(self.receipt_executor_node)
             receipt_observed = self.observed_callback(
                 FinalIssuedCommandReceipt, '/mecanum/final_issued_command',

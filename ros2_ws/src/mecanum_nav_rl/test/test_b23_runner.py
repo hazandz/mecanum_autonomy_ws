@@ -796,7 +796,7 @@ def test_exact_ingress_executor_nodes_do_not_subscribe_to_sim_clock():
             and isinstance(keyword.value, ast.Name)
             and keyword.value.id == 'steady_ingress_params'
             for keyword in node.keywords)]
-    assert len(node_calls) == 2
+    assert len(node_calls) == 3
     params = next(node for node in ast.walk(initializer)
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name)
