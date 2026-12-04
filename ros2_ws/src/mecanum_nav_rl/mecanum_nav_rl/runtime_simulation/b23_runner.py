@@ -539,6 +539,26 @@ def reserve_oracle_callback_delay_snapshot(owner, *, delay_ns,
     return True
 
 
+def reserve_backend_status_callback_delay_snapshot(owner, *, delay_ns,
+        limit=1, threshold_ns=20_000_000):
+    """Capture a bounded thread snapshot at a delayed backend-status callback."""
+    if type(delay_ns) is not int or delay_ns < 0:
+        return False
+    if type(threshold_ns) is not int or threshold_ns < 0:
+        raise ValueError('backend status callback snapshot threshold must be nonnegative')
+    if type(limit) is not int or limit < 0:
+        raise ValueError('backend status callback snapshot limit must be nonnegative')
+    if delay_ns < threshold_ns:
+        return False
+    count = getattr(owner, '_backend_status_callback_delay_snapshots', 0)
+    if type(count) is not int or count < 0:
+        raise ValueError('backend status callback snapshot count is invalid')
+    if count >= limit:
+        return False
+    owner._backend_status_callback_delay_snapshots = count + 1
+    return True
+
+
 def worker_thread_identity_snapshot(*, capture_python_stacks=False):
     """Map live native thread IDs to names/CPU clocks after a delay.
 
@@ -6346,6 +6366,35 @@ class TrainingWorkerIO:
                         'executor_thread_name':threading.current_thread().name,
                         'executor_thread_native_id':threading.get_native_id(),
                     })
+                    if (topic == backend_status_topic
+                            and type(dds_to_callback_ns) is int
+                            and reserve_backend_status_callback_delay_snapshot(
+                                self, delay_ns=dds_to_callback_ns)):
+                        ingress = getattr(self, 'ingress', None)
+                        # Read only scalar queue counts here. Taking the ingress
+                        # lock at this diagnostic site could itself delay the
+                        # exact status/application callback being measured.
+                        self.emit('B23_BACKEND_STATUS_CALLBACK_DELAY_THREAD_SNAPSHOT', {
+                            **exact_ingress,
+                            'publication_sequence_number':publication_sequence,
+                            'source_timestamp_system_ns':source_system_ns,
+                            'dds_received_system_ns':received_system_ns,
+                            'callback_system_ns':callback_system_ns,
+                            'dds_receive_steady_ns':ingress_received_ns,
+                            'callback_steady_ns':received_ns,
+                            'dds_to_callback_system_ns':dds_to_callback_ns,
+                            'executor_thread_name':threading.current_thread().name,
+                            'executor_thread_native_id':threading.get_native_id(),
+                            'executor_thread_cpu_ns':time.thread_time_ns(),
+                            'pending_oracle_count':(None if ingress is None
+                                else len(ingress._oracles)),
+                            'pending_backend_count':(None if ingress is None
+                                else len(ingress._states)),
+                            'threads':worker_thread_identity_snapshot(
+                                capture_python_stacks=True),
+                            'scheduler':worker_scheduler_snapshot(),
+                            'wire_sha256':hashlib.sha256(wire).hexdigest(),
+                        })
                 if topic == backend_status_topic:
                     callback_stages['message_identity'] = {
                         'status_sequence':int(message.status_sequence),
@@ -11222,6 +11271,7 @@ class TrainingWorkerIO:
         held_prebind = None
         early_bind_alignment = False
         early_bind = {}
+        early_bind_admission_lock = threading.RLock()
         previous_pending_ack = None
         if prebind_admission:
             if self.ingress.pending_ack is None or self.ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN:
@@ -11230,10 +11280,28 @@ class TrainingWorkerIO:
         zero_witness = await self.freeze_step_streams(deadline_ns=deadline)
         def arm_pending_policy_admission(ack):
             publish_admission = held_prebind is None and not align_admission_after_scan_boundary
-            post_ack_floor = self.ingress.last_published_sample_sequence
-            self.ingress.arm_pending(ack, publish_admission=publish_admission,
-                freeze_after_first=publish_admission)
-            return post_ack_floor
+            # BackendControlSession may call this from the control executor's
+            # validated APPLIED callback so the next Safety sample does not
+            # wait for the worker event loop to poll a completed RPC Future.
+            # Keep the ACK/floor pair idempotent when the coroutine later joins
+            # the same response, and take the sample watermark under ingress's
+            # lock so a concurrent producer cannot cross the post-ACK fence.
+            with early_bind_admission_lock:
+                installed = early_bind.get('admission_ack')
+                if installed is not None:
+                    if (installed.request_bytes != ack.request_bytes
+                            or installed.response_bytes != ack.response_bytes):
+                        raise RuntimeError('pending admission callback ACK changed before worker join')
+                    return early_bind['post_ack_floor']
+                with self.ingress.lock:
+                    post_ack_floor = self.ingress.last_published_sample_sequence
+                    self.ingress.arm_pending(ack, publish_admission=publish_admission,
+                        freeze_after_first=publish_admission)
+                    early_bind['admission_ack'] = ack
+                    early_bind['post_ack_floor'] = post_ack_floor
+                    early_bind['admission_ack_hook_ns'] = self.now()
+                    early_bind['admission_ack_hook_thread'] = threading.current_thread().name
+                return post_ack_floor
 
         def first_post_ack_admission_sequence(post_ack_floor):
             frozen = getattr(self.ingress, 'frozen_policy_admission_sequence', None)
@@ -11464,6 +11532,7 @@ class TrainingWorkerIO:
                         bind_task = asyncio.create_task(self.control.transact(
                             Control.Request.OP_BIND_PENDING_STEP,
                             deadline_ns=step_deadline,
+                            on_applied=arm_pending_policy_admission,
                             pending_step_index=token.step_index,
                             pending_source_sequence=token.step_index,
                             pending_transition_id=token.transition_id,
@@ -11642,6 +11711,8 @@ class TrainingWorkerIO:
                             'sample_sequence':prepared['target_sample_sequence'],
                             'step_index':token.step_index,
                             'transition_id':token.transition_id,
+                            'ack_hook_ns':early_bind.get('admission_ack_hook_ns'),
+                            'ack_hook_thread':early_bind.get('admission_ack_hook_thread'),
                             'steady_ns':self.now(),
                         })
                         return {'selected_receipt':receipt,

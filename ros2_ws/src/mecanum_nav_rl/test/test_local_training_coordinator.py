@@ -201,6 +201,66 @@ def test_control_ack_records_future_completion_separately_from_observation():
     assert ack_event['future_observation_delay_ns'] == 0
 
 
+def test_applied_control_ack_hook_runs_at_future_completion_before_polling_resume():
+    """Critical admission work can join the validated ACK on the executor callback."""
+    import threading
+    import time
+    class DelayedFuture:
+        def __init__(self):
+            self._event = threading.Event()
+            self._callbacks = []
+            self._value = None
+
+        def add_done_callback(self, callback):
+            if self.done(): callback(self)
+            else: self._callbacks.append(callback)
+
+        def done(self): return self._event.is_set()
+
+        def result(self):
+            assert self.done()
+            return self._value
+
+        def complete(self, value):
+            self._value = value
+            self._event.set()
+            for callback in tuple(self._callbacks): callback(self)
+
+    class DelayedClient:
+        def __init__(self): self.requests = []
+
+        def call_async(self, request):
+            self.requests.append(serialize_message(request))
+            future = DelayedFuture()
+            threading.Thread(target=lambda: (time.sleep(.01),
+                future.complete(response(request))), daemon=True).start()
+            return future
+
+    client = DelayedClient()
+    events = []
+    session = BackendControlSession(LocalTrainingBackendControlPort(client),
+        BackendSessionIdentity('session', 'a'*64, 'b'*64, 7, 8),
+        emit=lambda name, facts: events.append((name, facts)),
+        now_ns=time.monotonic_ns, pause=asyncio.sleep)
+    hook_calls = []
+
+    ack = asyncio.run(session.transact(
+        Control.Request.OP_BIND_PENDING_STEP,
+        deadline_ns=time.monotonic_ns() + 1_000_000_000,
+        on_applied=lambda observed: hook_calls.append((
+            observed.request.request_sequence,
+            observed.response.pending_admission_token,
+            threading.current_thread().name, time.monotonic_ns())),
+        pending_step_index=1, pending_source_sequence=1,
+        pending_transition_id='step-1'))
+
+    assert len(hook_calls) == 1
+    assert hook_calls[0][0] == ack.request.request_sequence
+    assert any(hook_calls[0][1])
+    assert hook_calls[0][2] != threading.current_thread().name
+    assert hook_calls[0][3] < ack.observed_steady_ns
+
+
 @pytest.mark.parametrize('field, value, reason', [
     ('backend_instance_id', 9, 'identity/schema'), ('schema_version', 1, 'identity/schema'),
     ('request_sequence', 999, 'identity/schema'), ('applied_binding_revision', 2, 'revision/application'),
@@ -211,10 +271,13 @@ def test_wrong_ack_cannot_update_revision_or_expose_token(field, value, reason):
     def respond(req):
         out = response(req); setattr(out, field, value); return out
     session, client, clock, events = setup(respond)
+    hook_calls = []
     with pytest.raises(BackendControlError, match=reason):
         asyncio.run(session.transact(Control.Request.OP_BIND_PENDING_STEP,
-                                    deadline_ns=clock.ns + 1_000_000_000))
+                                    deadline_ns=clock.ns + 1_000_000_000,
+                                    on_applied=hook_calls.append))
     assert session.revision == 0
+    assert hook_calls == []
     assert events[-1][0] == 'CONTROL_UNCERTAIN'
 
 

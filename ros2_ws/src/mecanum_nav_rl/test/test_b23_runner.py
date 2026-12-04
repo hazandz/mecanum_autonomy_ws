@@ -48,6 +48,7 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     safety_executor_cycle_diagnostic,
     parse_worker_scheduler_snapshot, worker_thread_identity_snapshot,
     reserve_oracle_callback_delay_snapshot,
+    reserve_backend_status_callback_delay_snapshot,
     worker_async_task_snapshot, spin_ready_callback_batch,
     spin_worker_executor_until_stopped, spin_receipt_executor_until_stopped,
     spin_backend_status_executor_until_stopped,
@@ -643,6 +644,20 @@ def test_oracle_delay_thread_snapshot_rejects_invalid_delay():
     assert reserve_oracle_callback_delay_snapshot(owner, delay_ns=None) is False
     assert reserve_oracle_callback_delay_snapshot(owner, delay_ns=-1) is False
     assert getattr(owner, '_oracle_callback_delay_snapshots', 0) == 0
+
+
+def test_backend_status_delay_snapshot_is_bounded_and_scoped_to_watchdog_path():
+    owner = type('Owner', (), {})()
+    assert [reserve_backend_status_callback_delay_snapshot(owner, delay_ns=value)
+        for value in (19_999_999, 20_000_000, 100_000_000)] == [False, True, False]
+    assert owner._backend_status_callback_delay_snapshots == 1
+
+
+def test_backend_status_delay_snapshot_rejects_invalid_delay():
+    owner = type('Owner', (), {})()
+    assert reserve_backend_status_callback_delay_snapshot(owner, delay_ns=None) is False
+    assert reserve_backend_status_callback_delay_snapshot(owner, delay_ns=-1) is False
+    assert getattr(owner, '_backend_status_callback_delay_snapshots', 0) == 0
 
 
 def test_backend_control_client_uses_dedicated_executor_node():
@@ -7559,7 +7574,8 @@ def worker():
     value.node.get_service_names_and_types = lambda: []
     value.world_client = NS(service_is_ready=lambda: True)
     value.emit = lambda _name, _facts: None
-    value.ingress = NS(fault=None, backend_state=None, backend_received_ns=clock.ns)
+    value.ingress = NS(fault=None, backend_state=None, backend_received_ns=clock.ns,
+        lock=threading.RLock())
     async def refresh_zero_before_pending_bind(*, deadline_ns):
         return {'test_witness': True, 'deadline_ns': deadline_ns}
     value.refresh_zero_before_pending_bind = refresh_zero_before_pending_bind
@@ -14682,6 +14698,7 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
     value.freeze_step_streams = lambda **_kwargs: asyncio.sleep(0,
         result={'witness':'prior exact zero'})
     value.ingress.lifecycle = NS(barrier_stamp=Time())
+    value.ingress.lock = threading.RLock()
     value.ingress.lifecycle.episode_generation = 1
     value.ingress.lifecycle.reset_epoch = 2
     value.ingress.lifecycle.runtime_generation = 3

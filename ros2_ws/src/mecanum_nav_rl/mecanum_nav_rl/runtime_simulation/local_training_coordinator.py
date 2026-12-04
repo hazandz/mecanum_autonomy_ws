@@ -9,6 +9,7 @@ import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
+import threading
 import time
 from typing import Callable
 
@@ -158,9 +159,13 @@ class BackendControlSession:
         self._sequence += 1
         return raw
 
-    async def transact(self, operation: int, *, deadline_ns: int, **fields) -> BackendControlAck:
+    async def transact(self, operation: int, *, deadline_ns: int,
+                       on_applied: Callable[[BackendControlAck], None] | None = None,
+                       **fields) -> BackendControlAck:
         if type(deadline_ns) is not int:
             raise TypeError('backend control deadline must be monotonic integer nanoseconds')
+        if on_applied is not None and not callable(on_applied):
+            raise TypeError('backend APPLIED callback must be callable')
         start = self._now()
         deadline = min(deadline_ns, start + self.MUTATION_NS)
         while self._lock.locked():
@@ -187,8 +192,52 @@ class BackendControlSession:
                     if callable(add_done_callback):
                         # Ghi mốc Future được rclpy hoàn tất, tách khỏi lúc
                         # coroutine worker được lập lịch lại để quan sát ACK.
-                        add_done_callback(
-                            lambda _future: future_completed_ns.append(self._now_ns()))
+                        # Với đường bind POLICY, callback APPLIED đã được xác
+                        # minh có thể mở admission ngay trên control executor;
+                        # không để worker polling làm trễ Safety tick kế tiếp.
+                        hook_state = {'invoked':False, 'ack':None, 'error':None}
+                        hook_lock = threading.Lock()
+
+                        def invoke_applied_hook(ack, *, _state=hook_state,
+                                                _lock=hook_lock, _callback=on_applied):
+                            with _lock:
+                                if _state['invoked']:
+                                    if (_state['ack'] is None
+                                            or _state['ack'].response_bytes != ack.response_bytes):
+                                        _state['error'] = BackendControlError(
+                                            'APPLIED callback observed conflicting ACK')
+                                    return
+                                _state['invoked'] = True
+                                _state['ack'] = ack
+                                try:
+                                    _callback(ack)
+                                except BaseException as error:
+                                    _state['error'] = error
+
+                        def observe_future(_future, *, _completed=future_completed_ns,
+                                _state=hook_state, _lock=hook_lock, _request=request,
+                                _raw=raw, _deadline=deadline,
+                                _invoke=invoke_applied_hook):
+                            completed_ns = self._now_ns()
+                            _completed.append(completed_ns)
+                            if on_applied is None or completed_ns >= _deadline:
+                                return
+                            try:
+                                response = _future.result()
+                                ack = self._validated_response_ack(
+                                    request=_request, request_bytes=_raw,
+                                    response=response, observed_ns=completed_ns,
+                                    allow_queued=True)
+                                if ack is not None and on_applied is not None:
+                                    _invoke(ack)
+                            except BaseException as error:
+                                with _lock:
+                                    _state['error'] = error
+
+                        add_done_callback(observe_future)
+                    else:
+                        hook_state = None
+                        hook_lock = None
                     while not future.done():
                         await self._bounded_pause(deadline)
                     observed = self._now()
@@ -217,25 +266,25 @@ class BackendControlSession:
                             raise BackendControlError('QUEUED ACK contains reason or admission token', ack)
                         await self._bounded_pause(deadline)
                         continue
-                    if response.result != response.RESULT_APPLIED or response.reason_code != response.REASON_NONE:
-                        raise BackendControlError('backend control rejected: ' + str(response.reason_code), ack)
-                    mutates = operation != Control.Request.OP_VERIFY_CONTACT_CAPABILITY
-                    expected = request.expected_binding_revision + int(mutates)
-                    allowed_revisions = {expected}
-                    if operation == Control.Request.OP_INHIBIT and self._uncertain_mutation:
-                        # Một mutation đã gửi có thể APPLIED dù client chưa nhận ACK.
-                        allowed_revisions.add(expected + 1)
-                    if (response.binding_revision not in allowed_revisions
-                            or response.applied_binding_revision != response.binding_revision
-                            or (response.applied_physics_iteration == 0 and operation != Control.Request.OP_INHIBIT)
-                            or response.applied_sim_stamp.sec < 0
-                            or not 0 <= response.applied_sim_stamp.nanosec < 1_000_000_000):
-                        raise BackendControlError('backend APPLIED revision/application fact invalid', ack)
+                    ack = self._validated_response_ack(request=request,
+                        request_bytes=raw, response=response, observed_ns=observed,
+                        allow_queued=False)
                     token = bytes(response.pending_admission_token)
-                    if operation == Control.Request.OP_BIND_PENDING_STEP and not any(token):
-                        raise BackendControlError('pending step APPLIED without admission token', ack)
-                    if operation != Control.Request.OP_BIND_PENDING_STEP and any(token):
-                        raise BackendControlError('non-pending ACK carries admission token', ack)
+                    if hook_state is not None and on_applied is not None:
+                        # Do not let the coroutine's polling path race the
+                        # executor callback and perform admission work itself.
+                        # The callback is the low-latency handoff; await its
+                        # completion using the same transaction deadline.
+                        while True:
+                            with hook_lock:
+                                if hook_state['error'] is not None:
+                                    raise BackendControlError(
+                                        'backend APPLIED callback failed', ack) from hook_state['error']
+                                if hook_state['invoked']:
+                                    break
+                            await self._bounded_pause(deadline)
+                    elif on_applied is not None:
+                        on_applied(ack)
                     self._revision = response.applied_binding_revision
                     self._emit('ACK_OBSERVED', {'request_sequence': request.request_sequence,
                                'revision': self._revision, 'observed_ns': observed,
@@ -335,6 +384,42 @@ class BackendControlSession:
                 self._active_task = None
                 if future is not None and future.done():
                     self._futures.remove(future)
+
+    def _validated_response_ack(self, *, request, request_bytes, response,
+                                observed_ns, allow_queued):
+        """Validate an actual response before it can open pending admission."""
+        if (not isinstance(response, Control.Response)
+                or response.schema_version != response.RESPONSE_SCHEMA_VERSION
+                or response.request_sequence != request.request_sequence
+                or response.backend_instance_id != self.identity.backend_instance_id):
+            raise BackendControlError('backend ACK identity/schema mismatch')
+        ack = BackendControlAck(request_bytes, serialize_message(response), observed_ns)
+        if response.result == response.RESULT_QUEUED:
+            if (not allow_queued or response.reason_code != response.REASON_NONE
+                    or any(response.pending_admission_token)):
+                raise BackendControlError('QUEUED ACK contains reason or admission token', ack)
+            return None
+        if response.result != response.RESULT_APPLIED or response.reason_code != response.REASON_NONE:
+            raise BackendControlError('backend control rejected: ' + str(response.reason_code), ack)
+        mutates = request.operation != Control.Request.OP_VERIFY_CONTACT_CAPABILITY
+        expected = request.expected_binding_revision + int(mutates)
+        allowed_revisions = {expected}
+        if request.operation == Control.Request.OP_INHIBIT and self._uncertain_mutation:
+            # Một mutation đã gửi có thể APPLIED dù client chưa nhận ACK.
+            allowed_revisions.add(expected + 1)
+        if (response.binding_revision not in allowed_revisions
+                or response.applied_binding_revision != response.binding_revision
+                or (response.applied_physics_iteration == 0
+                    and request.operation != Control.Request.OP_INHIBIT)
+                or response.applied_sim_stamp.sec < 0
+                or not 0 <= response.applied_sim_stamp.nanosec < 1_000_000_000):
+            raise BackendControlError('backend APPLIED revision/application fact invalid', ack)
+        token = bytes(response.pending_admission_token)
+        if request.operation == Control.Request.OP_BIND_PENDING_STEP and not any(token):
+            raise BackendControlError('pending step APPLIED without admission token', ack)
+        if request.operation != Control.Request.OP_BIND_PENDING_STEP and any(token):
+            raise BackendControlError('non-pending ACK carries admission token', ack)
+        return ack
 
 
 class B1SnapshotPending(ValueError):
