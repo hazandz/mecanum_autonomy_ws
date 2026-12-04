@@ -490,6 +490,34 @@ def worker_scheduler_snapshot():
 
 
 BACKEND_STATUS_DELAY_SNAPSHOT_THRESHOLD_NS = 50_000_000
+INGRESS_DELAY_DIAGNOSTIC_THRESHOLD_NS = 10_000_000
+
+
+def reserve_ingress_delay_diagnostic(owner, *, topic, delay_ns, limit=4,
+        threshold_ns=INGRESS_DELAY_DIAGNOSTIC_THRESHOLD_NS):
+    """Bound repeated per-sample age diagnostics without changing freshness checks."""
+    if not isinstance(topic, str) or not topic:
+        raise ValueError('ingress delay diagnostic topic is invalid')
+    if type(delay_ns) is not int or delay_ns < 0:
+        return False
+    if type(threshold_ns) is not int or threshold_ns < 0:
+        raise ValueError('ingress delay diagnostic threshold must be nonnegative')
+    if type(limit) is not int or limit < 0:
+        raise ValueError('ingress delay diagnostic limit must be nonnegative')
+    if delay_ns < threshold_ns:
+        return False
+    counts = getattr(owner, '_ingress_delay_diagnostics', None)
+    if counts is None:
+        counts = owner._ingress_delay_diagnostics = {}
+    if not isinstance(counts, dict):
+        raise ValueError('ingress delay diagnostic counts are invalid')
+    count = counts.get(topic, 0)
+    if type(count) is not int or count < 0:
+        raise ValueError('ingress delay diagnostic count is invalid')
+    if count >= limit:
+        return False
+    counts[topic] = count + 1
+    return True
 
 
 def reserve_backend_status_delay_snapshot(owner, *, delay_ns, limit=3,
@@ -6328,7 +6356,7 @@ class TrainingWorkerIO:
                 if (topic in ('/mecanum/internal/ground_truth/odom',
                         '/mecanum/local_training/backend_state')
                         and type(dds_to_callback_ns) is int
-                        and dds_to_callback_ns >= 10_000_000):
+                        and dds_to_callback_ns >= INGRESS_DELAY_DIAGNOSTIC_THRESHOLD_NS):
                     header = getattr(message, 'header', None)
                     source_stamp_ns = (None if header is None else
                         int(header.stamp.sec)*1_000_000_000
@@ -6336,38 +6364,46 @@ class TrainingWorkerIO:
                     event = ('ORACLE_DDS_RECEIVE_AGE'
                         if topic == '/mecanum/internal/ground_truth/odom'
                         else 'BACKEND_STATUS_DDS_RECEIVE_AGE')
-                    self.emit(event, {
-                        'publication_sequence_number':publication_sequence,
-                        'source_stamp_ns':source_stamp_ns,
-                        'physics_iteration':getattr(message, 'physics_iteration', None),
-                        'status_sequence':getattr(message, 'status_sequence', None),
-                        'source_timestamp_system_ns':source_system_ns,
-                        'dds_received_system_ns':received_system_ns,
-                        'callback_system_ns':callback_system_ns,
-                        'callback_steady_ns':received_ns,
-                        'estimated_dds_received_steady_ns':ingress_received_ns,
-                        'dds_to_callback_system_ns':dds_to_callback_ns,
-                        'wire_sha256':hashlib.sha256(wire).hexdigest()})
-                    if (topic == '/mecanum/internal/ground_truth/odom'
-                            and reserve_oracle_callback_delay_snapshot(
-                                self, delay_ns=dds_to_callback_ns)):
-                        self.emit('B23_ORACLE_CALLBACK_DELAY_THREAD_SNAPSHOT', {
+                    if reserve_ingress_delay_diagnostic(
+                            self, topic=topic, delay_ns=dds_to_callback_ns):
+                        self.emit(event, {
                             'publication_sequence_number':publication_sequence,
                             'source_stamp_ns':source_stamp_ns,
+                            'physics_iteration':getattr(message, 'physics_iteration', None),
+                            'status_sequence':getattr(message, 'status_sequence', None),
+                            'source_timestamp_system_ns':source_system_ns,
                             'dds_received_system_ns':received_system_ns,
                             'callback_system_ns':callback_system_ns,
                             'callback_steady_ns':received_ns,
+                            'estimated_dds_received_steady_ns':ingress_received_ns,
                             'dds_to_callback_system_ns':dds_to_callback_ns,
-                            'executor_thread_native_id':threading.get_native_id(),
-                            'executor_thread_name':threading.current_thread().name,
-                            'executor_thread_cpu_ns':time.thread_time_ns(),
-                            'threads':worker_thread_identity_snapshot(
-                                capture_python_stacks=True),
-                            'scheduler':worker_scheduler_snapshot(),
                             'wire_sha256':hashlib.sha256(wire).hexdigest()})
+                if (topic == '/mecanum/internal/ground_truth/odom'
+                        and type(dds_to_callback_ns) is int
+                        and reserve_oracle_callback_delay_snapshot(
+                            self, delay_ns=dds_to_callback_ns)):
+                    header = getattr(message, 'header', None)
+                    source_stamp_ns = (None if header is None else
+                        int(header.stamp.sec)*1_000_000_000
+                        + int(header.stamp.nanosec))
+                    self.emit('B23_ORACLE_CALLBACK_DELAY_THREAD_SNAPSHOT', {
+                        'publication_sequence_number':publication_sequence,
+                        'source_stamp_ns':source_stamp_ns,
+                        'dds_received_system_ns':received_system_ns,
+                        'callback_system_ns':callback_system_ns,
+                        'callback_steady_ns':received_ns,
+                        'dds_to_callback_system_ns':dds_to_callback_ns,
+                        'executor_thread_native_id':threading.get_native_id(),
+                        'executor_thread_name':threading.current_thread().name,
+                        'executor_thread_cpu_ns':time.thread_time_ns(),
+                        'threads':worker_thread_identity_snapshot(
+                            capture_python_stacks=True),
+                        'scheduler':worker_scheduler_snapshot(),
+                        'wire_sha256':hashlib.sha256(wire).hexdigest()})
                 if (topic == '/mecanum/final_issued_command'
                         and type(dds_to_callback_ns) is int
-                        and dds_to_callback_ns >= 10_000_000):
+                        and reserve_ingress_delay_diagnostic(
+                            self, topic=topic, delay_ns=dds_to_callback_ns)):
                     self.emit('FINAL_RECEIPT_DDS_RECEIVE_AGE', {
                         'publication_sequence_number':publication_sequence,
                         'receipt_source_sequence':int(message.sequence),
@@ -6425,25 +6461,6 @@ class TrainingWorkerIO:
                                 if type(received_system_ns) is int
                                 and type(source_system_ns) is int else None),
                         })
-                if (topic == backend_status_topic
-                        and type(dds_to_callback_ns) is int
-                        and dds_to_callback_ns >= 10_000_000
-                        and not (getattr(message, 'applied_receipt_valid', False)
-                            and (int(message.applied_final_publish_sequence)
-                                == getattr(getattr(self, 'ingress', None),
-                                    'r08_selected_application_sequence', None)
-                                or dds_to_callback_ns >= 100_000_000))):
-                    self.emit('BACKEND_STATUS_CALLBACK_DISPATCH_DELAY', {
-                        'publication_sequence_number':publication_sequence,
-                        'status_sequence':int(message.status_sequence),
-                        'physics_iteration':int(message.physics_iteration),
-                        'source_stamp_ns':int(message.header.stamp.sec)*1_000_000_000
-                            +int(message.header.stamp.nanosec),
-                        'source_timestamp_system_ns':source_system_ns,
-                        'received_timestamp_system_ns':received_system_ns,
-                        'callback_system_ns':callback_system_ns,
-                        'callback_steady_ns':received_ns,
-                        'dds_to_callback_system_ns':dds_to_callback_ns})
                 if (topic == backend_status_topic
                         and reserve_backend_status_delay_snapshot(
                             self, delay_ns=dds_to_callback_ns)):

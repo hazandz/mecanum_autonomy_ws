@@ -251,6 +251,46 @@ def test_backend_slow_callback_records_stage_timing_with_status_identity(monkeyp
     assert slow['callback_stages']['state_machine_dispatch_ns'] > 0
 
 
+def test_backend_delay_diagnostics_are_bounded_per_topic_and_not_duplicated(monkeypatch):
+    from collections import deque
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    from rclpy.serialization import serialize_message
+
+    worker = object.__new__(TrainingWorkerIO)
+    worker.now = lambda:10_000_000_000
+    events = []
+    worker.emit = lambda event, facts: events.append((event, facts))
+    worker._last_dds_publication_sequences = {}
+    worker._physics_source_ingress_recent = deque(maxlen=64)
+    worker.fault_hooks = set()
+    worker.descriptor = {'backend_instance_id':41}
+    worker.ingress = NS(backend_state=None)
+    worker._r07c_restart_started_ns = None
+    monkeypatch.setattr(runner_module.time, 'time_ns', lambda:1_000_000_000)
+
+    for sequence in range(1, 7):
+        status = SimulationContactState()
+        status.backend_instance_id = 41
+        status.status_sequence = sequence
+        status.physics_iteration = sequence
+        status.header.stamp.nanosec = sequence * 10_000_000
+        worker.observed_callback(SimulationContactState,
+            '/mecanum/local_training/backend_state',
+            lambda _message, received_steady_ns=None: None)(
+                serialize_message(status), {
+                    'source_timestamp':1_000_000_000,
+                    'received_timestamp':980_000_000,
+                    'publication_sequence_number':sequence})
+
+    age_events = [facts for event, facts in events
+        if event == 'BACKEND_STATUS_DDS_RECEIVE_AGE']
+    duplicate_events = [event for event, _facts in events
+        if event == 'BACKEND_STATUS_CALLBACK_DISPATCH_DELAY']
+    assert len(age_events) == 4
+    assert duplicate_events == []
+    assert [row['status_sequence'] for row in age_events] == [1, 2, 3, 4]
+
+
 def test_policy_cutoff_attempt_batch_bounds_history_work_and_rotates_fallback():
     stamps = [10, 20, 30, 40]
     first, cursor = policy_cutoff_attempt_batch(stamps, 0)
