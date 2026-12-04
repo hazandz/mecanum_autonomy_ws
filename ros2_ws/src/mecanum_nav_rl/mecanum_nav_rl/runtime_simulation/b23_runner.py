@@ -4236,7 +4236,8 @@ async def drain_final_publication_before_close(
                                 is not None and candidate.final_publish_sequence >= published_sequence
                                 else None), deadline_ns=deadline_ns,
                             phase='published current POLICY receipt native ingress')
-                        current_application = await io.until(
+                        wait_for_application = getattr(io, 'until_backend_application', io.until)
+                        current_application = await wait_for_application(
                             lambda: exact_policy_application(current_receipt),
                             deadline_ns=deadline_ns,
                             phase='published current POLICY exact native application')
@@ -4626,7 +4627,8 @@ async def await_r02g_exact_safe_stop_application(io, *, receipt, deadline_ns, ro
             or any((receipt.final_command.linear.x, receipt.final_command.linear.y,
                 receipt.final_command.angular.z))):
         raise RuntimeError('R02g exact application requires a zero SAFE_STOP receipt')
-    application = await io.until(
+    wait_for_application = getattr(io, 'until_backend_application', io.until)
+    application = await wait_for_application(
         lambda: io.ingress.application_for_receipt(receipt),
         deadline_ns=deadline_ns,
         phase='R02g exact native SAFE_STOP application: ' + route)
@@ -7200,8 +7202,10 @@ class TrainingWorkerIO:
             expected_native_fault_flags=None):
         """Wait for exact application evidence, waking on its real status callback."""
         if not hasattr(self, '_backend_application_event'):
+            wait_options = ({'expected_native_fault_flags':expected_native_fault_flags}
+                if expected_native_fault_flags is not None else {})
             return await self.until(predicate, deadline_ns=deadline_ns, phase=phase,
-                expected_native_fault_flags=expected_native_fault_flags)
+                **wait_options)
         deadline_ns = min(deadline_ns, self.deadline_ns)
         event = self._backend_application_event
         while self.now() < deadline_ns:
@@ -8525,7 +8529,7 @@ class TrainingWorkerIO:
         # fresh, and waiting for the pair can consume the unchanged 100 ms
         # freshness budget. A stale/future application still fails closed in
         # LocalTrainingResetAdapter when this fact is consumed.
-        application = await self.until(
+        application = await self.until_backend_application(
             lambda: self.ingress.application_for_receipt(receipt),
             deadline_ns=deadline_ns, phase='native applied SAFE_STOP receipt key')
         if not isinstance(application, dict) or application.get('state') is None:
