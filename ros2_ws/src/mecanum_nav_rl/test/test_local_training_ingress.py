@@ -25,6 +25,23 @@ def stamp(ns):
     return Time(sec=ns // 10**9, nanosec=ns % 10**9)
 
 
+def test_ingress_lock_timing_is_emitted_after_release(source):
+    import time
+
+    f = source
+    with f.ingress._timed_ingress_lock('test_section', {'sequence':7}):
+        time.sleep(0.006)
+
+    event, facts = next((event, facts) for event, facts in reversed(f.events)
+        if event == 'INGRESS_LOCK_TIMING')
+    assert event == 'INGRESS_LOCK_TIMING'
+    assert facts['section'] == 'test_section'
+    assert facts['identity'] == {'sequence':7}
+    assert facts['lock_hold_ns'] >= 5_000_000
+    assert f.ingress.lock.acquire(blocking=False)
+    f.ingress.lock.release()
+
+
 @pytest.fixture
 def source():
     root = Path(__file__).resolve().parents[4]

@@ -6,6 +6,7 @@ không publish /cmd_vel, không tự bind/rearm hoặc tạo application fact.
 from __future__ import annotations
 
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 import copy
 import hashlib
 import json
@@ -160,6 +161,29 @@ class LocalTrainingIngress:
         self._safety_publisher_gid = None
         self._safety_publications = OrderedDict()
         self._last_safety_payload = None
+
+    @contextmanager
+    def _timed_ingress_lock(self, section, identity=None):
+        """Measure slow ingress-lock sections without writing evidence under lock."""
+        wait_started_ns = time.monotonic_ns()
+        self.lock.acquire()
+        acquired_ns = time.monotonic_ns()
+        try:
+            yield
+        finally:
+            released_ns = time.monotonic_ns()
+            self.lock.release()
+            wait_ns, hold_ns = acquired_ns-wait_started_ns, released_ns-acquired_ns
+            if wait_ns >= 5_000_000 or hold_ns >= 5_000_000:
+                self.emit('INGRESS_LOCK_TIMING', {
+                    'section':section, 'identity':dict(identity or {}),
+                    'lock_wait_started_ns':wait_started_ns,
+                    'lock_acquired_ns':acquired_ns,
+                    'lock_released_ns':released_ns,
+                    'lock_wait_ns':wait_ns, 'lock_hold_ns':hold_ns,
+                    'thread_name':threading.current_thread().name,
+                    'thread_native_id':threading.get_native_id(),
+                })
 
     def _record_receive_clock(self, steady_ns, ros_ns):
         if (type(steady_ns) is not int or steady_ns < 0
@@ -411,15 +435,25 @@ class LocalTrainingIngress:
             return self._on_ground_truth(msg, pair_evidence, deferred_events,
                 received_steady_ns=received_steady_ns)
         finally:
+            lock_released_ns = time.monotonic_ns()
+            lock_hold_ns = lock_released_ns-lock_acquired_ns
+            queue_state = {'pending_oracle_count':len(self._oracles),
+                'pending_backend_count':len(self._states),
+                'physics_pair_count':len(self.physics_pairs)}
             self.lock.release()
             lock_wait_ns = lock_acquired_ns - lock_wait_started_ns
-            if lock_wait_ns >= 5_000_000:
+            if lock_wait_ns >= 5_000_000 or lock_hold_ns >= 5_000_000:
                 try:
                     self.emit('ORACLE_INGRESS_LOCK_WAIT', {
                         'lock_wait_ns':lock_wait_ns,
+                        'lock_hold_ns':lock_hold_ns,
                         'lock_wait_started_ns':lock_wait_started_ns,
                         'lock_acquired_ns':lock_acquired_ns,
+                        'lock_released_ns':lock_released_ns,
                         'received_steady_ns':received_steady_ns,
+                        'source_stamp_ns':(stamp_ns(msg.header.stamp)
+                            if hasattr(msg, 'header') and hasattr(msg.header, 'stamp') else None),
+                        **queue_state,
                         'thread_name':threading.current_thread().name,
                         'thread_native_id':threading.get_native_id(),
                     })
@@ -606,7 +640,10 @@ class LocalTrainingIngress:
     def _on_backend(self, msg, pair_evidence, deferred_events):
         if not isinstance(msg, SimulationContactState):
             self._fail('backend state type mismatch')
-        with self.lock:
+        with self._timed_ingress_lock('backend_status', {
+                'status_sequence':int(msg.status_sequence),
+                'physics_iteration':int(msg.physics_iteration),
+                'stamp_ns':stamp_ns(msg.header.stamp)}):
             raw, received = serialize_message(msg), self.now()
             received_ros = self.ros_now()
             self._record_receive_clock(received, received_ros)
@@ -787,7 +824,7 @@ class LocalTrainingIngress:
                 or abs(msg.angle_min - p['scan_angle_min_rad']) > 1e-6
                 or abs(msg.angle_max - p['scan_angle_max_rad']) > 1e-6):
             self._fail('scan metadata differs from pinned source profile')
-        with self.lock:
+        with self._timed_ingress_lock('scan', {'stamp_ns':stamp_ns(msg.header.stamp)}):
             stamp = stamp_ns(msg.header.stamp)
             raw = serialize_message(msg)
             if stamp in self.scans:
@@ -802,7 +839,11 @@ class LocalTrainingIngress:
         if not isinstance(msg, FinalIssuedCommandReceipt):
             self._fail('receipt generated type mismatch')
         deferred_events = []
-        with self.lock:
+        with self._timed_ingress_lock('receipt', {
+                'final_publish_sequence':int(msg.final_publish_sequence),
+                'source':int(msg.source), 'source_sequence':int(msg.sequence),
+                'step_index':int(msg.step_index),
+                'transition_id':str(msg.transition_id)}):
             raw = serialize_message(msg)
             if msg.final_publish_sequence in self._receipt_bytes:
                 if self._receipt_bytes[msg.final_publish_sequence] != raw:
@@ -959,7 +1000,9 @@ class LocalTrainingIngress:
         """Biên producer nội bộ sau publish thật; không dùng metadata GID không có ở Jazzy."""
         from mecanum_nav_rl_interfaces.msg import SafetyState
         import hashlib
-        with self.lock:
+        with self._timed_ingress_lock('safety_publication_registration', {
+                'source_instance_id':int(source_instance_id),
+                'stamp_ns':stamp_ns(msg.header.stamp)}):
             if (not isinstance(msg, SafetyState) or self._safety_publisher_gid is None
                     or source_instance_id != self.safe_stop_source_id or msg.header.frame_id != 'base_link'):
                 self._fail('Safety publication producer identity/frame mismatch')
@@ -983,7 +1026,8 @@ class LocalTrainingIngress:
         # holding the shared physics-ingress lock across a potentially blocking
         # publisher call.
         with self._safety_publication_lock:
-            with self.lock:
+            with self._timed_ingress_lock('safety_state', {
+                    'stamp_ns':stamp_ns(msg.header.stamp)}):
                 if not isinstance(msg, SafetyState):
                     self._fail('Safety state generated type mismatch')
                 raw, semantic = serialize_message(msg), safety_payload_bytes(msg)
