@@ -5631,16 +5631,12 @@ class TrainingWorkerIO:
         self.control_executor_thread = None
         self.control_executor_stop = threading.Event()
         self.control_executor_error = None
-        self.backend_status_executor = None
+        self.physics_ingress_executor = None
+        self.physics_ingress_executor_thread = None
+        self.physics_ingress_executor_stop = threading.Event()
+        self.physics_ingress_executor_error = None
         self.backend_status_executor_node = None
-        self.backend_status_executor_thread = None
-        self.backend_status_executor_stop = threading.Event()
-        self.backend_status_executor_error = None
-        self.oracle_executor = None
         self.oracle_executor_node = None
-        self.oracle_executor_thread = None
-        self.oracle_executor_stop = threading.Event()
-        self.oracle_executor_error = None
         self.safety_executor = None
         self.safety_thread = None
         self.safety_executor_error = None
@@ -5782,19 +5778,12 @@ class TrainingWorkerIO:
                 self.ground_truth_subscription = self.oracle_executor_node.create_subscription(
                     Odometry, ground_truth_topic, ground_truth_observed,
                     backend_qos, raw=True)
-            self.oracle_executor = SingleThreadedExecutor(context=self.context)
-            self.oracle_executor.add_node(self.oracle_executor_node)
-            self.oracle_executor_thread = threading.Thread(
-                target=self._spin_oracle_executor,
-                name='b23-oracle-ingress', daemon=False)
-            self.oracle_executor_thread.start()
             # Backend application/status is the join that proves a final
             # receipt reached physics. Keep its raw callback out of the
-            # single-thread clock/scan/lifecycle ingress executor: a queued
-            # sensor callback must not postpone the first exact application
-            # witness until the native SAFE_STOP watchdog budget is nearly
-            # spent. The callback still validates and updates the same ingress
-            # state machine; only executor ownership changes.
+            # single-thread clock/scan/lifecycle ingress executor. Oracle and
+            # backend callbacks share the exact-pair ingress lock, so the
+            # physics streams use one bounded serial executor and avoid
+            # competing executor threads around that state machine.
             backend_status_topic = '/mecanum/local_training/backend_state'
             self.backend_status_executor_node = Node(
                 'b23_backend_status_ingress', context=self.context,
@@ -5817,12 +5806,18 @@ class TrainingWorkerIO:
                 self.backend_status_subscription = self.backend_status_executor_node.create_subscription(
                     SimulationContactState, backend_status_topic, backend_status_observed,
                     backend_qos, raw=True)
-            self.backend_status_executor = SingleThreadedExecutor(context=self.context)
-            self.backend_status_executor.add_node(self.backend_status_executor_node)
-            self.backend_status_executor_thread = threading.Thread(
-                target=self._spin_backend_status_executor,
-                name='b23-backend-status-ingress', daemon=False)
-            self.backend_status_executor_thread.start()
+            # Exact oracle/status joins share one serial executor. Their
+            # measured callback age and shared ingress-lock waits make
+            # cross-executor contention a contributing scheduling hypothesis;
+            # this keeps ordering under one owner while preserving the exact
+            # join and all receive-time freshness checks.
+            self.physics_ingress_executor = SingleThreadedExecutor(context=self.context)
+            self.physics_ingress_executor.add_node(self.oracle_executor_node)
+            self.physics_ingress_executor.add_node(self.backend_status_executor_node)
+            self.physics_ingress_executor_thread = threading.Thread(
+                target=self._spin_physics_ingress_executor,
+                name='b23-physics-ingress', daemon=False)
+            self.physics_ingress_executor_thread.start()
             # Keep receipt ingress on its own executor. The local reader's
             # bounded history above preserves exact identities across callback
             # bursts while the publisher's offered latest-state QoS stays
@@ -6879,10 +6874,10 @@ class TrainingWorkerIO:
                     raise RuntimeError('LOCAL_TRAINING receipt executor failed') from self.receipt_executor_error
                 if getattr(self, 'control_executor_error', None) is not None:
                     raise RuntimeError('LOCAL_TRAINING control executor failed') from self.control_executor_error
-                if getattr(self, 'backend_status_executor_error', None) is not None:
-                    raise RuntimeError('LOCAL_TRAINING backend-status executor failed') from self.backend_status_executor_error
-                if getattr(self, 'oracle_executor_error', None) is not None:
-                    raise RuntimeError('LOCAL_TRAINING oracle executor failed') from self.oracle_executor_error
+                if getattr(self, 'physics_ingress_executor_error', None) is not None:
+                    raise RuntimeError(
+                        'LOCAL_TRAINING physics-ingress executor failed'
+                    ) from self.physics_ingress_executor_error
                 self._deliver_future_ground_truth_after_clock()
                 self._deliver_future_receipts_after_clock()
                 self._deliver_r04d_ingress_lifecycle_if_due()
@@ -8453,12 +8448,9 @@ class TrainingWorkerIO:
         control_executor_stop = getattr(self, 'control_executor_stop', None)
         if control_executor_stop is not None:
             control_executor_stop.set()
-        backend_status_executor_stop = getattr(self, 'backend_status_executor_stop', None)
-        if backend_status_executor_stop is not None:
-            backend_status_executor_stop.set()
-        oracle_executor_stop = getattr(self, 'oracle_executor_stop', None)
-        if oracle_executor_stop is not None:
-            oracle_executor_stop.set()
+        physics_ingress_executor_stop = getattr(self, 'physics_ingress_executor_stop', None)
+        if physics_ingress_executor_stop is not None:
+            physics_ingress_executor_stop.set()
         receipt_executor = getattr(self, 'receipt_executor', None)
         if receipt_executor is not None:
             try:
@@ -8473,20 +8465,13 @@ class TrainingWorkerIO:
                     errors.append('control_executor_shutdown_not_joined')
             except BaseException as error:
                 errors.append('control_executor_shutdown:' + repr(error))
-        backend_status_executor = getattr(self, 'backend_status_executor', None)
-        if backend_status_executor is not None:
+        physics_ingress_executor = getattr(self, 'physics_ingress_executor', None)
+        if physics_ingress_executor is not None:
             try:
-                if not backend_status_executor.shutdown(timeout_sec=1.0):
-                    errors.append('backend_status_executor_shutdown_not_joined')
+                if not physics_ingress_executor.shutdown(timeout_sec=1.0):
+                    errors.append('physics_ingress_executor_shutdown_not_joined')
             except BaseException as error:
-                errors.append('backend_status_executor_shutdown:' + repr(error))
-        oracle_executor = getattr(self, 'oracle_executor', None)
-        if oracle_executor is not None:
-            try:
-                if not oracle_executor.shutdown(timeout_sec=1.0):
-                    errors.append('oracle_executor_shutdown_not_joined')
-            except BaseException as error:
-                errors.append('oracle_executor_shutdown:' + repr(error))
+                errors.append('physics_ingress_executor_shutdown:' + repr(error))
         receipt_executor_thread = getattr(self, 'receipt_executor_thread', None)
         if receipt_executor_thread is not None:
             receipt_executor_thread.join(timeout=1.0)
@@ -8497,16 +8482,11 @@ class TrainingWorkerIO:
             control_executor_thread.join(timeout=1.0)
             if control_executor_thread.is_alive():
                 errors.append('control_executor_thread_not_joined')
-        backend_status_executor_thread = getattr(self, 'backend_status_executor_thread', None)
-        if backend_status_executor_thread is not None:
-            backend_status_executor_thread.join(timeout=1.0)
-            if backend_status_executor_thread.is_alive():
-                errors.append('backend_status_executor_thread_not_joined')
-        oracle_executor_thread = getattr(self, 'oracle_executor_thread', None)
-        if oracle_executor_thread is not None:
-            oracle_executor_thread.join(timeout=1.0)
-            if oracle_executor_thread.is_alive():
-                errors.append('oracle_executor_thread_not_joined')
+        physics_ingress_executor_thread = getattr(self, 'physics_ingress_executor_thread', None)
+        if physics_ingress_executor_thread is not None:
+            physics_ingress_executor_thread.join(timeout=1.0)
+            if physics_ingress_executor_thread.is_alive():
+                errors.append('physics_ingress_executor_thread_not_joined')
         if self.safety_executor is not None:
             try:
                 if not self.safety_executor.shutdown(timeout_sec=1.0):
@@ -8538,16 +8518,16 @@ class TrainingWorkerIO:
             and (worker_executor_thread is None or not worker_executor_thread.is_alive())
             and (receipt_executor_thread is None or not receipt_executor_thread.is_alive())
             and (control_executor_thread is None or not control_executor_thread.is_alive())
-            and (backend_status_executor_thread is None or not backend_status_executor_thread.is_alive())
-            and (oracle_executor_thread is None or not oracle_executor_thread.is_alive()))
+            and (physics_ingress_executor_thread is None or not physics_ingress_executor_thread.is_alive()))
         if owned_threads_joined:
             for node in reversed(self.nodes):
                 try:
                     owner = (self.safety_executor if node is self.safety else
                         self.receipt_executor if node is getattr(self, 'receipt_executor_node', None) else
                         self.control_executor if node is getattr(self, 'control_executor_node', None)
-                        else self.backend_status_executor if node is getattr(self, 'backend_status_executor_node', None)
-                        else self.oracle_executor if node is getattr(self, 'oracle_executor_node', None)
+                        else self.physics_ingress_executor if node in (
+                            getattr(self, 'backend_status_executor_node', None),
+                            getattr(self, 'oracle_executor_node', None))
                         else self.executor)
                     if owner is not None: owner.remove_node(node)
                     node.destroy_node()
@@ -8576,23 +8556,15 @@ class TrainingWorkerIO:
             if not self.control_executor_stop.is_set():
                 self.control_executor_error = error
 
-    def _spin_backend_status_executor(self):
+    def _spin_physics_ingress_executor(self):
         try:
             spin_backend_status_executor_until_stopped(
-                self.backend_status_executor, self.backend_status_executor_stop,
+                self.physics_ingress_executor, self.physics_ingress_executor_stop,
                 cycle_observer=lambda facts:self.emit(
-                    'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE', facts))
+                    'B23_PHYSICS_INGRESS_EXECUTOR_SLOW_CYCLE', facts))
         except BaseException as error:
-            if not self.backend_status_executor_stop.is_set():
-                self.backend_status_executor_error = error
-
-    def _spin_oracle_executor(self):
-        try:
-            spin_worker_executor_until_stopped(
-                self.oracle_executor, self.oracle_executor_stop)
-        except BaseException as error:
-            if not self.oracle_executor_stop.is_set():
-                self.oracle_executor_error = error
+            if not self.physics_ingress_executor_stop.is_set():
+                self.physics_ingress_executor_error = error
 
     async def startup(self):
         from rclpy.lifecycle import TransitionCallbackReturn
