@@ -1008,23 +1008,32 @@ class LocalTrainingIngress:
         """Biên producer nội bộ sau publish thật; không dùng metadata GID không có ở Jazzy."""
         from mecanum_nav_rl_interfaces.msg import SafetyState
         import hashlib
+        if (not isinstance(msg, SafetyState) or self._safety_publisher_gid is None
+                or source_instance_id != self.safe_stop_source_id or msg.header.frame_id != 'base_link'):
+            self._fail('Safety publication producer identity/frame mismatch')
+        # CDR/semantic serialization and hashing can take tens of milliseconds
+        # under load. Keep that work outside the shared lock used by physics
+        # ingress; publish_safety_state still serializes this producer against
+        # the matching DDS callback with _safety_publication_lock.
+        raw, semantic = serialize_message(msg), safety_payload_bytes(msg)
+        digest = hashlib.sha256(semantic).hexdigest()
+        raw_digest = hashlib.sha256(raw).hexdigest()
+        raw_hex = raw.hex()
+        publisher_gid = self._safety_publisher_gid
+        published_ns = self.now()
         with self._timed_ingress_lock('safety_publication_registration', {
                 'source_instance_id':int(source_instance_id),
                 'stamp_ns':stamp_ns(msg.header.stamp)}):
-            if (not isinstance(msg, SafetyState) or self._safety_publisher_gid is None
-                    or source_instance_id != self.safe_stop_source_id or msg.header.frame_id != 'base_link'):
-                self._fail('Safety publication producer identity/frame mismatch')
-            raw, semantic = serialize_message(msg), safety_payload_bytes(msg)
-            digest = hashlib.sha256(semantic).hexdigest()
             if digest not in self._safety_publications:
-                self._safety_publications[digest] = (semantic, self.now())
+                self._safety_publications[digest] = (semantic, published_ns)
             if len(self._safety_publications) > 128:
                 self._safety_publications.popitem(last=False)
-            event_facts = {'semantic_payload_sha256': digest,
-                'payload_encoding':'SafetyState full fields canonical JSON/v1',
-                'payload_sha256':hashlib.sha256(raw).hexdigest(),'message_cdr_hex':raw.hex(),
-                'source_instance_id': source_instance_id, 'publisher_gid_hex': self._safety_publisher_gid.hex(),
-                'published_ns': self._safety_publications[digest][1]}
+            registered_ns = self._safety_publications[digest][1]
+        event_facts = {'semantic_payload_sha256': digest,
+            'payload_encoding':'SafetyState full fields canonical JSON/v1',
+            'payload_sha256':raw_digest,'message_cdr_hex':raw_hex,
+            'source_instance_id': source_instance_id, 'publisher_gid_hex': publisher_gid.hex(),
+            'published_ns':registered_ns}
         self.emit('SAFETY_PUBLICATION_BOUND', event_facts)
 
     def on_safety_state(self, msg):

@@ -1228,6 +1228,35 @@ def test_safety_publication_evidence_sink_does_not_block_physics_ingress(source)
     assert not publication_thread.is_alive() and not oracle_thread.is_alive()
 
 
+def test_safety_publication_payload_serialization_does_not_hold_ingress_lock(source, monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as ingress_module
+
+    f = source
+    f.ingress.bind_safety_publisher_gid(bytes(range(24)))
+    state = SafetyState()
+    state.header.frame_id = 'base_link'
+    state.header.stamp = stamp(f.clock.ros)
+    lock_states = []
+    original_serialize = ingress_module.serialize_message
+    original_payload = ingress_module.safety_payload_bytes
+
+    def checked_serialize(message):
+        if isinstance(message, SafetyState):
+            lock_states.append(('cdr', f.ingress.lock._is_owned()))
+        return original_serialize(message)
+
+    def checked_payload(message):
+        lock_states.append(('semantic', f.ingress.lock._is_owned()))
+        return original_payload(message)
+
+    monkeypatch.setattr(ingress_module, 'serialize_message', checked_serialize)
+    monkeypatch.setattr(ingress_module, 'safety_payload_bytes', checked_payload)
+    f.ingress.register_safety_publication(state, source_instance_id=44)
+
+    assert lock_states == [('cdr', False), ('semantic', False)]
+
+
 def test_receipt_evidence_sink_does_not_block_physics_ingress(source):
     import threading
 
