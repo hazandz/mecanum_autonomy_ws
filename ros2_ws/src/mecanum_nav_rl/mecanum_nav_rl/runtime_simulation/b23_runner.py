@@ -3532,7 +3532,9 @@ async def drain_final_publication_before_close(
                         view.lifecycle.runtime_generation)
                 or ingress_receipt.transition_id != published_receipt.transition_id):
             raise RuntimeError('producer POLICY receipt and immutable native ingress disagree')
-        application = await io.until(lambda: exact_policy_application(ingress_receipt),
+        wait_for_application = getattr(io, 'until_backend_application', io.until)
+        application = await wait_for_application(
+            lambda: exact_policy_application(ingress_receipt),
             deadline_ns=deadline_ns,
             phase='published same-key POLICY exact native application')
         state = application['state']
@@ -5637,6 +5639,8 @@ class TrainingWorkerIO:
         self.now, self.pause = time.monotonic_ns, asyncio.sleep
         self._policy_input_loop = asyncio.get_running_loop()
         self._policy_input_event = asyncio.Event()
+        self._backend_application_loop = self._policy_input_loop
+        self._backend_application_event = asyncio.Event()
         self.deadline_ns = descriptor['active_deadline_ns']
         self.context = Context()
         self.nodes, self.calls = [], []
@@ -5774,6 +5778,7 @@ class TrainingWorkerIO:
                 final_publisher_id=self.final.publisher_instance_id, policy_source_id=self.policy_source_id,
                 safe_stop_source_id=self.safe_stop_source_id, safety_publish=self._publish_safety_input,
                 emit=emit_ingress_evidence, now_ros_ns=self.ros_now)
+            self.ingress.application_ready_callback = self._notify_backend_application_waiter
             self.final.ingress = self.ingress
             for message, topic, callback, qos in (
                 (LaserScan, '/scan', self.ingress.on_scan, sensor_qos),
@@ -7186,6 +7191,41 @@ class TrainingWorkerIO:
         """Wake the worker loop from a real Safety command/admission callback."""
         self._policy_input_loop.call_soon_threadsafe(self._policy_input_event.set)
 
+    def _notify_backend_application_waiter(self, publish_sequence, received_ns):
+        """Wake exact-application waiters after ingress retains the status proof."""
+        self._backend_application_loop.call_soon_threadsafe(
+            self._backend_application_event.set)
+
+    async def until_backend_application(self, predicate, *, deadline_ns, phase,
+            expected_native_fault_flags=None):
+        """Wait for exact application evidence, waking on its real status callback."""
+        if not hasattr(self, '_backend_application_event'):
+            return await self.until(predicate, deadline_ns=deadline_ns, phase=phase,
+                expected_native_fault_flags=expected_native_fault_flags)
+        deadline_ns = min(deadline_ns, self.deadline_ns)
+        event = self._backend_application_event
+        while self.now() < deadline_ns:
+            self.check(expected_native_fault_flags=expected_native_fault_flags)
+            value = predicate()
+            if value:
+                if self.now() >= deadline_ns:
+                    raise TimeoutError(phase + ': observation completed late')
+                return value
+            event.clear()
+            # The exact receipt-keyed application map is authoritative. Recheck
+            # after clearing to close the callback/event-clear race.
+            value = predicate()
+            if value:
+                if self.now() >= deadline_ns:
+                    raise TimeoutError(phase + ': observation completed late')
+                return value
+            remaining_s = max(0., (deadline_ns - self.now()) / 1_000_000_000)
+            try:
+                await asyncio.wait_for(event.wait(), timeout=min(0.002, remaining_s))
+            except asyncio.TimeoutError:
+                pass
+        raise TimeoutError(phase + ': deadline expired')
+
     async def until_policy_input(self, predicate, *, deadline_ns, phase,
             expected_native_fault_flags=None):
         """Wait promptly for exact Safety input delivery, with fault/deadline checks."""
@@ -8281,7 +8321,7 @@ class TrainingWorkerIO:
             'gate_accepted_steady_ns':gate_steady_ns,
             'stage_started_ns':stage_started_ns,
             'deadline_ns':min(deadline_ns, gate_steady_ns + 100_000_000)})
-        application = await self.until(
+        application = await self.until_backend_application(
             lambda: self.ingress.application_for_receipt(receipt),
             deadline_ns=min(deadline_ns, gate_steady_ns + 100_000_000),
             phase='native W1 exact SAFE_STOP application')

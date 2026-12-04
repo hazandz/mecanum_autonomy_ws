@@ -1026,6 +1026,9 @@ def test_policy_application_lookup_joins_exact_receipt_and_native_status(source)
     receipt.final_publisher_instance_id, receipt.final_publish_sequence = 55, 7
     receipt.final_command.linear.x = 0.25
     retained = f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
+    application_notifications = []
+    f.ingress.application_ready_callback = lambda key, received: application_notifications.append(
+        (key, received))
 
     status = f.backend(iteration=7, sequence=7)
     status.applied_receipt_valid = True
@@ -1034,6 +1037,8 @@ def test_policy_application_lookup_joins_exact_receipt_and_native_status(source)
     status.applied_physics_iteration = 7
     status.applied_sim_stamp = stamp(f.clock.ros)
     f.ingress.on_backend(status)
+
+    assert application_notifications == [(7, f.clock.steady)]
 
     application = f.ingress.policy_application_for_receipt(receipt)
     assert retained.source.name == 'POLICY'

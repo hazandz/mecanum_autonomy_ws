@@ -151,6 +151,7 @@ class LocalTrainingIngress:
         self._receipt_views = OrderedDict()
         self._last_applied_sequence = 0
         self.r08_selected_application_callback = None
+        self.application_ready_callback = None
         self.pending_ack = self.observation0_ack = None
         self.admission_state = LocalTrainingSafetyInput.ADMISSION_INHIBITED
         self.admission_publication_enabled = False
@@ -1139,6 +1140,9 @@ class LocalTrainingIngress:
         if (lifecycle_identity(status) != receipt.lifecycle
                 or stamp_ns(status.applied_sim_stamp) < receipt.publish_stamp_ns):
             self._fail('native application does not join actual receipt context/stamp')
+        notify_application = getattr(self, 'application_ready_callback', None)
+        if callable(notify_application):
+            notify_application(receipt.final_publish_sequence, received)
         data = {'source_instance_id': receipt.source_instance_id, 'source_sequence': receipt.source_sequence,
             'step_index': receipt.step_index, 'transition_id': receipt.transition_id,
             'publisher_instance_id': receipt.final_publisher_instance_id,

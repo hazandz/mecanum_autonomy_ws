@@ -106,6 +106,34 @@ def test_policy_input_waiter_wakes_on_exact_callback_without_polling_delay():
     asyncio.run(scenario())
 
 
+def test_backend_application_waiter_wakes_on_retained_status_callback():
+    async def scenario():
+        io = TrainingWorkerIO.__new__(TrainingWorkerIO)
+        io._backend_application_loop = asyncio.get_running_loop()
+        io._backend_application_event = asyncio.Event()
+        io.deadline_ns = time.monotonic_ns() + 1_000_000_000
+        io.now = time.monotonic_ns
+        io.check = lambda **_kwargs: None
+        application = {}
+
+        def callback_thread():
+            time.sleep(0.01)
+            application['exact'] = {'publish_sequence': 21, 'received_ns': time.monotonic_ns()}
+            io._notify_backend_application_waiter(21, application['exact']['received_ns'])
+
+        callback = threading.Thread(target=callback_thread)
+        callback.start()
+        started = time.monotonic()
+        result = await io.until_backend_application(lambda: application.get('exact'),
+            deadline_ns=io.deadline_ns, phase='exact application callback wake')
+        elapsed = time.monotonic() - started
+        callback.join(timeout=1)
+        assert result['publish_sequence'] == 21
+        assert elapsed < 0.1
+
+    asyncio.run(scenario())
+
+
 def test_heartbeat_trace_staging_directory_is_run_bound_and_private(tmp_path):
     tmp_path.chmod(0o700)
     root, trace = create_heartbeat_trace_staging_directory(
