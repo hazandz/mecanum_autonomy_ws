@@ -10315,6 +10315,7 @@ class TrainingWorkerIO:
         from mecanum_nav_rl_interfaces.msg import CommandEnvelope
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
 
+        reuse_started_ns = self.now()
         if not isinstance(zero_witness, dict):
             raise RuntimeError('R08 pending bind requires the exact aligned SAFE_STOP witness')
         adapter = self.safety.local_training
@@ -10407,20 +10408,65 @@ class TrainingWorkerIO:
                 or applied.config_hash != self.descriptor['config_hash']
                 or lifecycle_identity(applied) != expected_lifecycle):
             raise RuntimeError('R08 exact SAFE_STOP application identity/state mismatch')
-        self.read_native_input_watermark()
         key = (str(receipt.final_publisher_instance_id),
             str(receipt.final_publish_sequence), str(receipt.source_sequence),
             str(receipt.publish_stamp_ns))
-        native = getattr(self, '_native_safe_stop_ingress', {}).get(key)
+        # await_exact_r08_zero_application has already joined this exact
+        # native ingress record to the application witness. Avoid rescanning
+        # the append-only native event stream on the freshness-critical path:
+        # a large backlog of unrelated status/gate rows can otherwise consume
+        # the remaining 100 ms watchdog budget after the witness was joined.
+        native_records = getattr(self, '_native_safe_stop_ingress', {})
+        native = native_records.get(key)
+        rescan_timing = None
+        if native is None:
+            read_started_ns = self.now()
+            read_offset = getattr(self, '_native_offset', 0)
+            self.read_native_input_watermark()
+            read_completed_ns = self.now()
+            native_records = getattr(self, '_native_safe_stop_ingress', {})
+            native = native_records.get(key)
+            if read_completed_ns - read_started_ns >= 5_000_000:
+                rescan_timing = {
+                    'publisher_instance_id':receipt.final_publisher_instance_id,
+                    'final_publish_sequence':receipt.final_publish_sequence,
+                    'source_sequence':receipt.source_sequence,
+                    'read_started_ns':read_started_ns,
+                    'read_completed_ns':read_completed_ns,
+                    'read_elapsed_ns':read_completed_ns-read_started_ns,
+                    'read_offset_before':read_offset,
+                    'read_offset_after':getattr(self, '_native_offset', read_offset),
+                }
         try:
             native_receive_ns = int(native['fields']['receive_ns'])
         except (TypeError, KeyError, ValueError):
             raise RuntimeError('R08 latest SAFE_STOP lacks exact native ingress evidence') from None
+        if rescan_timing is not None:
+            self.emit('R08_NATIVE_INGRESS_RESCAN_TIMING', {
+                **rescan_timing,
+                'native_receive_ns':native_receive_ns,
+                'freshness_deadline_ns':native_receive_ns+100_000_000,
+                'steady_ns':rescan_timing['read_completed_ns'],
+            })
         observed_ns = self.now()
         native_age_ns = observed_ns - native_receive_ns
         application_age_ns = observed_ns - received_ns
         if (native_age_ns < 0 or native_age_ns > 100_000_000
                 or application_age_ns < 0 or application_age_ns > 100_000_000):
+            self.emit('R08_ZERO_WITNESS_REUSE_REJECTED_STALE', {
+                'publisher_instance_id':receipt.final_publisher_instance_id,
+                'final_publish_sequence':receipt.final_publish_sequence,
+                'source_sequence':receipt.source_sequence,
+                'native_receive_ns':native_receive_ns,
+                'freshness_deadline_ns':native_receive_ns+100_000_000,
+                'native_age_ns':native_age_ns,
+                'application_received_ns':received_ns,
+                'application_deadline_ns':received_ns+100_000_000,
+                'application_age_ns':application_age_ns,
+                'reuse_started_ns':reuse_started_ns,
+                'validation_elapsed_ns':observed_ns-reuse_started_ns,
+                'steady_ns':observed_ns,
+            })
             raise RuntimeError('R08 exact SAFE_STOP witness exceeds unchanged 100 ms freshness')
         self.emit(event_name, {
             'aligned_publish_sequence':aligned_receipt.final_publish_sequence,

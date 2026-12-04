@@ -1906,7 +1906,8 @@ def test_r08_reuses_exact_applied_zero_without_refreshing_watchdog():
         publication_for_source_sequence=lambda **_kwargs:publication)
     worker._native_safe_stop_ingress={('77','2','2','5020000000'):
         {'fields':{'receive_ns':'80'}}}
-    worker.read_native_input_watermark=lambda:None
+    worker.read_native_input_watermark=lambda:pytest.fail(
+        'reuse must consume the exact native ingress witness already joined for this receipt')
     worker.now=lambda:100
     events=[]; worker.emit=lambda name,facts:events.append((name,facts))
 
