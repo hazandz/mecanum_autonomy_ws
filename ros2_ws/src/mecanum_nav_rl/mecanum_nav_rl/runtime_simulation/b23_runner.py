@@ -5436,6 +5436,7 @@ def instrument_executor_waits(executor, *, now_ns=time.monotonic_ns,
 WORKER_CALLBACK_BATCH_BUDGET_NS = 2_000_000
 WORKER_CALLBACK_BATCH_MAX = 64
 WORKER_EXECUTOR_WAIT_S = 0.002
+_B23_EXECUTOR_DISPATCH = threading.local()
 
 
 def spin_receipt_executor_until_stopped(executor, stop_event, *, timeout_s=0.01):
@@ -5495,12 +5496,21 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
             diagnostics['wait_wall_ns'] += elapsed
             diagnostics['wait_max_wall_ns'] = max(diagnostics['wait_max_wall_ns'], elapsed)
         callback_started_ns = now_ns()
+        _B23_EXECUTOR_DISPATCH.current = {
+            'wait_started_ns':wait_started_ns,
+            'ready_selected_ns':callback_started_ns,
+            'handler_started_ns':callback_started_ns,
+            'entity_type':type(entity).__name__,
+            'entity_topic':getattr(entity, 'topic_name', None),
+            'node_name':getattr(node, 'get_name', lambda: None)(),
+        }
         try:
             handler()
             if handler.exception() is not None:
                 raise handler.exception()
             handler.result()
         finally:
+            _B23_EXECUTOR_DISPATCH.current = None
             if diagnostics is not None:
                 elapsed = now_ns() - callback_started_ns
                 diagnostics['callback_wall_ns'] += elapsed
@@ -6290,6 +6300,16 @@ class TrainingWorkerIO:
         def receive_unmeasured(raw, info, callback_stages=None):
             callback_stages = callback_stages if callback_stages is not None else {}
             stage_started_ns = time.monotonic_ns()
+            executor_dispatch = getattr(_B23_EXECUTOR_DISPATCH, 'current', None)
+            if isinstance(executor_dispatch, dict):
+                executor_dispatch = dict(executor_dispatch)
+                executor_dispatch['callback_entry_ns'] = stage_started_ns
+                executor_dispatch['ready_to_callback_ns'] = max(
+                    0, stage_started_ns - executor_dispatch['ready_selected_ns'])
+                executor_dispatch['wait_to_callback_ns'] = max(
+                    0, stage_started_ns - executor_dispatch['wait_started_ns'])
+            else:
+                executor_dispatch = None
             if not isinstance(raw,(bytes,bytearray,memoryview)):
                 raise TypeError('raw subscription did not return serialized bytes')
             wire=bytes(raw)
@@ -6395,6 +6415,7 @@ class TrainingWorkerIO:
                         'dds_to_callback_system_ns':dds_to_callback_ns,
                         'executor_thread_name':threading.current_thread().name,
                         'executor_thread_native_id':threading.get_native_id(),
+                        'executor_dispatch':executor_dispatch,
                     })
                     callback_stages['exact_ingress_evidence_emit_ns'] = (
                         time.monotonic_ns() - event_started_ns)

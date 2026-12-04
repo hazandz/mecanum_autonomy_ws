@@ -7791,6 +7791,42 @@ def test_ready_callback_batch_returns_when_no_callback_is_ready():
         now_ns=lambda:0, budget_ns=2_000_000, max_callbacks=64) == 0
 
 
+def test_ready_callback_batch_exposes_wait_and_dispatch_times_to_production_callback():
+    import mecanum_nav_rl.runtime_simulation.b23_runner as runner
+    from rclpy.executors import TimeoutException
+    now = {'ns':100}
+    seen = []
+    class Entity:
+        topic_name = '/mecanum/local_training/backend_state'
+    class Node:
+        def get_name(self): return 'b23_backend_status_ingress'
+    class Handler:
+        def __call__(self):
+            now['ns'] += 17
+            seen.append(dict(runner._B23_EXECUTOR_DISPATCH.current))
+        def exception(self): return None
+        def result(self): return None
+    ready = [Handler()]
+    def wait_for_ready_callbacks(*, timeout_sec):
+        assert timeout_sec == 0.
+        now['ns'] += 11
+        if ready: return ready.pop(0), Entity(), Node()
+        raise TimeoutException()
+    assert runner.spin_ready_callback_batch(
+        NS(wait_for_ready_callbacks=wait_for_ready_callbacks),
+        now_ns=lambda:now['ns'], budget_ns=2_000_000,
+        max_callbacks=64) == 1
+    assert seen == [{
+        'wait_started_ns':100,
+        'ready_selected_ns':111,
+        'handler_started_ns':111,
+        'entity_type':'Entity',
+        'entity_topic':'/mecanum/local_training/backend_state',
+        'node_name':'b23_backend_status_ingress',
+    }]
+    assert runner._B23_EXECUTOR_DISPATCH.current is None
+
+
 def test_receipt_executor_pump_runs_until_owned_stop_and_propagates_failure():
     import threading
     stop = threading.Event()
