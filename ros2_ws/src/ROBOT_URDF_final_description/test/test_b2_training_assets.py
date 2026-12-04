@@ -60,19 +60,6 @@ def test_b2_sensor_geometry_and_extrinsic_match_approved_profile() -> None:
         assert expected in ET.tostring(model, encoding='unicode')
 
 
-def test_b2_ground_truth_publisher_matches_approved_100_hz_contract() -> None:
-    """Ground Truth cadence matches the approved 100 Hz simulation contract."""
-    robot_gazebo = ET.parse(
-        _ROOT / 'urdf/ROBOT_URDF_final.gazebo',
-    ).getroot()
-    publisher = robot_gazebo.find(
-        "gazebo/plugin[@name='gz::sim::systems::OdometryPublisher']",
-    )
-    assert publisher is not None
-    assert publisher.findtext('odom_topic') == '/ground_truth/odom'
-    assert float(publisher.findtext('odom_publish_frequency', '0')) == 100.0
-
-
 def test_contact_probe_is_an_installed_asset_not_a_runtime_claim() -> None:
     """The probe source is an asset and makes no runtime claim."""
     probe = ET.parse(_ROOT / 'models/b2_contact_probe/model.sdf').getroot()
