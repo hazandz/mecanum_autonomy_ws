@@ -1428,13 +1428,6 @@ private:
       probe_machine_.Invalidate();
       probe_running_ = false;
     }
-    if (heartbeat_trace_writer_)
-    {
-      hbtrace_append(heartbeat_trace_writer_, 3,
-                    hbtrace_clock_monotonic_ns(), 0, nullptr, 0);
-      hbtrace_close(heartbeat_trace_writer_);
-      heartbeat_trace_writer_ = nullptr;
-    }
     if (initialization_state_ == InitializationState::PENDING)
     {
       initialization_state_ = InitializationState::CANCELLED;
@@ -1450,6 +1443,20 @@ private:
     if (executor_) executor_->cancel();
     if (receipt_executor_thread_.joinable()) receipt_executor_thread_.join();
     if (executor_thread_.joinable()) executor_thread_.join();
+    FlushQueueFaultDiagnostics();
+    // All executor producers are joined. The trace mutex also excludes a
+    // simulation status publisher already in flight before END and close.
+    {
+      std::lock_guard<std::recursive_mutex> trace_lock(heartbeat_trace_mutex_);
+      if (heartbeat_trace_writer_)
+      {
+        if (hbtrace_append(heartbeat_trace_writer_, 3,
+                           hbtrace_clock_monotonic_ns(), 0, nullptr, 0) != 1)
+          heartbeat_trace_error_ = "backend_trace_end_failed_or_overflow";
+        hbtrace_close(heartbeat_trace_writer_);
+        heartbeat_trace_writer_ = nullptr;
+      }
+    }
     control_service_.reset();
     probe_spawn_client_.reset();
     probe_pose_client_.reset();
@@ -1487,6 +1494,8 @@ private:
 
   void InitializeHeartbeatTrace()
   {
+    std::lock_guard<std::recursive_mutex> trace_lock(heartbeat_trace_mutex_);
+    if (shutdown_started_.load()) return;
     const char *enabled = std::getenv("MECANUM_B2_HEARTBEAT_DIAGNOSTICS");
     if (!enabled || std::string(enabled) != "1") return;
     const char *path = std::getenv("MECANUM_B2_HEARTBEAT_BACKEND_FILE");
@@ -1526,6 +1535,7 @@ private:
 
   void RecordHeartbeatTrace(std::uint8_t event, std::uint64_t sequence)
   {
+    std::lock_guard<std::recursive_mutex> trace_lock(heartbeat_trace_mutex_);
     if (!heartbeat_trace_writer_) return;
     const unsigned char payload[1]{event};
     if (hbtrace_append(heartbeat_trace_writer_, 2,
@@ -3597,6 +3607,8 @@ private:
       const std::string &failure_detail, std::uint16_t failure_reason,
       std::uint64_t failed_request_sequence)
   {
+    std::lock_guard<std::recursive_mutex> trace_lock(heartbeat_trace_mutex_);
+    if (shutdown_started_.load()) return {};
     StatusPublishTiming timing;
     const auto lock_wait_started_ns = steady_clock_now_();
     std::lock_guard<std::mutex> status_lock(status_publish_mutex_);
@@ -3873,6 +3885,22 @@ private:
   void OnReceipt(const Receipt &msg)
   {
     if (shutdown_started_.load()) return;
+    const auto received_ns = steady_clock_now_();
+    {
+      std::lock_guard<std::mutex> ingress_lock(receipt_ingress_mutex_);
+      if (receipt_ingress_queue_.size() >= ReceiptGate::kQueueCapacity)
+      {
+        receipt_ingress_overflow_.store(true);
+        callback_fault_flags_.fetch_or(BackendState::FAULT_QUEUE);
+        return;
+      }
+      receipt_ingress_queue_.emplace_back(msg, received_ns);
+    }
+  }
+
+  void ProcessReceipt(const Receipt &msg, std::int64_t receive_ns)
+  {
+    if (shutdown_started_.load()) return;
     const auto callback_entry_ns = steady_clock_now_();
     ReceiptFacts facts;
     facts.session_id = session_id_; facts.config_hash = config_hash_;
@@ -3888,11 +3916,19 @@ private:
                    msg.final_command.linear.z, msg.final_command.angular.x,
                    msg.final_command.angular.y, msg.final_command.angular.z};
     const auto lock_wait_started_ns = steady_clock_now_();
-    std::int64_t receive_ns = 0;
     std::int64_t enqueue_completed_ns = 0;
+    std::vector<std::function<void()>> deferred_diagnostics;
     {
-    std::lock_guard<std::mutex> lock(callback_mutex_);
-    receive_ns = steady_clock_now_();
+    std::unique_lock<std::mutex> lock(callback_mutex_);
+    auto flush_diagnostics = std::unique_ptr<void, std::function<void(void *)>>(
+        reinterpret_cast<void *>(1), [&](void *) {
+          if (lock.owns_lock()) lock.unlock();
+          for (auto &diagnostic : deferred_diagnostics)
+            EmitStructuredDiagnostic(diagnostic);
+        });
+    const auto defer_diagnostic = [&](std::function<void()> diagnostic) {
+      deferred_diagnostics.push_back(std::move(diagnostic));
+    };
     // R02d holds the first real POLICY receipt until a later INHIBIT closes
     // admission. Suppress subsequent POLICY receipts while that exact receipt
     // is held; otherwise a later publication can cross the injected hold and
@@ -3900,7 +3936,7 @@ private:
     if (msg.source == Receipt::SOURCE_POLICY && held_policy_receipt_ &&
         receipt_fault_mode_ == "hold_policy_until_inhibit")
     {
-      EmitStructuredDiagnostic([&]() {
+      defer_diagnostic([=]() {
         gzmsg << "B23_POLICY_RECEIPT_SUPPRESSED_WHILE_HELD"
             << " publisher=" << msg.final_publisher_instance_id
             << " sequence=" << msg.final_publish_sequence
@@ -3916,7 +3952,7 @@ private:
     {
       const bool first_dropped_receipt = !receipt_fault_used_;
       receipt_fault_used_ = true;
-      EmitStructuredDiagnostic([&]() {
+      defer_diagnostic([=]() {
         if (first_dropped_receipt)
         {
           gzmsg << "B23_RECEIPT_FAULT mode=drop_policy_until_watchdog";
@@ -3942,7 +3978,7 @@ private:
       {
         const auto original_transition_id = facts.transition_id;
         facts.transition_id += ".b23-injected-mismatch";
-        EmitStructuredDiagnostic([&]() {
+        defer_diagnostic([=]() {
           gzmsg << "B23_RECEIPT_FAULT mode=mutate_policy_transition_id_once publisher="
               << msg.final_publisher_instance_id << " sequence="
               << msg.final_publish_sequence << " source_sequence="
@@ -3956,7 +3992,7 @@ private:
           receipt_fault_mode_ == "hold_policy_until_inhibit")
       {
         held_policy_receipt_ = std::make_pair(std::move(facts), receive_ns);
-        EmitStructuredDiagnostic([&]() {
+        defer_diagnostic([=]() {
           gzmsg << "B23_POLICY_RECEIPT_HELD mode=" << receipt_fault_mode_
               << " publisher=" << msg.final_publisher_instance_id
               << " sequence=" << msg.final_publish_sequence
@@ -3969,7 +4005,7 @@ private:
     }
     if (msg.source == Receipt::SOURCE_POLICY)
     {
-      EmitStructuredDiagnostic([&]() {
+      defer_diagnostic([=]() {
         gzmsg << "B23_POLICY_RECEIPT_INGRESS publisher="
             << msg.final_publisher_instance_id << " sequence="
             << msg.final_publish_sequence << " step=" << msg.step_index
@@ -3997,17 +4033,21 @@ private:
         (gate_->Faulted() || receive_ns - gate_->LastAcceptedSteadyNs() >= 70'000'000))
     {
       const auto front = gate_->FrontReceiptIdentity();
-      EmitStructuredDiagnostic([&]() {
+      const bool gate_faulted = gate_->Faulted();
+      const auto gate_reason = gate_->FaultReason();
+      const auto gate_watermark = gate_->Watermark();
+      const auto front_key = front ? front->key.publish_sequence : 0;
+      defer_diagnostic([=]() {
         gzmsg << "B23_POLICY_RECEIPT_ENQUEUE_RESULT"
             << " sequence=" << msg.final_publish_sequence
             << " step=" << msg.step_index
             << " receive_ns=" << receive_ns
             << " completed_ns=" << enqueue_completed_ns
             << " accepted=" << enqueue_accepted
-            << " gate_faulted=" << gate_->Faulted()
-            << " gate_reason=" << gate_->FaultReason()
-            << " watermark=" << gate_->Watermark()
-            << " front_key=" << (front ? front->key.publish_sequence : 0)
+            << " gate_faulted=" << gate_faulted
+            << " gate_reason=" << gate_reason
+            << " watermark=" << gate_watermark
+            << " front_key=" << front_key
             << std::endl;
         std::fflush(stdout);
       });
@@ -4028,7 +4068,7 @@ private:
         if (gate_->Faulted())
         {
           const auto gate_reason = gate_->FaultReason();
-          EmitStructuredDiagnostic([&]() {
+          defer_diagnostic([=]() {
             gzmsg << "B23_POLICY_RECEIPT_RELEASE_REJECTED_AFTER_CLOSE reason=gate_faulted"
                 << " gate_reason=" << gate_reason
                 << " publisher=" << held.first.key.publisher_instance_id
@@ -4040,7 +4080,7 @@ private:
         else
           RecordQueueFault(3, "receipt_gate_release_after_safe_stop", "receipt=held_policy");
       }
-      EmitStructuredDiagnostic([&]() {
+      defer_diagnostic([=]() {
         gzmsg << "B23_POLICY_RECEIPT_RELEASED_AFTER_CLOSE reason=safe_stop"
             << " publisher=" << held.first.key.publisher_instance_id
             << " sequence=" << held.first.key.publish_sequence
@@ -4068,14 +4108,36 @@ private:
     }
   }
 
+  void DrainReceiptIngress()
+  {
+    std::deque<std::pair<Receipt, std::int64_t>> receipts;
+    {
+      std::lock_guard<std::mutex> ingress_lock(receipt_ingress_mutex_);
+      receipts.swap(receipt_ingress_queue_);
+    }
+    if (receipt_ingress_overflow_.exchange(false))
+      RecordQueueFault(2, "receipt_callback_ingress", "capacity=receipt_gate");
+    for (const auto &[receipt, received_ns] : receipts)
+      ProcessReceipt(receipt, received_ns);
+  }
+
   void OnSafetyInput(const SafetyInput &msg)
   {
     if (shutdown_started_.load()) return;
-    std::lock_guard<std::mutex> lock(callback_mutex_);
-    if (safety_queue_.size() >= ReceiptGate::kQueueCapacity)
-    { RecordQueueFault(4, "safety_input_queue", "capacity=receipt_gate"); return; }
     const auto received_ns = steady_clock_now_();
-    safety_queue_.push_back({msg, received_ns});
+    bool overflow = false;
+    {
+      std::lock_guard<std::mutex> lock(callback_mutex_);
+      if (safety_queue_.size() >= ReceiptGate::kQueueCapacity)
+        overflow = true;
+      else
+        safety_queue_.push_back({msg, received_ns});
+    }
+    if (overflow)
+    {
+      RecordQueueFault(4, "safety_input_queue", "capacity=receipt_gate");
+      return;
+    }
     EmitStructuredDiagnostic([&]() {
       gzmsg << "B23_SAFETY_INPUT_ENQUEUED session=" << msg.session_id
           << " backend=" << backend_instance_id_ << " ingress=" << msg.ingress_instance_id
@@ -4089,7 +4151,11 @@ private:
   void ProcessCallbackInputs(std::int64_t sim_now_ns,
                              std::int64_t steady_now_ns)
   {
+    DrainReceiptIngress();
+    FlushQueueFaultDiagnostics();
+
     std::deque<std::pair<SafetyInput, std::int64_t>> pending;
+    std::vector<std::function<void()>> callback_diagnostics;
     {
       std::lock_guard<std::mutex> lock(callback_mutex_);
       while (!safety_queue_.empty() && safety_queue_.front().second <= steady_now_ns)
@@ -4106,10 +4172,12 @@ private:
           const auto receipt_receive_ns = gate_->FrontPolicyReceiveSteadyNs();
           if (receipt_receive_ns && *receipt_receive_ns <= front.second)
           {
-            EmitStructuredDiagnostic([&]() {
+            const auto sample_sequence = front.first.sample_sequence;
+            const auto input_receive_ns = front.second;
+            callback_diagnostics.emplace_back([=]() {
               gzmsg << "B23_SAFETY_INPUT_CLOSE_DEFERRED_FOR_PRIOR_RECEIPT sample="
-                  << front.first.sample_sequence << " input_receive_ns="
-                  << front.second << " receipt_receive_ns="
+                  << sample_sequence << " input_receive_ns="
+                  << input_receive_ns << " receipt_receive_ns="
                   << *receipt_receive_ns << std::endl;
               std::fflush(stdout);
             });
@@ -4123,9 +4191,11 @@ private:
           const auto held_ns = steady_now_ns - front.second;
           if (!policy_order_hold_reported_)
           {
-            EmitStructuredDiagnostic([&]() {
-              gzmsg << "B23_POLICY_ADMISSION_HELD sample=" << front.first.sample_sequence
-                  << " receive_ns=" << front.second << " held_ns=" << held_ns
+            const auto sample_sequence = front.first.sample_sequence;
+            const auto input_receive_ns = front.second;
+            callback_diagnostics.emplace_back([=]() {
+              gzmsg << "B23_POLICY_ADMISSION_HELD sample=" << sample_sequence
+                  << " receive_ns=" << input_receive_ns << " held_ns=" << held_ns
                   << " limit_ns=" << backend_detail::kAdmissionOrderFaultHoldLimitNs
                   << std::endl;
               std::fflush(stdout);
@@ -4142,6 +4212,8 @@ private:
         safety_queue_.pop_front();
       }
     }
+    for (auto &diagnostic : callback_diagnostics)
+      EmitStructuredDiagnostic(diagnostic);
     for (const auto &[msg, received_ns] : pending)
     {
       if (msg.session_id != session_id_ || msg.config_hash != config_hash_ ||
@@ -4188,6 +4260,7 @@ private:
         safety_admission_candidate_ = false;
         policy_open_ = false;
       }
+      std::optional<ReceiptFacts> released_policy_receipt;
       if (msg.admission_state != SafetyInput::ADMISSION_POLICY_OPEN &&
           receipt_fault_mode_ == "hold_policy_until_inhibit")
       {
@@ -4196,17 +4269,22 @@ private:
         {
           const auto held = std::move(*held_policy_receipt_);
           held_policy_receipt_.reset();
+          released_policy_receipt = held.first;
           if (!gate_ || !gate_->Enqueue(held.first, held.second))
             RecordQueueFault(6, "receipt_gate_release_after_inhibit", "receipt=held_policy");
-          EmitStructuredDiagnostic([&]() {
-            gzmsg << "B23_POLICY_RECEIPT_RELEASED_AFTER_CLOSE reason=admission_inhibited"
-                << " publisher=" << held.first.key.publisher_instance_id
-                << " sequence=" << held.first.key.publish_sequence
-                << " source_sequence=" << held.first.sequence
-                << " receive_ns=" << received_ns << std::endl;
-            std::fflush(stdout);
-          });
         }
+      }
+      if (released_policy_receipt)
+      {
+        const auto released = *released_policy_receipt;
+        EmitStructuredDiagnostic([=]() {
+          gzmsg << "B23_POLICY_RECEIPT_RELEASED_AFTER_CLOSE reason=admission_inhibited"
+              << " publisher=" << released.key.publisher_instance_id
+              << " sequence=" << released.key.publish_sequence
+              << " source_sequence=" << released.sequence
+              << " receive_ns=" << received_ns << std::endl;
+          std::fflush(stdout);
+        });
       }
       if (msg.odometry_status == SafetyInput::ODOM_VALID)
       {
@@ -4251,9 +4329,11 @@ private:
           msg.measured_twist.size() == 3;
       if (safety_admission_candidate_)
       {
-        std::lock_guard<std::mutex> lock(callback_mutex_);
-        safety_admission_candidate_ = gate_ && gate_->RecordPolicyAdmission(
-            msg.admission_token, safety_stamp_ns, received_ns);
+        {
+          std::lock_guard<std::mutex> lock(callback_mutex_);
+          safety_admission_candidate_ = gate_ && gate_->RecordPolicyAdmission(
+              msg.admission_token, safety_stamp_ns, received_ns);
+        }
         if (safety_admission_candidate_)
         {
           EmitStructuredDiagnostic([&]() {
@@ -4404,6 +4484,8 @@ private:
       std::int64_t *ros_publish_elapsed_ns,
       std::int64_t *trace_after_elapsed_ns)
   {
+    std::lock_guard<std::recursive_mutex> trace_lock(heartbeat_trace_mutex_);
+    if (shutdown_started_.load()) return 0;
     const auto lock_wait_started_ns = steady_clock_now_();
     std::lock_guard<std::mutex> status_lock(status_publish_mutex_);
     const auto status_lock_wait_ns = steady_clock_now_() - lock_wait_started_ns;
@@ -4558,10 +4640,31 @@ private:
     const auto mask = std::uint32_t{1} << cause_id;
     const auto reported = queue_fault_reported_mask_.fetch_or(mask);
     if ((reported & mask) == 0)
+    {
+      std::lock_guard<std::mutex> lock(queue_fault_diagnostic_mutex_);
+      if (queue_fault_diagnostics_.size() < 32)
+        queue_fault_diagnostics_.emplace_back(cause, details);
+      else
+        queue_fault_diagnostic_overflow_.store(true);
+    }
+    callback_fault_flags_.fetch_or(BackendState::FAULT_QUEUE);
+  }
+
+  void FlushQueueFaultDiagnostics()
+  {
+    std::deque<std::pair<std::string, std::string>> pending;
+    {
+      std::lock_guard<std::mutex> lock(queue_fault_diagnostic_mutex_);
+      pending.swap(queue_fault_diagnostics_);
+    }
+    for (const auto &[cause, details] : pending)
       EmitStructuredDiagnostic([&]() {
         gzerr << "B23_QUEUE_FAULT cause=" << cause << " " << details << std::endl;
       });
-    callback_fault_flags_.fetch_or(BackendState::FAULT_QUEUE);
+    if (queue_fault_diagnostic_overflow_.exchange(false))
+      EmitStructuredDiagnostic([&]() {
+        gzerr << "B23_QUEUE_FAULT_DIAGNOSTIC_OVERFLOW capacity=32" << std::endl;
+      });
   }
 
   void SetFault(std::uint32_t flag, std::string reason)
@@ -4653,7 +4756,11 @@ private:
   std::unique_ptr<gz::transport::Node> gt_pub_;
   std::unique_ptr<gz::transport::Node::Publisher> gt_publisher_;
   hbtrace_writer *heartbeat_trace_writer_{};
+  std::recursive_mutex heartbeat_trace_mutex_;
   std::string heartbeat_trace_error_;
+  mutable std::mutex receipt_ingress_mutex_;
+  std::deque<std::pair<Receipt, std::int64_t>> receipt_ingress_queue_;
+  std::atomic_bool receipt_ingress_overflow_{};
   std::mutex callback_mutex_;
   std::mutex structured_event_log_mutex_;
   std::deque<std::pair<SafetyInput, std::int64_t>> safety_queue_;
@@ -4674,6 +4781,9 @@ private:
   std::map<std::uint64_t, CachedControl> control_cache_;
   std::atomic<std::uint32_t> callback_fault_flags_{};
   std::atomic<std::uint32_t> queue_fault_reported_mask_{};
+  std::mutex queue_fault_diagnostic_mutex_;
+  std::deque<std::pair<std::string, std::string>> queue_fault_diagnostics_;
+  std::atomic_bool queue_fault_diagnostic_overflow_{};
   SafetyInput safety_input_;
   geometry_msgs::msg::Twist captured_twist_;
   std::int64_t captured_twist_received_steady_ns_{};

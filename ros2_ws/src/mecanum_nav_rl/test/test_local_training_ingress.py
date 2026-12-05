@@ -1336,6 +1336,67 @@ def test_receipt_evidence_sink_does_not_block_physics_ingress(source):
     assert not receipt_thread.is_alive() and not oracle_thread.is_alive()
 
 
+def test_ground_truth_safety_publish_runs_outside_ingress_lock_and_serializes_revoke(source):
+    f = source
+    entered, release = threading.Event(), threading.Event()
+    published = []
+
+    def slow_publish(message):
+        entered.set()
+        assert release.wait(2.0)
+        published.append(copy.deepcopy(message))
+
+    f.ingress.publish = slow_publish
+    f.ingress.admission_publication_enabled = True
+    producer = threading.Thread(target=lambda: f.ingress.on_ground_truth(f.gt()))
+    producer.start()
+    assert entered.wait(1.0), 'GroundTruth callback did not reach Safety publisher'
+    can_take_ingress_lock = f.ingress.lock.acquire(blocking=False)
+    if can_take_ingress_lock:
+        f.ingress.lock.release()
+    assert can_take_ingress_lock, 'slow Safety publish retained the shared ingress lock'
+
+    revoke_done = threading.Event()
+    revoker = threading.Thread(target=lambda: (f.ingress.inhibit(), revoke_done.set()))
+    revoker.start()
+    try:
+        assert not revoke_done.wait(0.03), 'revoke crossed an in-flight publication barrier'
+    finally:
+        release.set()
+        producer.join(1.0)
+        revoker.join(1.0)
+    assert not producer.is_alive() and not revoker.is_alive()
+    assert revoke_done.is_set()
+    assert len(published) == 1
+    assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
+
+
+def test_ground_truth_safety_wait_does_not_refresh_sample_freshness(source):
+    import time
+    f = source
+    f.ingress.admission_publication_enabled = True
+    f.ingress._safety_publication_lock.acquire()
+    producer = threading.Thread(target=lambda: f.ingress.on_ground_truth(f.gt()))
+    producer.start()
+    try:
+        deadline = time.monotonic() + 1.0
+        while not any(name == 'SAMPLE_RECEIVED' for name, _ in f.events):
+            assert time.monotonic() < deadline, 'GroundTruth callback did not prepare the sample'
+            time.sleep(0.001)
+        source_stamp = f.clock.ros
+        received_stamp = f.clock.steady
+        f.advance(300_000_000)
+    finally:
+        f.ingress._safety_publication_lock.release()
+        producer.join(1.0)
+    assert not producer.is_alive()
+    assert not f.sent
+    rejected = [facts for name, facts in f.events if name == 'ADMISSION_SAMPLE_REJECTED']
+    assert rejected[-1]['reason'] == 'sample became stale while waiting for Safety publication'
+    assert rejected[-1]['source_ros_ns'] == source_stamp
+    assert rejected[-1]['received_steady_ns'] == received_stamp
+
+
 def test_safety_publish_records_provenance_before_concurrent_dds_receive(source):
     import threading
     from concurrent.futures import ThreadPoolExecutor

@@ -152,7 +152,7 @@ TEST(ReceiptGate, OlderSequenceReplayDoesNotFaultOnOlderSourceTimestamp)
   EXPECT_EQ(gate.Watermark(), 102U);
 }
 
-TEST(ReceiptGate, UnseenOlderSequenceAfterSafeStopIsRejectedBeforeTimestampRollback)
+TEST(ReceiptGate, SafeStopGapFaultsBeforeLatePolicyCanReopenAdmission)
 {
   ReceiptGate gate(Binding()); AcceptAnchor(gate);
   auto safe_stop = Anchor();
@@ -160,24 +160,15 @@ TEST(ReceiptGate, UnseenOlderSequenceAfterSafeStopIsRejectedBeforeTimestampRollb
   safe_stop.sequence = 2;
   safe_stop.stamp_ns = 1'003;
   ASSERT_TRUE(gate.Enqueue(safe_stop, 2'200));
-  ASSERT_EQ(gate.ConsumeNext(2'200, 2'200).disposition,
-            GateDisposition::Applied);
-  EXPECT_EQ(gate.Watermark(), 102U);
+  const auto gap = gate.ConsumeNext(2'200, 2'200);
+  EXPECT_EQ(gap.disposition, GateDisposition::Faulted);
+  EXPECT_EQ(gap.reason, "final_publication_sequence_gap");
+  EXPECT_EQ(gate.Watermark(), 100U);
 
   auto late_policy = Policy();
-  ASSERT_TRUE(gate.Enqueue(late_policy, 2'300));
-  const auto head = gate.FrontReceiptIdentity();
-  ASSERT_TRUE(head);
-  EXPECT_EQ(head->key.publisher_instance_id, late_policy.key.publisher_instance_id);
-  EXPECT_EQ(head->key.publish_sequence, late_policy.key.publish_sequence);
-  EXPECT_EQ(head->source, late_policy.source);
-  EXPECT_EQ(head->source_sequence, late_policy.sequence);
-  const auto replay = gate.ConsumeNext(2'300, 2'300);
-  EXPECT_EQ(replay.disposition, GateDisposition::Rejected);
-  EXPECT_EQ(replay.reason, "replay_or_old_sequence");
-  EXPECT_FALSE(replay.refresh_watchdog);
-  EXPECT_FALSE(gate.Faulted());
-  EXPECT_EQ(gate.Watermark(), 102U);
+  EXPECT_FALSE(gate.Enqueue(late_policy, 2'300));
+  EXPECT_EQ(gate.ConsumeNext(2'300, 2'300).disposition, GateDisposition::Faulted);
+  EXPECT_EQ(gate.Watermark(), 100U);
 }
 
 TEST(ReceiptGate, PendingBarrierKeepsCurrentAndSafeStopLiveUntilPromotion)
@@ -242,24 +233,27 @@ TEST(ReceiptGate, PendingBarrierKeepsCurrentAndSafeStopLiveUntilPromotion)
   EXPECT_EQ(gate.Watermark(), 104u);
 }
 
-TEST(ReceiptGate, CoalescedGapAcceptsBoundPolicyReceipt)
+TEST(ReceiptGate, PolicyPublicationGapFaultsAndCannotReopenSegment)
 {
   ReceiptGate gate(Binding()); AcceptAnchor(gate);
   auto skipped = Policy(); skipped.key.publish_sequence = 103;
   ASSERT_TRUE(gate.Enqueue(skipped, 2'100));
   const auto result = gate.ConsumeNext(2'100, 2'100);
-  EXPECT_EQ(result.disposition, GateDisposition::Applied);
-  EXPECT_EQ(result.reason, "coalesced_gap");
-  ASSERT_TRUE(result.accepted.has_value());
-  EXPECT_EQ(result.accepted->key.publish_sequence, 103u);
-  EXPECT_EQ(gate.Watermark(), 103u);
+  EXPECT_EQ(result.disposition, GateDisposition::Faulted);
+  EXPECT_EQ(result.reason, "final_publication_sequence_gap");
+  EXPECT_FALSE(result.accepted.has_value());
+  EXPECT_EQ(gate.Watermark(), 100u);
+  auto late = Policy(); late.key.publish_sequence = 101;
+  ASSERT_FALSE(gate.Enqueue(late, 2'101));
+  EXPECT_EQ(gate.ConsumeNext(2'102, 2'102).disposition, GateDisposition::Faulted);
+  EXPECT_EQ(gate.Watermark(), 100u);
 }
 
-TEST(ReceiptGate, CoalescedGapStillRequiresExactPolicyBinding)
+TEST(ReceiptGate, ContiguousPolicyStillRequiresExactPolicyBinding)
 {
   ReceiptGate gate(Binding()); AcceptAnchor(gate);
   auto wrong_step = Policy();
-  wrong_step.key.publish_sequence = 103;
+  wrong_step.key.publish_sequence = 101;
   wrong_step.step_index = 2;
   ASSERT_TRUE(gate.Enqueue(wrong_step, 2'100));
   const auto result = gate.ConsumeNext(2'100, 2'100);
@@ -269,7 +263,7 @@ TEST(ReceiptGate, CoalescedGapStillRequiresExactPolicyBinding)
   EXPECT_EQ(gate.Watermark(), 100u);
 }
 
-TEST(ReceiptGate, CoalescedSafeStopGapAdvancesBothMonotonicSequences)
+TEST(ReceiptGate, SafeStopPublicationGapFaultsWithoutAdvancingEitherSequence)
 {
   ReceiptGate gate(Binding()); AcceptAnchor(gate);
   auto safe_stop = Anchor();
@@ -279,13 +273,11 @@ TEST(ReceiptGate, CoalescedSafeStopGapAdvancesBothMonotonicSequences)
   ASSERT_TRUE(gate.Enqueue(safe_stop, 2'100));
 
   const auto result = gate.ConsumeNext(2'100, 2'100);
-  EXPECT_EQ(result.disposition, GateDisposition::Applied);
-  EXPECT_EQ(result.reason, "coalesced_gap");
-  ASSERT_TRUE(result.accepted.has_value());
-  EXPECT_EQ(result.accepted->key.publish_sequence, 104u);
-  EXPECT_EQ(result.accepted->sequence, 5u);
-  EXPECT_EQ(gate.Watermark(), 104u);
-  EXPECT_EQ(gate.ExpectedSafeStopSequence(), 6u);
+  EXPECT_EQ(result.disposition, GateDisposition::Faulted);
+  EXPECT_EQ(result.reason, "final_publication_sequence_gap");
+  EXPECT_FALSE(result.accepted.has_value());
+  EXPECT_EQ(gate.Watermark(), 100u);
+  EXPECT_EQ(gate.ExpectedSafeStopSequence(), 2u);
 }
 
 TEST(ReceiptGate, RejectsWrongIdentityFrameBarrierAndNonPlanarPayload)
@@ -414,7 +406,7 @@ TEST(ReceiptGate, WatchdogDeferralRejectsMalformedOrNonmonotonicSafeStops)
   check(source_sequence_replay);
 }
 
-TEST(ReceiptGate, FreshQueuedCoalescedSafeStopPreventsFalseWatchdogDuringClockCatchup)
+TEST(ReceiptGate, SafeStopGapCannotSuppressWatchdogDuringClockCatchup)
 {
   ReceiptGate gate(Binding());
   AcceptAnchor(gate);
@@ -425,14 +417,13 @@ TEST(ReceiptGate, FreshQueuedCoalescedSafeStopPreventsFalseWatchdogDuringClockCa
   ASSERT_TRUE(gate.Enqueue(safe_stop, 120'002'000));
 
   const auto waiting = gate.ConsumeNext(1'009, 120'002'001);
-  EXPECT_EQ(waiting.disposition, GateDisposition::Pending);
-  EXPECT_FALSE(gate.WatchdogExpired(120'002'001));
+  EXPECT_EQ(waiting.disposition, GateDisposition::Faulted);
+  EXPECT_TRUE(gate.WatchdogExpired(120'002'001));
 
   const auto applied = gate.ConsumeNext(1'010, 120'002'002);
-  EXPECT_EQ(applied.disposition, GateDisposition::Applied);
-  EXPECT_EQ(applied.reason, "coalesced_gap");
-  EXPECT_EQ(gate.Watermark(), 104u);
-  EXPECT_EQ(gate.ExpectedSafeStopSequence(), 6u);
+  EXPECT_EQ(applied.disposition, GateDisposition::Faulted);
+  EXPECT_EQ(gate.Watermark(), 100u);
+  EXPECT_EQ(gate.ExpectedSafeStopSequence(), 2u);
 }
 
 TEST(ReceiptGate, FutureDatedPolicyAndMalformedSafeStopStillFault)

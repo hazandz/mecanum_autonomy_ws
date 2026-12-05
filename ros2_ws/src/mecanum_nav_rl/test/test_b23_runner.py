@@ -2288,6 +2288,11 @@ def test_r08_reuses_exact_applied_zero_without_refreshing_watchdog():
     assert result['receipt'] is receipt
     assert worker.safety.local_training.stream_enabled is True
     assert events[-1][0]=='R08_LATEST_EXACT_ZERO_APPLICATION_REUSED_DURING_BIND'
+    worker._native_safe_stop_ingress={}
+    with pytest.raises(RuntimeError, match='lacks prevalidated native ingress evidence'):
+        worker.reuse_exact_zero_before_pending_bind(
+            zero_witness={'receipt':receipt,'state':state,'received_ns':90},
+            stop_stream=False)
 
 
 def test_r08_rejects_local_zero_override_and_records_current_state_snapshot():

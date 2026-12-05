@@ -153,9 +153,7 @@ GateResult ReceiptGate::ConsumeNext(std::int64_t now_ros_ns,
     // remains queued until its stamp is current; it is never applied early.
     // Other future-dated receipts still fault closed.
     const bool safe_stop_sequence_valid =
-        r.sequence == binding_.next_safe_stop_sequence ||
-        (anchored_ && r.sequence > binding_.next_safe_stop_sequence &&
-         r.key.publish_sequence > watermark_ + 1);
+        r.sequence == binding_.next_safe_stop_sequence;
     const bool final_sequence_valid = r.key.publish_sequence > watermark_ &&
         (anchored_ || !require_contiguous_anchor_ ||
          r.key.publish_sequence == watermark_ + 1);
@@ -197,8 +195,8 @@ GateResult ReceiptGate::ConsumeNext(std::int64_t now_ros_ns,
     queue_.pop_front();
     return {GateDisposition::Anchored, "safe_stop_anchor", accepted, true};
   }
-  const bool coalesced_gap = r.key.publish_sequence > watermark_ + 1;
-  if (!coalesced_gap && r.key.publish_sequence != watermark_ + 1)
+  const bool sequence_gap = r.key.publish_sequence != watermark_ + 1;
+  if (sequence_gap)
     return Fault("final_publication_sequence_gap");
   if (r.source == 1)
   {
@@ -273,8 +271,7 @@ GateResult ReceiptGate::ConsumeNext(std::int64_t now_ros_ns,
   else if (r.source == 4)
   {
     if (r.source_instance_id != binding_.safe_stop_source_instance_id ||
-        r.sequence < binding_.next_safe_stop_sequence ||
-        (r.sequence > binding_.next_safe_stop_sequence && !coalesced_gap) ||
+        r.sequence != binding_.next_safe_stop_sequence ||
         r.step_index != 0 || !r.transition_id.empty() || !IsZero(r))
       return Fault("safe_stop_identity_mismatch");
     if (r.sequence ==
@@ -314,7 +311,7 @@ GateResult ReceiptGate::ConsumeNext(std::int64_t now_ros_ns,
   if (replay_history_.size() > kQueueCapacity) replay_history_.pop_front();
   queue_.pop_front();
   return {GateDisposition::Applied,
-          coalesced_gap ? "coalesced_gap" : "accepted_once", accepted, true};
+          "accepted_once", accepted, true};
 }
 
 bool ReceiptGate::WatchdogExpired(std::int64_t now_steady_ns) const

@@ -5,6 +5,8 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include <functional>
+#include <memory>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -887,7 +889,16 @@ public:
 
   static void EarlyReceipt(BackendSystem &system, const Receipt &receipt)
   {
-    system.OnReceipt(receipt);
+    system.ProcessReceipt(receipt, BackendSystemTestPeer::SteadyNow(system));
+  }
+
+  static void DrainReceiptIngress(BackendSystem &system)
+  { system.DrainReceiptIngress(); }
+
+  static std::size_t ReceiptIngressQueueSize(const BackendSystem &system)
+  {
+    std::lock_guard<std::mutex> lock(system.receipt_ingress_mutex_);
+    return system.receipt_ingress_queue_.size();
   }
 
   static void HoldPolicyReceiptUntilSafeStop(BackendSystem &system)
@@ -1005,6 +1016,9 @@ public:
   {
     system.Shutdown();
   }
+
+  static bool ShutdownStarted(const BackendSystem &system)
+  { return system.shutdown_started_.load(); }
 
   static bool LocalOverride(const BackendSystem &system)
   {
@@ -1736,7 +1750,7 @@ Receipt SafeStopReceipt(
 }  // namespace
 
 TEST(BackendSystemLifecycle,
-     ReceiptIngressKeepsUpAndAcceptsCoalescedGapWhenReceiptCallbackIsBlocked)
+     ReceiptIngressKeepsSequenceContinuousWhenMainCallbackIsBlocked)
 {
   BackendSystem system;
   BackendSystemTestPeer::CreateReceiptIngressRuntime(system);
@@ -1779,9 +1793,10 @@ TEST(BackendSystemLifecycle,
   publish_zero(1, 1);
   const auto first_deadline = std::chrono::steady_clock::now() +
       std::chrono::seconds(2);
-  while (BackendSystemTestPeer::ReceiptQueueSize(system) < 1 &&
+  while (BackendSystemTestPeer::ReceiptIngressQueueSize(system) < 1 &&
          std::chrono::steady_clock::now() < first_deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  BackendSystemTestPeer::DrainReceiptIngress(system);
   ASSERT_EQ(BackendSystemTestPeer::ReceiptQueueSize(system), 1u);
   auto anchored = BackendSystemTestPeer::ConsumeReceipt(
       system, 1'020'000'000, BackendSystemTestPeer::SteadyNow(system));
@@ -1792,6 +1807,15 @@ TEST(BackendSystemLifecycle,
       std::chrono::milliseconds(5), [&main_executor_busy]() {
         if (!main_executor_busy.exchange(true))
           std::this_thread::sleep_for(std::chrono::milliseconds(180));
+      });
+  // ASSERT_* returns from the test body. This guard makes every such path
+  // cancel the timer and join both executors before the captured atomic dies.
+  auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+      reinterpret_cast<void *>(1), [&](void *) {
+        if (busy_timer) busy_timer->cancel();
+        publisher.reset();
+        publisher_node.reset();
+        BackendSystemTestPeer::Shutdown(system);
       });
   const auto busy_deadline = std::chrono::steady_clock::now() +
       std::chrono::seconds(2);
@@ -1807,9 +1831,10 @@ TEST(BackendSystemLifecycle,
   }
   const auto burst_deadline = std::chrono::steady_clock::now() +
       std::chrono::seconds(2);
-  while (BackendSystemTestPeer::ReceiptQueueSize(system) < kBurstCount &&
+  while (BackendSystemTestPeer::ReceiptIngressQueueSize(system) < kBurstCount &&
          std::chrono::steady_clock::now() < burst_deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  BackendSystemTestPeer::DrainReceiptIngress(system);
   ASSERT_EQ(BackendSystemTestPeer::ReceiptQueueSize(system), kBurstCount);
 
   for (std::uint64_t sequence = 2; sequence < kBurstCount + 2; ++sequence)
@@ -1824,49 +1849,41 @@ TEST(BackendSystemLifecycle,
   }
   EXPECT_EQ(BackendSystemTestPeer::Watermark(system), kBurstCount + 1);
 
-  // The receipt contract uses TRANSIENT_LOCAL + KEEP_LAST(1). Block the real
-  // native receipt callback while a SAFE_STOP burst arrives, then verify the
-  // newest zero receipt is accepted across the expected coalesced sequence gap.
+  // The receipt contract uses TRANSIENT_LOCAL + KEEP_LAST(1). Receipt ingress
+  // stays independent of callback_mutex_, so a slow main callback cannot make
+  // a contiguous burst coalesce before the gate consumes it.
   auto callback_lock =
       BackendSystemTestPeer::LockReceiptCallbackMutex(system);
-  constexpr std::uint64_t kCoalescedLast = 15;
+  constexpr std::uint64_t kContiguousLast = 15;
   publish_zero(10, 10);
   std::this_thread::sleep_for(std::chrono::milliseconds(25));
-  for (std::uint64_t sequence = 11; sequence <= kCoalescedLast; ++sequence)
+  for (std::uint64_t sequence = 11; sequence <= kContiguousLast; ++sequence)
   {
     publish_zero(sequence, sequence);
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   callback_lock.unlock();
-  const auto coalesced_deadline = std::chrono::steady_clock::now() +
+  const auto ingress_deadline = std::chrono::steady_clock::now() +
       std::chrono::seconds(2);
-  while (BackendSystemTestPeer::ReceiptQueueSize(system) == 0 &&
-         std::chrono::steady_clock::now() < coalesced_deadline)
+  constexpr std::size_t kExpectedIngress = kContiguousLast - 9;
+  while (BackendSystemTestPeer::ReceiptIngressQueueSize(system) < kExpectedIngress &&
+         std::chrono::steady_clock::now() < ingress_deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  ASSERT_GT(BackendSystemTestPeer::ReceiptQueueSize(system), 0u);
-  bool observed_coalesced_gap = false;
-  bool observed_latest = false;
+  EXPECT_EQ(BackendSystemTestPeer::ReceiptIngressQueueSize(system), kExpectedIngress);
+  BackendSystemTestPeer::DrainReceiptIngress(system);
+  ASSERT_EQ(BackendSystemTestPeer::ReceiptQueueSize(system), kExpectedIngress);
   while (BackendSystemTestPeer::ReceiptQueueSize(system) > 0)
   {
-    const auto queued = BackendSystemTestPeer::ReceiptQueueSize(system);
-    ASSERT_GT(queued, 0u);
     const auto applied = BackendSystemTestPeer::ConsumeReceipt(
         system, 1'000'000'000LL +
-            static_cast<std::int64_t>(kCoalescedLast) * 10'000'000LL,
+            static_cast<std::int64_t>(kContiguousLast) * 10'000'000LL,
         BackendSystemTestPeer::SteadyNow(system));
     EXPECT_EQ(applied.disposition, GateDisposition::Applied) << applied.reason;
-    ASSERT_TRUE(applied.accepted.has_value());
-    observed_coalesced_gap |= applied.reason == "coalesced_gap";
-    observed_latest |= applied.accepted->key.publish_sequence == kCoalescedLast;
   }
-  EXPECT_TRUE(observed_coalesced_gap);
-  EXPECT_TRUE(observed_latest);
-  EXPECT_EQ(BackendSystemTestPeer::Watermark(system), kCoalescedLast);
-
-  busy_timer->cancel();
-  publisher.reset();
-  publisher_node.reset();
-  BackendSystemTestPeer::Shutdown(system);
+  EXPECT_EQ(BackendSystemTestPeer::Watermark(system), kContiguousLast);
+  EXPECT_FALSE(BackendSystemTestPeer::ReceiptGateFaulted(system));
+  cleanup.reset();
+  EXPECT_TRUE(BackendSystemTestPeer::ShutdownStarted(system));
 }
 
 TEST(BackendSystemLifecycle, StructuredDiagnosticRecordsAreNotInterleaved)

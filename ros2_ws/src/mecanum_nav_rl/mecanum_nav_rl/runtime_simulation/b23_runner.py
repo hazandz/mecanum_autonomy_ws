@@ -11011,36 +11011,15 @@ class TrainingWorkerIO:
         # the remaining 100 ms watchdog budget after the witness was joined.
         native_records = getattr(self, '_native_safe_stop_ingress', {})
         native = native_records.get(key)
-        rescan_timing = None
         if native is None:
-            read_started_ns = self.now()
-            read_offset = getattr(self, '_native_offset', 0)
-            self.read_native_input_watermark()
-            read_completed_ns = self.now()
-            native_records = getattr(self, '_native_safe_stop_ingress', {})
-            native = native_records.get(key)
-            if read_completed_ns - read_started_ns >= 5_000_000:
-                rescan_timing = {
-                    'publisher_instance_id':receipt.final_publisher_instance_id,
-                    'final_publish_sequence':receipt.final_publish_sequence,
-                    'source_sequence':receipt.source_sequence,
-                    'read_started_ns':read_started_ns,
-                    'read_completed_ns':read_completed_ns,
-                    'read_elapsed_ns':read_completed_ns-read_started_ns,
-                    'read_offset_before':read_offset,
-                    'read_offset_after':getattr(self, '_native_offset', read_offset),
-                }
+            # Freshness decisions consume only an exact record previously
+            # validated and joined by the background evidence reader. Disk I/O
+            # here would spend the same fixed watchdog budget being audited.
+            raise RuntimeError('R08 latest SAFE_STOP lacks prevalidated native ingress evidence')
         try:
             native_receive_ns = int(native['fields']['receive_ns'])
         except (TypeError, KeyError, ValueError):
             raise RuntimeError('R08 latest SAFE_STOP lacks exact native ingress evidence') from None
-        if rescan_timing is not None:
-            self.emit('R08_NATIVE_INGRESS_RESCAN_TIMING', {
-                **rescan_timing,
-                'native_receive_ns':native_receive_ns,
-                'freshness_deadline_ns':native_receive_ns+100_000_000,
-                'steady_ns':rescan_timing['read_completed_ns'],
-            })
         observed_ns = self.now()
         native_age_ns = observed_ns - native_receive_ns
         application_age_ns = observed_ns - received_ns
