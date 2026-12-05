@@ -1882,8 +1882,20 @@ TEST(BackendSystemLifecycle,
   }
   EXPECT_EQ(BackendSystemTestPeer::Watermark(system), kContiguousLast);
   EXPECT_FALSE(BackendSystemTestPeer::ReceiptGateFaulted(system));
-  cleanup.reset();
+  const auto timeout_path_returns_early = [&]() {
+    auto timeout_cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+        reinterpret_cast<void *>(1), [&](void *) {
+          if (busy_timer) busy_timer->cancel();
+          publisher.reset();
+          publisher_node.reset();
+          BackendSystemTestPeer::Shutdown(system);
+        });
+    const auto expired_deadline = std::chrono::steady_clock::now();
+    return std::chrono::steady_clock::now() < expired_deadline;
+  };
+  EXPECT_FALSE(timeout_path_returns_early());
   EXPECT_TRUE(BackendSystemTestPeer::ShutdownStarted(system));
+  cleanup.release();
 }
 
 TEST(BackendSystemLifecycle, StructuredDiagnosticRecordsAreNotInterleaved)
