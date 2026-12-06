@@ -12628,6 +12628,46 @@ def test_r06c_withholds_receipt_only_from_b1_after_real_ingress_callback(monkeyp
     assert value._r06c_held_receipts[0]['final_publish_sequence']==26
 
 
+def test_reset_physics_snapshot_profiles_busy_lock_and_releases_on_error(monkeypatch):
+    class Lock:
+        def __init__(self, busy): self.busy=busy; self.held=False
+        def acquire(self, blocking=True):
+            if not blocking and self.busy: return False
+            assert not self.held
+            self.held=True
+            return True
+        def release(self):
+            assert self.held
+            self.held=False
+
+    events=[]
+    captures=[]
+    monkeypatch.setattr(runner_module,'worker_thread_identity_snapshot',
+        lambda **kwargs: captures.append(kwargs) or ['snapshot'])
+    state={}
+    clock=iter(range(100,200))
+    def emit(name,facts):
+        assert not ingress.lock.held
+        events.append((name,facts))
+    ingress=NS(lock=Lock(True),physics_pairs=[1,2])
+    snapshot=lambda:runner_module.reset_physics_pair_snapshot(
+        ingress,now_ns=lambda:next(clock),emit=emit,profile=state)
+    assert snapshot()==(1,2)
+    assert snapshot()==(1,2)
+    assert len(captures)==1 and len(events)==2
+    assert events[0][1]['stack_capture_once']==['snapshot']
+    assert events[1][1]['stack_capture_once'] is None
+    ingress.lock=Lock(False)
+    assert snapshot()==(1,2)
+    assert len(events)==2 and not ingress.lock.held
+    class Broken:
+        def __iter__(self): raise RuntimeError('snapshot failed')
+    ingress.physics_pairs=Broken()
+    with pytest.raises(RuntimeError,match='snapshot failed'):
+        snapshot()
+    assert not ingress.lock.held
+
+
 def test_reset_measurements_wait_for_scan_with_original_deadline():
     value, clock=worker()
     value.ingress.scans={}

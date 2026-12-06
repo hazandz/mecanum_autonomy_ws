@@ -1361,6 +1361,32 @@ def ingress_physics_pair_snapshot(ingress):
         return tuple(ingress.physics_pairs)
 
 
+def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile):
+    """Diagnose contention on the same producer lock, without changing its scope."""
+    lock = getattr(ingress, 'lock', None)
+    if lock is None:
+        return tuple(ingress.physics_pairs)
+    started = now_ns()
+    immediate = lock.acquire(blocking=False)
+    stack = None
+    if not immediate:
+        if not profile.get('captured'):
+            profile['captured'] = True
+            stack = worker_thread_identity_snapshot(capture_python_stacks=True)
+        lock.acquire()
+    acquired = now_ns()
+    try:
+        pairs = tuple(ingress.physics_pairs)
+    finally:
+        lock.release()
+    if not immediate:
+        emit('RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', {
+            'started_ns':started, 'acquired_ns':acquired,
+            'stack_capture_once':stack, 'pair_count':len(pairs),
+        })
+    return pairs
+
+
 def ingress_receipt_state_snapshot(ingress):
     """Copy receipt views and their raw CDR map under one callback lock."""
     lock = getattr(ingress, 'lock', None)
@@ -9261,9 +9287,11 @@ class TrainingWorkerIO:
             'steady_ns': self.now(),
         })
         previous_yield_ns = None
+        snapshot_profile = {}
         while self.now() < deadline_ns:
             join_started_ns = self.now()
-            pair = await self.until(lambda: next((value for value in ingress_physics_pair_snapshot(self.ingress)
+            pair = await self.until(lambda: next((value for value in reset_physics_pair_snapshot(
+                self.ingress, now_ns=self.now, emit=self.emit, profile=snapshot_profile)
                 if value.iteration > last), None), deadline_ns=deadline_ns, phase='fresh reset physics pair')
             join_completed_ns = self.now()
             # A physics pair may be completed after this scan even though its
