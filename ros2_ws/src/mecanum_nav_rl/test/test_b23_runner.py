@@ -576,6 +576,7 @@ def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
                 observed.append((kwargs,sys.getswitchinterval()))
                 assert owner._reset_emit_trace_state['remaining']==32
                 assert owner._reset_oracle_trace_state['remaining']==32
+                assert owner._reset_wake_trace_state['remaining']==128
                 assert owner.ingress._reset_pair_trace_state['remaining']==32
                 await asyncio.sleep(0)
                 return 'facts'
@@ -585,6 +586,7 @@ def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
         assert sys.getswitchinterval()==original
         assert owner._reset_emit_trace_state=='prior'
         assert not hasattr(owner, '_reset_oracle_trace_state')
+        assert not hasattr(owner, '_reset_wake_trace_state')
         assert owner.ingress._reset_pair_trace_state == 'prior_pair'
 
         class Broken:
@@ -596,6 +598,7 @@ def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
         assert sys.getswitchinterval()==original
         assert owner._reset_emit_trace_state=='prior'
         assert not hasattr(owner, '_reset_oracle_trace_state')
+        assert not hasattr(owner, '_reset_wake_trace_state')
         assert owner.ingress._reset_pair_trace_state == 'prior_pair'
 
         entered=asyncio.Event()
@@ -615,6 +618,7 @@ def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
         assert sys.getswitchinterval()==original
         assert owner._reset_emit_trace_state=='prior'
         assert not hasattr(owner, '_reset_oracle_trace_state')
+        assert not hasattr(owner, '_reset_wake_trace_state')
         assert owner.ingress._reset_pair_trace_state == 'prior_pair'
         with runner_module.bounded_worker_thread_handoff():
             assert await runner_module.execute_reset_with_bounded_thread_handoff(Adapter(),trace_owner=owner)=='facts'
@@ -12893,7 +12897,10 @@ def test_reset_physics_wait_rechecks_clear_race_thread_wakeup_deadline_and_cance
         io.pause=asyncio.sleep
         io.deadline_ns=io.now()+1_000_000_000
         io.check=lambda **_kwargs:None
-        io.emit=lambda *_args:None
+        events=[]
+        io.emit=lambda event,facts:events.append((event,facts))
+        io._reset_wake_trace_state={'lock':threading.Lock(),'remaining':1,
+            'wait_remaining':8,'next_id':0,'records':[]}
         io._policy_input_loop=asyncio.get_running_loop()
         retained=[]
         expected=NS(iteration=3)
@@ -12917,6 +12924,11 @@ def test_reset_physics_wait_rechecks_clear_race_thread_wakeup_deadline_and_cance
         thread.start(); thread.join()
         result=await task
         assert result is expected
+        wakes=[facts for event,facts in events if event=='RESET_PHYSICS_WAKE_TRACE']
+        assert len(wakes)==1 and wakes[0]['remaining']==0
+        assert wakes[0]['records'][0]['wake_id']==1
+        wake=wakes[0]['records'][0]
+        assert wake['enqueue_ns'] <= wake['loop_set_ns'] <= wakes[0]['wait_completed_ns']
 
         retained.clear()
         io._physics_pair_event=asyncio.Event()

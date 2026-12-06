@@ -1376,12 +1376,16 @@ async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None
     prior_trace = missing
     prior_oracle_trace = missing
     prior_pair_trace = missing
+    prior_wake_trace = missing
     try:
         if trace_owner is not None:
             prior_trace = getattr(trace_owner, '_reset_emit_trace_state', missing)
             trace_owner._reset_emit_trace_state = {'lock':threading.Lock(), 'remaining':32}
             prior_oracle_trace = getattr(trace_owner, '_reset_oracle_trace_state', missing)
             trace_owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':32}
+            prior_wake_trace = getattr(trace_owner, '_reset_wake_trace_state', missing)
+            trace_owner._reset_wake_trace_state = {'lock':threading.Lock(), 'remaining':128,
+                'wait_remaining':128, 'next_id':0, 'records':[]}
             ingress = getattr(trace_owner, 'ingress', None)
             if ingress is not None:
                 prior_pair_trace = getattr(ingress, '_reset_pair_trace_state', missing)
@@ -1391,6 +1395,10 @@ async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None
     finally:
         try:
             if trace_owner is not None:
+                if prior_wake_trace is missing:
+                    trace_owner.__dict__.pop('_reset_wake_trace_state', None)
+                else:
+                    trace_owner._reset_wake_trace_state = prior_wake_trace
                 if prior_oracle_trace is missing:
                     trace_owner.__dict__.pop('_reset_oracle_trace_state', None)
                 else:
@@ -7619,10 +7627,26 @@ class TrainingWorkerIO:
                     await self.pause(duration)
                 else:
                     import asyncio
+                    timed_out = False
                     try:
                         await asyncio.wait_for(pair_event.wait(), timeout=duration)
                     except asyncio.TimeoutError:
-                        pass
+                        timed_out = True
+                    trace = getattr(self, '_reset_wake_trace_state', None)
+                    if trace is not None:
+                        wake_completed_ns = self.now()
+                        with trace['lock']:
+                            wake_records = list(trace['records'])
+                            trace['records'].clear()
+                            wake_remaining = trace['remaining']
+                            record_wait = trace['wait_remaining'] > 0
+                            if record_wait:
+                                trace['wait_remaining'] -= 1
+                        if record_wait:
+                            self.emit('RESET_PHYSICS_WAKE_TRACE', {
+                                'wait_started_ns':pause_start, 'wait_completed_ns':wake_completed_ns,
+                                'wait_timed_out':timed_out, 'records':wake_records,
+                                'remaining':wake_remaining})
                 if profile_reset:
                     pause_ns += self.now() - pause_start
                 if self.now() <= before:
@@ -7640,7 +7664,25 @@ class TrainingWorkerIO:
 
     def _notify_physics_pair_waiter(self):
         """Wake the reset waiter only after a real physics pair was retained."""
-        self._policy_input_loop.call_soon_threadsafe(self._physics_pair_event.set)
+        trace = getattr(self, '_reset_wake_trace_state', None)
+        wake_id = None
+        if trace is not None:
+            with trace['lock']:
+                if trace['remaining'] > 0:
+                    trace['remaining'] -= 1
+                    trace['next_id'] += 1
+                    wake_id = trace['next_id']
+        if wake_id is None:
+            self._policy_input_loop.call_soon_threadsafe(self._physics_pair_event.set)
+            return
+        enqueue_ns = self.now()
+        def set_with_trace():
+            set_ns = self.now()
+            self._physics_pair_event.set()
+            with trace['lock']:
+                trace['records'].append({'wake_id':wake_id, 'enqueue_ns':enqueue_ns,
+                    'loop_set_ns':set_ns})
+        self._policy_input_loop.call_soon_threadsafe(set_with_trace)
 
     async def until_backend_application(self, predicate, *, deadline_ns, phase,
             expected_native_fault_flags=None):
