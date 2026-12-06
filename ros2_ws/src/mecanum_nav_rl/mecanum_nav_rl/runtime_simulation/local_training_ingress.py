@@ -691,7 +691,9 @@ class LocalTrainingIngress:
             stale_facts = None
             suppressed_facts = None
             frozen_facts = None
-            with self.lock:
+            with self._timed_ingress_lock('admission_publication', {
+                    'sample_sequence':int(msg.sample_sequence),
+                    'source_stamp_ns':stamp_ns(msg.header.stamp)}):
                 context_valid = not (self.fault or self.lifecycle is None
                     or lifecycle_identity(self.lifecycle) != lifecycle
                     or self._admission_context_revision != prepared_revision

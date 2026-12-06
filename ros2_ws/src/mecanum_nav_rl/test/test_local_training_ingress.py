@@ -1423,6 +1423,14 @@ def test_ground_truth_safety_publish_is_revoke_linearization_barrier(source):
     f = source
     entered, release = threading.Event(), threading.Event()
     published = []
+    original_emit = f.ingress.emit
+
+    def observe_emit(event, facts):
+        if event == 'INGRESS_LOCK_TIMING' and facts.get('section') == 'admission_publication':
+            assert not f.ingress.lock._is_owned()
+        original_emit(event, facts)
+
+    f.ingress.emit = observe_emit
 
     def slow_publish(message):
         entered.set()
@@ -1453,6 +1461,11 @@ def test_ground_truth_safety_publish_is_revoke_linearization_barrier(source):
     assert revoke_done.is_set()
     assert len(published) == 1
     assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
+    timing = [facts for event, facts in f.events if event == 'INGRESS_LOCK_TIMING'
+        and facts.get('section') == 'admission_publication']
+    assert len(timing) == 1
+    assert timing[0]['lock_hold_ns'] >= 5_000_000
+    assert timing[0]['lock_wait_started_ns'] <= timing[0]['lock_acquired_ns'] < timing[0]['lock_released_ns']
 
 
 def test_ground_truth_safety_wait_does_not_refresh_sample_freshness(source):
