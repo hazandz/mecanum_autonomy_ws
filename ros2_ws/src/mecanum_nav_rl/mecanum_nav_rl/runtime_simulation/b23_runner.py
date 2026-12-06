@@ -1374,15 +1374,33 @@ async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None
         raise RuntimeError('concurrent reset handoff is not permitted')
     missing = object()
     prior_trace = missing
+    prior_oracle_trace = missing
+    prior_pair_trace = missing
     try:
         if trace_owner is not None:
             prior_trace = getattr(trace_owner, '_reset_emit_trace_state', missing)
             trace_owner._reset_emit_trace_state = {'lock':threading.Lock(), 'remaining':32}
+            prior_oracle_trace = getattr(trace_owner, '_reset_oracle_trace_state', missing)
+            trace_owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':32}
+            ingress = getattr(trace_owner, 'ingress', None)
+            if ingress is not None:
+                prior_pair_trace = getattr(ingress, '_reset_pair_trace_state', missing)
+                ingress._reset_pair_trace_state = {'remaining':32, 'remaining_oracle_locks':32}
         with bounded_worker_thread_handoff():
             return await adapter.execute_async(**kwargs)
     finally:
         try:
             if trace_owner is not None:
+                if prior_oracle_trace is missing:
+                    trace_owner.__dict__.pop('_reset_oracle_trace_state', None)
+                else:
+                    trace_owner._reset_oracle_trace_state = prior_oracle_trace
+                ingress = getattr(trace_owner, 'ingress', None)
+                if ingress is not None:
+                    if prior_pair_trace is missing:
+                        ingress.__dict__.pop('_reset_pair_trace_state', None)
+                    else:
+                        ingress._reset_pair_trace_state = prior_pair_trace
                 if prior_trace is missing:
                     trace_owner.__dict__.pop('_reset_emit_trace_state', None)
                 else:
@@ -1398,6 +1416,17 @@ def ingress_physics_pair_snapshot(ingress):
         return tuple(ingress.physics_pairs)
     with lock:
         return tuple(ingress.physics_pairs)
+
+
+def refresh_reset_oracle_trace_after_scan(owner):
+    """Reserve a bounded new trace window for the first post-scan pairs."""
+    if getattr(owner, '_reset_oracle_trace_state', None) is None:
+        return
+    owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':32}
+    ingress = getattr(owner, 'ingress', None)
+    if ingress is not None:
+        with ingress.lock:
+            ingress._reset_pair_trace_state = {'remaining':32, 'remaining_oracle_locks':32}
 
 
 def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile):
@@ -6585,6 +6614,7 @@ class TrainingWorkerIO:
                     0, stage_started_ns - executor_dispatch['wait_started_ns'])
             else:
                 executor_dispatch = None
+            callback_stages['executor_dispatch'] = executor_dispatch
             if not isinstance(raw,(bytes,bytearray,memoryview)):
                 raise TypeError('raw subscription did not return serialized bytes')
             wire=bytes(raw)
@@ -6592,6 +6622,8 @@ class TrainingWorkerIO:
             callback_system_ns = time.time_ns()
             message_info = {key:value for key,value in info.items()
                 if type(value) is int}
+            if callback_stages.get('reset_oracle_trace_reserved'):
+                callback_stages['wire_sha256'] = hashlib.sha256(wire).hexdigest()
             publication_sequence = message_info.get('publication_sequence_number')
             last_sequences = getattr(self, '_last_dds_publication_sequences', None)
             if not isinstance(last_sequences, dict):
@@ -6611,6 +6643,8 @@ class TrainingWorkerIO:
             callback_stages['publication_sequence_number'] = publication_sequence
             callback_stages['received_system_ns'] = received_system_ns
             callback_stages['callback_system_ns'] = callback_system_ns
+            callback_stages['callback_steady_ns'] = received_ns
+            callback_stages['source_system_ns'] = source_system_ns
             callback_stages['dds_to_callback_system_ns'] = dds_to_callback_ns
             ingress_received_ns = received_ns
             dds_receive_valid = False
@@ -6979,9 +7013,28 @@ class TrainingWorkerIO:
             started_ns = time.monotonic_ns()
             cpu_started_ns, process_cpu_started_ns = time.thread_time_ns(), time.process_time_ns()
             callback_stages = {}
+            trace = getattr(self, '_reset_oracle_trace_state', None) if topic == '/mecanum/internal/ground_truth/odom' else None
+            trace_reserved = False
+            if trace is not None:
+                with trace['lock']:
+                    if trace['remaining'] > 0:
+                        trace['remaining'] -= 1
+                        trace_reserved = True
+            callback_stages['reset_oracle_trace_reserved'] = trace_reserved
             try:
                 return receive_unmeasured(raw, info, callback_stages)
             finally:
+                if trace_reserved:
+                    import sys
+                    callback_error = sys.exc_info()[1]
+                    try:
+                        self.emit('RESET_ORACLE_CALLBACK_TIMING', {
+                            'callback_entry_steady_ns':started_ns,
+                            'callback_completed_steady_ns':time.monotonic_ns(),
+                            'callback_stages':callback_stages})
+                    except BaseException:
+                        if callback_error is None:
+                            raise
                 diagnostic = worker_latency_diagnostic(
                     started_ns=started_ns, completed_ns=time.monotonic_ns(),
                     thread_cpu_started_ns=cpu_started_ns,
@@ -9372,6 +9425,7 @@ class TrainingWorkerIO:
         latest_pre_window_iteration = max(
             (value.iteration for value in pre_window_pairs), default=last)
         last = max(last, latest_pre_window_iteration)
+        refresh_reset_oracle_trace_after_scan(self)
         self.emit('RESET_PHYSICS_BASELINE_AFTER_SCAN', {
             'scan_stamp_ns': int(reset_scan.stamp_ns),
             'scan_received_steady_ns': int(reset_scan.received_steady_ns),
@@ -9389,6 +9443,8 @@ class TrainingWorkerIO:
             pair, last = first_post_scan_physics_pair(pairs, last=last,
                 scan_received_ns=reset_scan.received_steady_ns, now_ns=self.now, emit=self.emit,
                 check=self.check, deadline_ns=min(deadline_ns, self.deadline_ns))
+            if pair is not None:
+                snapshot_profile['selected_ns'] = self.now()
             return pair
         while self.now() < deadline_ns:
             join_started_ns = self.now()
@@ -9436,6 +9492,7 @@ class TrainingWorkerIO:
                 'contact_active': sample.contact_active, 'backend_received_ns': sample.receive_steady_ns,
                 'oracle_received_ns': sample.oracle_receive_steady_ns, 'steady_ns': emitted_ns,
                 'previous_yield_ns':previous_yield_ns, 'join_started_ns':join_started_ns,
+                'pair_selected_ns':snapshot_profile.get('selected_ns'),
                 'join_completed_ns':join_completed_ns, 'decode_completed_ns':decode_completed_ns,
                 'clearance_completed_ns':clearance_completed_ns})
             if 'omit_one_settle_physics_iteration' in getattr(self, 'fault_hooks', ()) and fault['active']:

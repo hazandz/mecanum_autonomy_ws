@@ -485,6 +485,10 @@ class LocalTrainingIngress:
             queue_state = {'pending_oracle_count':len(self._oracles),
                 'pending_backend_count':len(self._states),
                 'physics_pair_count':len(self.physics_pairs)}
+            trace = getattr(self, '_reset_pair_trace_state', None)
+            traced = trace is not None and trace['remaining_oracle_locks'] > 0
+            if traced:
+                trace['remaining_oracle_locks'] -= 1
             self.lock.release()
             notify_error = None
             if (pair_evidence and completed
@@ -500,7 +504,7 @@ class LocalTrainingIngress:
                     self.emit(event, facts)
                 self._fail('physics pair notification failed: ' + notify_error)
             lock_wait_ns = lock_acquired_ns - lock_wait_started_ns
-            if lock_wait_ns >= 5_000_000 or lock_hold_ns >= 5_000_000:
+            if traced or lock_wait_ns >= 5_000_000 or lock_hold_ns >= 5_000_000:
                 try:
                     self.emit('ORACLE_INGRESS_LOCK_WAIT', {
                         'lock_wait_ns':lock_wait_ns,
@@ -907,8 +911,14 @@ class LocalTrainingIngress:
         pair = TrustedPhysicsPair(stamp, status.physics_iteration, oracle, backend,
                                   oracle_received, backend_received)
         self._retain_physics_pair(pair)
+        trace = getattr(self, '_reset_pair_trace_state', None)
+        retained_ns = None
+        if trace is not None and trace['remaining'] > 0:
+            trace['remaining'] -= 1
+            retained_ns = time.monotonic_ns()
         return ('PHYSICS_PAIR', {
             'iteration': pair.iteration, 'stamp_ns': stamp,
+            'reset_trace_retained_steady_ns': retained_ns,
             'oracle_received_ns': oracle_received, 'backend_received_ns': backend_received,
             'oracle_sha256': hashlib.sha256(oracle).hexdigest(),
             'backend_sha256': hashlib.sha256(backend).hexdigest(),

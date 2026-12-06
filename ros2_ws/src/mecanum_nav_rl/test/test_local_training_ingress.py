@@ -339,6 +339,7 @@ def test_ground_truth_records_shared_ingress_lock_wait(source):
 @pytest.mark.parametrize('complete_on', ['backend', 'ground_truth'])
 def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source, complete_on):
     f = source; ingress = f.ingress
+    ingress._reset_pair_trace_state = {'remaining':1, 'remaining_oracle_locks':1}
     pair_records = []
     notifications = []
 
@@ -377,6 +378,10 @@ def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source,
     assert len(ingress.physics_pairs) == len(pair_records) == 1
     assert notifications == [1]
     assert pair_records[0]['iteration'] == 1
+    assert pair_records[0]['reset_trace_retained_steady_ns'] > 0
+    assert ingress._reset_pair_trace_state == {'remaining':0, 'remaining_oracle_locks':0}
+    lock_trace = next(data for event, data in f.events if event == 'ORACLE_INGRESS_LOCK_WAIT')
+    assert lock_trace['source_stamp_ns'] == f.clock.ros
     assert pair_records[0]['stamp_ns'] == f.clock.ros
     assert len(pair_records[0]['oracle_sha256']) == 64
     assert len(pair_records[0]['backend_sha256']) == 64

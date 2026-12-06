@@ -570,11 +570,13 @@ def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
     original=sys.getswitchinterval()
     async def exercise():
         observed=[]
-        owner=NS(_reset_emit_trace_state='prior')
+        owner=NS(_reset_emit_trace_state='prior', ingress=NS(_reset_pair_trace_state='prior_pair'))
         class Adapter:
             async def execute_async(self, **kwargs):
                 observed.append((kwargs,sys.getswitchinterval()))
                 assert owner._reset_emit_trace_state['remaining']==32
+                assert owner._reset_oracle_trace_state['remaining']==32
+                assert owner.ingress._reset_pair_trace_state['remaining']==32
                 await asyncio.sleep(0)
                 return 'facts'
         assert await runner_module.execute_reset_with_bounded_thread_handoff(
@@ -582,6 +584,8 @@ def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
         assert observed==[({'target':'exact'},0.001)]
         assert sys.getswitchinterval()==original
         assert owner._reset_emit_trace_state=='prior'
+        assert not hasattr(owner, '_reset_oracle_trace_state')
+        assert owner.ingress._reset_pair_trace_state == 'prior_pair'
 
         class Broken:
             async def execute_async(self, **_kwargs):
@@ -591,6 +595,8 @@ def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
             await runner_module.execute_reset_with_bounded_thread_handoff(Broken(),trace_owner=owner)
         assert sys.getswitchinterval()==original
         assert owner._reset_emit_trace_state=='prior'
+        assert not hasattr(owner, '_reset_oracle_trace_state')
+        assert owner.ingress._reset_pair_trace_state == 'prior_pair'
 
         entered=asyncio.Event()
         class Blocked:
@@ -608,11 +614,25 @@ def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
         with pytest.raises(asyncio.CancelledError): await task
         assert sys.getswitchinterval()==original
         assert owner._reset_emit_trace_state=='prior'
+        assert not hasattr(owner, '_reset_oracle_trace_state')
+        assert owner.ingress._reset_pair_trace_state == 'prior_pair'
         with runner_module.bounded_worker_thread_handoff():
             assert await runner_module.execute_reset_with_bounded_thread_handoff(Adapter(),trace_owner=owner)=='facts'
             assert sys.getswitchinterval()==0.001
         assert sys.getswitchinterval()==original
     asyncio.run(exercise())
+
+
+def test_reset_oracle_trace_replenishes_only_inside_reset_after_scan():
+    ingress = NS(lock=threading.RLock(), _reset_pair_trace_state={'remaining':0, 'remaining_oracle_locks':0})
+    owner = NS(ingress=ingress, _reset_oracle_trace_state={'lock':threading.Lock(), 'remaining':0})
+    runner_module.refresh_reset_oracle_trace_after_scan(owner)
+    assert owner._reset_oracle_trace_state['remaining'] == 32
+    assert ingress._reset_pair_trace_state == {'remaining':32, 'remaining_oracle_locks':32}
+    del owner._reset_oracle_trace_state
+    ingress._reset_pair_trace_state['remaining'] = 0
+    runner_module.refresh_reset_oracle_trace_after_scan(owner)
+    assert ingress._reset_pair_trace_state['remaining'] == 0
 
 
 def test_reset_policy_handoff_overlap_restores_after_last_exit_in_both_orders():
@@ -12267,6 +12287,7 @@ def test_dds_publication_sequence_gap_reports_only_missing_reader_sequences():
 
 
 def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
+    import hashlib
     from nav_msgs.msg import Odometry
     from rclpy.serialization import serialize_message
 
@@ -12287,6 +12308,7 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
     worker._pending_future_ground_truth = []
     worker._pending_future_ground_truth_lock = threading.Lock()
     worker._ground_truth_max_age_ns = 200_000_000
+    worker._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':1}
     events = []
     delivered = []
     message = Odometry()
@@ -12298,12 +12320,28 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
             (message, received_steady_ns)))
     wire = serialize_message(message)
 
-    receive(wire, {'publication_sequence_number':219,
-        'source_timestamp':1_796_314_820_074_120_036,
-        'received_timestamp':1_796_314_820_074_200_595})
+    class Handler:
+        def __call__(self):
+            receive(wire, {'publication_sequence_number':219,
+                'source_timestamp':1_796_314_820_074_120_036,
+                'received_timestamp':1_796_314_820_074_200_595})
+        def exception(self): return None
+        def result(self): return None
+    entity = NS(topic_name='/mecanum/internal/ground_truth/odom')
+    executor = NS(wait_for_ready_callbacks=lambda **_kwargs: (Handler(), entity, NS(get_name=lambda:'oracle')))
+    assert runner_module.spin_ready_callback_batch(executor, max_callbacks=1) == 1
     receive(wire, {'publication_sequence_number':221,
         'source_timestamp':1_796_314_820_094_462_839,
         'received_timestamp':1_796_314_820_094_590_473})
+
+    traces = [facts for event, facts in events if event == 'RESET_ORACLE_CALLBACK_TIMING']
+    assert len(traces) == 1
+    assert traces[0]['callback_stages']['publication_sequence_number'] == 219
+    assert traces[0]['callback_stages']['wire_sha256'] == hashlib.sha256(wire).hexdigest()
+    dispatch = traces[0]['callback_stages']['executor_dispatch']
+    assert dispatch['entity_topic'] == '/mecanum/internal/ground_truth/odom'
+    assert dispatch['wait_started_ns'] <= dispatch['ready_selected_ns'] <= dispatch['callback_entry_ns']
+    assert worker._reset_oracle_trace_state['remaining'] == 0
 
     gap = next(facts for event, facts in events
         if event == 'INGRESS_DDS_PUBLICATION_SEQUENCE_GAP')
