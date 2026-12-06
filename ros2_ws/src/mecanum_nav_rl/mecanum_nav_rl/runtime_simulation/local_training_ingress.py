@@ -667,7 +667,8 @@ class LocalTrainingIngress:
                 sample.received_steady_ns, pending is not None,
                 self._admission_context_revision))
 
-    def _flush_safety_publications(self, publications):
+    def _flush_safety_publications(self, publications, *, allow_paused=False, deadline_ns=None):
+        published = []
         for msg, lifecycle, received_ns, had_pending, prepared_revision in publications:
             # Serialize and write producer evidence without holding the state
             # lock. A slow evidence sink therefore cannot hold revocation.
@@ -694,7 +695,9 @@ class LocalTrainingIngress:
                 context_valid = not (self.fault or self.lifecycle is None
                     or lifecycle_identity(self.lifecycle) != lifecycle
                     or self._admission_context_revision != prepared_revision
-                    or not self.admission_publication_enabled
+                    or (not self.admission_publication_enabled and not allow_paused)
+                    or (allow_paused and self.admission_publication_enabled)
+                    or (deadline_ns is not None and self.now() >= deadline_ns)
                     or msg.admission_state != self.admission_state
                     or (had_pending and (self.pending_ack is None
                         or bytes(self.pending_ack.response.pending_admission_token)
@@ -737,6 +740,7 @@ class LocalTrainingIngress:
                         # as revoke/reset. A completed revoke cannot be followed
                         # by an older message escaping this linearization point.
                         self.publish(msg)
+                        published.append(msg.sample_sequence)
                         self.last_published_admission_state = msg.admission_state
                         self.last_published_sample_sequence = msg.sample_sequence
                         if (msg.admission_state ==
@@ -762,6 +766,7 @@ class LocalTrainingIngress:
                     'steady_ns':self.now()})
                 if frozen_facts is not None:
                     self.emit('ADMISSION_PUBLICATION_FROZEN', frozen_facts)
+        return published
 
     def _publish_safety_message(self, msg, sample, pending, emit_event):
         self._flush_safety_publications([(

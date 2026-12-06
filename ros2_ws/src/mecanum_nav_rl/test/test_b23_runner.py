@@ -2072,10 +2072,12 @@ def test_r02b_releases_real_post_ack_admission_without_waiting_a_scan_period():
     value.ingress = NS(pending_ack=NS(observed_steady_ns=clock.ns - 1,
         response=NS(applied_sim_stamp=applied_stamp)),
         last_published_sample_sequence=4, last_published_admission_state=1,
-        admission_state=1, fault=None, backend_state=None)
-    value.ingress._publish_safety = lambda sample: (
-        published_at.append((clock.ns, value.ros_now(), sample.output.snapshot.timestamp_ns)),
-        setattr(value.ingress, 'last_published_sample_sequence', 5))
+        admission_state=2, fault=None, backend_state=None,
+        lock=threading.RLock(), admission_publication_enabled=False,
+        emit=lambda *_: None)
+    value.ingress._prepare_admission_publication = lambda sample, **kw: kw['deferred_publications'].append(sample)
+    value.ingress._flush_safety_publications = lambda prepared, **kw: (
+        published_at.append((clock.ns, value.ros_now(), prepared[0].output.snapshot.timestamp_ns)) or [5])
     sample = NS(output=NS(snapshot=NS(timestamp_ns=1_050_000_000)),
         received_steady_ns=clock.ns, lifecycle='bound-life')
 
@@ -8585,9 +8587,15 @@ def test_r02e_publishes_held_input_then_waits_for_bound_enqueue_before_resume(tm
         await clock.pause(seconds)
         native.write_text(json.dumps(row)+'\n')
     value.pause = pause
-    held = NS(sample_sequence=10, admission_token=[1]*16)
+    held = NS(sample_sequence=10, admission_token=[1]*16,
+        episode_generation=1, reset_epoch=2, runtime_generation=3)
     ack = NS(response=NS(pending_admission_token=[2]*16, applied_binding_revision=7),
         request=NS(request_sequence=9))
+    value._held_safety_input = held
+    value.ingress.lock = threading.RLock()
+    value.ingress.pending_ack = ack
+    value.ingress.admission_publication_enabled = False
+    value.ingress.lifecycle = NS(episode_generation=1, reset_epoch=2, runtime_generation=3)
 
     result = asyncio.run(value.release_r02e_prebind_input_before_admission(
         held_sample=held, ack=ack, deadline_ns=clock.ns+10_000_000))
@@ -8596,6 +8604,35 @@ def test_r02e_publishes_held_input_then_waits_for_bound_enqueue_before_resume(tm
     assert [entry[0] for entry in history] == [
         'publish', 'R02E_PREBIND_SAFETY_INPUT_RELEASED_AFTER_BIND',
         'resume', 'R02E_PREBIND_ENQUEUED_BEFORE_FRESH_PUBLICATION']
+
+
+def test_r02c_wait_accepts_only_expected_fault_until_gap_evidence_arrives():
+    value, clock = worker()
+    value.ros_now = clock.now
+    value.deadline_ns = clock.ns + 100_000_000
+    value.last_clock_ns = clock.ns
+    value.last_clock_advance_ns = clock.ns
+    value.expected_paused = False
+    value.ingress = NS(fault=None, backend_state=NS(fault_flags=6))
+    gap = []
+    async def pause(seconds):
+        await clock.pause(seconds)
+        gap.append('final_publication_sequence_gap')
+    value.pause = pause
+    result = asyncio.run(value.until(lambda: gap[0] if gap else None,
+        deadline_ns=clock.ns + 10_000_000, phase='R02c gap', expected_native_fault_flags=6))
+    assert result == 'final_publication_sequence_gap'
+    value.ingress.backend_state.fault_flags = 2
+    with pytest.raises(RuntimeError, match='native fault flags=2'):
+        asyncio.run(value.until(lambda: None, deadline_ns=clock.ns + 10_000_000,
+            phase='R02c gap', expected_native_fault_flags=6))
+    value.ingress.backend_state.fault_flags = 6
+    async def no_gap(seconds):
+        await clock.pause(seconds)
+    value.pause = no_gap
+    with pytest.raises(TimeoutError, match='R02c gap'):
+        asyncio.run(value.until(lambda: None, deadline_ns=clock.ns + 3_000_000,
+            phase='R02c gap', expected_native_fault_flags=6))
 
 
 def test_r02e_runner_keeps_new_admission_closed_until_held_input_is_enqueued():
@@ -11309,6 +11346,9 @@ def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
         if not sink_entered.wait(1.0):
             sink_errors.append('R02e production caller did not reach ADMISSION_BUILT')
             return
+        competing = LocalTrainingSafetyInput()
+        competing.sample_sequence = 999
+        io._publish_safety_input(competing)
         io.ingress.inhibit()
         revoke_done.set()
 
@@ -11338,7 +11378,8 @@ def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
     assert held.sample_sequence == 31 and held.sample_sequence > 30
     assert io.ingress.pending_ack is None
     assert io.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
-    assert not dds_publications, 'R02e pre-bind transport hold escaped to the safety-input publisher'
+    assert [message.sample_sequence for message in dds_publications] == [999]
+    assert held not in dds_publications, 'R02e old-token sample escaped to DDS'
     assert ('stream',False) in held_events
 
 
@@ -13597,6 +13638,34 @@ def test_r02c_gap_fault_closes_inhibited_zero_and_cancels_policy(tmp_path):
     with pytest.raises(RuntimeError,match='inhibited zero'):
         verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy,
             safe_stop_receipt=stop,safe_stop_receipt_view=view)
+
+
+def test_r02c_expected_fault_before_gap_then_verdict(tmp_path):
+    io, policy, stop, view, state = _r02c_gap_close_fixture(tmp_path)
+    path = Path(io.descriptor['native_events_path'])
+    rows = path.read_text().splitlines()
+    path.write_text('\n'.join(rows[:2]) + '\n')
+    worker_io, clock = worker()
+    worker_io.ros_now = clock.now
+    worker_io.deadline_ns = clock.ns + 100_000_000
+    worker_io.last_clock_ns = clock.ns
+    worker_io.last_clock_advance_ns = clock.ns
+    worker_io.expected_paused = False
+    worker_io.ingress = NS(fault=None, backend_state=state)
+    async def append_gap(seconds):
+        await clock.pause(seconds)
+        path.write_text('\n'.join(rows) + '\n')
+    worker_io.pause = append_gap
+    def verdict():
+        if len(path.read_text().splitlines()) < 3:
+            return None
+        return verify_r02c_safe_stop_close(io, step_index=1, policy_receipt=policy,
+            safe_stop_receipt=stop, safe_stop_receipt_view=view,
+            safe_stop_fault={'state':state, 'received_ns':301})
+    result = asyncio.run(worker_io.until(verdict, deadline_ns=clock.ns + 10_000_000,
+        phase='R02c evidence and verdict', expected_native_fault_flags=6))
+    assert result['native_gap_reason'] == 'final_publication_sequence_gap'
+    assert not result['policy_backend_applied'] and not result['b1_transition_committed']
     state.local_zero_override=True
     io.ingress.policy_application_for_receipt=lambda _r:{'applied':True}
     with pytest.raises(RuntimeError,match='POLICY receipt was applied'):

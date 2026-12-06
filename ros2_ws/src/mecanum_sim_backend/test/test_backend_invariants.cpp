@@ -1902,6 +1902,27 @@ TEST(BackendSystemLifecycle,
         reinterpret_cast<void *>(1), [&](void *) {
           BackendSystemTestPeer::Shutdown(*system); delete system;
         });
+    now->store(2'099'999'999);
+    BackendSystemTestPeer::ProcessCallbackTick(*system, 1'000'000'010, now->load());
+    BackendSystemTestPeer::ReceiveReceipt(*system, make_receipt(101, 2, 1'000'000'020));
+    now->store(2'100'000'001);
+    BackendSystemTestPeer::ProcessReceiptGateTick(*system, 1'000'000'010, 2);
+    EXPECT_TRUE(BackendSystemTestPeer::ReceiptGateFaulted(*system));
+    EXPECT_EQ(BackendSystemTestPeer::GateWatermark(*system), 100u);
+    EXPECT_FALSE(BackendSystemTestPeer::PolicyOpen(*system));
+    EXPECT_TRUE(BackendSystemTestPeer::LocalOverride(*system));
+    BackendSystemTestPeer::ProcessCallbackTick(*system, 1'000'000'020, now->load());
+    EXPECT_NE(BackendSystemTestPeer::ProcessReceiptGateTick(
+        *system, 1'000'000'020, 3).disposition, GateDisposition::Applied);
+    EXPECT_EQ(BackendSystemTestPeer::GateWatermark(*system), 100u);
+  }
+
+  {
+    auto [system, now] = start_case();
+    auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+        reinterpret_cast<void *>(1), [&](void *) {
+          BackendSystemTestPeer::Shutdown(*system); delete system;
+        });
     now->store(2'100'000'001);
     BackendSystemTestPeer::ProcessCallbackTick(
         *system, 1'000'000'010, now->load());

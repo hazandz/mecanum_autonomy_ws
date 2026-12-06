@@ -42,6 +42,37 @@ def test_ingress_lock_timing_is_emitted_after_release(source):
     f.ingress.lock.release()
 
 
+def test_r02b_one_shot_uses_real_paused_ingress_and_revoke(source):
+    import asyncio
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    f = source
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
+    f.ingress.arm_pending(f.ack(Control.Request.OP_BIND_PENDING_STEP, 2), publish_admission=False)
+    f.ingress.pause_admission_publication()
+    f.advance()
+    sample = f.ingress.on_ground_truth(f.gt())
+    f.sent.clear()
+    worker = object.__new__(TrainingWorkerIO)
+    worker.ingress = f.ingress
+    worker.now = lambda: f.clock.steady
+    worker.ros_now = lambda: f.clock.ros
+    worker.emit = lambda *args: None
+    seq = asyncio.run(worker.publish_r02b_post_ack_admission(sample, deadline_ns=f.clock.steady + 1_000_000))
+    assert len(f.sent) == 1 and f.sent[0].sample_sequence == seq
+    assert not f.ingress.admission_publication_enabled
+    f.sent.clear()
+    original_emit = f.ingress.emit
+    def revoke(event, facts):
+        if event == 'ADMISSION_BUILT':
+            f.ingress.inhibit()
+        original_emit(event, facts)
+    f.ingress.emit = revoke
+    with pytest.raises(RuntimeError, match='did not publish'):
+        asyncio.run(worker.publish_r02b_post_ack_admission(sample, deadline_ns=f.clock.steady + 1_000_000))
+    assert not f.sent
+
+
 @pytest.fixture
 def source():
     root = Path(__file__).resolve().parents[4]

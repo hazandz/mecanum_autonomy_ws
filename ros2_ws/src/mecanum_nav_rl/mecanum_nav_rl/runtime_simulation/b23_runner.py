@@ -5787,7 +5787,6 @@ class TrainingWorkerIO:
         self.stop_requested = False
         self.abort_requested = None
         self.subscriptions = []
-        self._hold_next_safety_input = False
         self._held_safety_input = None
         self._r04d_fault_state = None
         self._r04d_baseline_lifecycle = None
@@ -6127,24 +6126,6 @@ class TrainingWorkerIO:
                         pass
 
     def _publish_safety_input(self, message):
-        """Packet-scoped R02e transport hold for one real pre-bind producer sample."""
-        if self._hold_next_safety_input:
-            if self._held_safety_input is not None:
-                raise RuntimeError('R02e captured more than one pre-bind Safety input')
-            self._held_safety_input = copy.deepcopy(message)
-            self._hold_next_safety_input = False
-            self.emit('R02E_PREBIND_SAFETY_INPUT_HELD', {
-                'sample_sequence': message.sample_sequence,
-                'admission_token_hex': bytes(message.admission_token).hex(),
-                'episode_generation': message.episode_generation,
-                'reset_epoch': message.reset_epoch,
-                'runtime_generation': message.runtime_generation,
-                'stamp_ns': (message.header.stamp.sec * 1_000_000_000
-                    + message.header.stamp.nanosec),
-                'message_cdr_hex': __import__('rclpy.serialization', fromlist=['serialize_message'])
-                    .serialize_message(message).hex(),
-                'steady_ns': self.now()})
-            return
         self.safety_publisher.publish(message)
 
     def _hold_r02e_prebind_sample(self, previous_pending_ack):
@@ -6189,6 +6170,9 @@ class TrainingWorkerIO:
                 ingress.admission_publication_enabled = old_enabled
             if len(publications) != 1:
                 raise RuntimeError('R02e did not construct exactly one old-token safety input')
+            if self._held_safety_input is not None:
+                raise RuntimeError('R02e transport hold slot is already occupied')
+            self._held_safety_input = copy.deepcopy(publications[0][0])
 
         for event, facts in events:
             ingress.emit(event, facts)
@@ -6204,16 +6188,15 @@ class TrainingWorkerIO:
             'steady_ns':self.now(),
             'message_cdr_hex':serialize_message(msg).hex()})
 
-        if self._hold_next_safety_input or self._held_safety_input is not None:
-            raise RuntimeError('R02e transport hold slot is already occupied')
-        self._hold_next_safety_input = True
-        try:
-            self._publish_safety_input(msg)
-        finally:
-            if self._held_safety_input is None:
-                self._hold_next_safety_input = False
-        if self._held_safety_input is None:
-            raise RuntimeError('R02e safety input did not reach its transport hold')
+        self.emit('R02E_PREBIND_SAFETY_INPUT_HELD', {
+            'sample_sequence': msg.sample_sequence,
+            'admission_token_hex': bytes(msg.admission_token).hex(),
+            'episode_generation': msg.episode_generation,
+            'reset_epoch': msg.reset_epoch,
+            'runtime_generation': msg.runtime_generation,
+            'stamp_ns': stamp_ns(msg.header.stamp),
+            'message_cdr_hex': serialize_message(msg).hex(),
+            'steady_ns': self.now()})
         return sample, closed_sample_sequence
 
     def observed_callback(self, message_type, topic, callback):
@@ -7495,26 +7478,33 @@ class TrainingWorkerIO:
         real-time factor that wait can outlive the unchanged native watchdog.
         """
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
+        from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput
 
         ingress = self.ingress
-        pending = ingress.pending_ack
-        if pending is None:
-            raise RuntimeError('R02b release requires the applied pending-step ACK')
         source_ns = sample.output.snapshot.timestamp_ns
         received_ns = sample.received_steady_ns
-        if (type(source_ns) is not int or type(received_ns) is not int
-                or received_ns <= pending.observed_steady_ns
-                or source_ns <= stamp_ns(pending.response.applied_sim_stamp)):
-            raise RuntimeError('R02b sample is not generated and received after the pending ACK')
-        if self.now() >= deadline_ns:
-            raise TimeoutError('R02b post-ACK admission release exceeded step deadline')
-        before_sequence = ingress.last_published_sample_sequence
+        events, prepared = [], []
+        with ingress.lock:
+            pending = ingress.pending_ack
+            if (pending is None or ingress.admission_publication_enabled
+                    or ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN):
+                raise RuntimeError('R02b release requires a paused bound admission')
+            if (type(source_ns) is not int or type(received_ns) is not int
+                    or received_ns <= pending.observed_steady_ns
+                    or source_ns <= stamp_ns(pending.response.applied_sim_stamp)):
+                raise RuntimeError('R02b sample is not generated and received after the pending ACK')
+            if self.now() >= deadline_ns:
+                raise TimeoutError('R02b post-ACK admission release exceeded step deadline')
+            ingress._prepare_admission_publication(sample, deferred_events=events,
+                deferred_publications=prepared)
+        for event, facts in events:
+            ingress.emit(event, facts)
         release_ros_ns = self.ros_now()
-        ingress._publish_safety(sample)
-        after_sequence = ingress.last_published_sample_sequence
-        if (after_sequence <= before_sequence
-                or ingress.last_published_admission_state != ingress.admission_state):
+        published = ingress._flush_safety_publications(prepared,
+            allow_paused=True, deadline_ns=deadline_ns)
+        if len(published) != 1:
             raise RuntimeError('R02b production ingress did not publish the held admission sample')
+        after_sequence = published[0]
         self.emit('R02B_ADMISSION_RELEASED_AFTER_ACK', {
             'sample_stamp_ns': source_ns,
             'sample_received_steady_ns': received_ns,
@@ -7584,7 +7574,24 @@ class TrainingWorkerIO:
             ack, deadline_ns):
         """Enqueue the old-token sample at native before allowing fresh samples."""
         held_sequence = held_sample.sample_sequence
-        self.safety_publisher.publish(held_sample)
+        if held_sample is not self._held_safety_input:
+            raise RuntimeError('R02e release does not match the held sample')
+        if bytes(held_sample.admission_token) == bytes(ack.response.pending_admission_token):
+            raise RuntimeError('R02e test sample unexpectedly has the current slot token')
+        with self.ingress.lock:
+            if (self.ingress.pending_ack is not ack or self.ingress.fault
+                    or self.ingress.admission_publication_enabled
+                    or self.now() >= deadline_ns):
+                raise RuntimeError('R02e pending bind changed before release')
+            lifecycle = self.ingress.lifecycle
+            if (lifecycle is None or
+                    (held_sample.episode_generation, held_sample.reset_epoch,
+                     held_sample.runtime_generation) !=
+                    (lifecycle.episode_generation, lifecycle.reset_epoch,
+                     lifecycle.runtime_generation)):
+                raise RuntimeError('R02e held sample lifecycle changed before release')
+            self._held_safety_input = None
+            self.safety_publisher.publish(held_sample)
         self.emit('R02E_PREBIND_SAFETY_INPUT_RELEASED_AFTER_BIND', {
             'sample_sequence': held_sequence,
             'prior_token_hex': bytes(held_sample.admission_token).hex(),
@@ -7592,8 +7599,6 @@ class TrainingWorkerIO:
             'request_sequence': ack.request.request_sequence,
             'binding_revision': ack.response.applied_binding_revision,
             'steady_ns': self.now()})
-        if bytes(held_sample.admission_token) == bytes(ack.response.pending_admission_token):
-            raise RuntimeError('R02e test sample unexpectedly has the current slot token')
         native_row = await self.wait_r02e_native_input_enqueued(
             sample_sequence=held_sequence, deadline_ns=deadline_ns)
         self.ingress.resume_admission_publication()
@@ -12608,8 +12613,12 @@ class TrainingWorkerIO:
                     and row.get('fields', {}).get('reason') == expected_reason
                     and row.get('fields', {}).get('sequence') == str(policy_receipt.final_publish_sequence)), None)
             if close_after_held_receipt == 'safe_stop':
+                from mecanum_nav_rl_interfaces.msg import SimulationContactState
+                expected_gap_faults = (SimulationContactState.FAULT_COMMAND_SEQUENCE
+                    | SimulationContactState.FAULT_COMMAND_STALE)
                 await self.until(released_row, deadline_ns=deadline,
-                    phase='R02c held POLICY receipt released by SAFE_STOP')
+                    phase='R02c held POLICY receipt released by SAFE_STOP',
+                    expected_native_fault_flags=expected_gap_faults)
                 from mecanum_nav_rl_interfaces.msg import CommandEnvelope
                 stop = await self.until(lambda: self.safety.local_training.last_output
                     if self.safety.local_training.last_output is not None
@@ -12617,20 +12626,22 @@ class TrainingWorkerIO:
                         == CommandEnvelope.SOURCE_SAFE_STOP
                     and self.safety.local_training.last_output.sequence
                         > safe_stop_sequence_before_close else None,
-                    deadline_ns=deadline, phase='R02c SAFE_STOP output after POLICY close')
+                    deadline_ns=deadline, phase='R02c SAFE_STOP output after POLICY close',
+                    expected_native_fault_flags=expected_gap_faults)
                 safe_stop_publication = await self.until(lambda:
                     r02g_resolve_safe_stop_publication(self, stop),
-                    deadline_ns=deadline, phase='R02c exact SAFE_STOP receipt')
+                    deadline_ns=deadline, phase='R02c exact SAFE_STOP receipt',
+                    expected_native_fault_flags=expected_gap_faults)
                 safe_stop_receipt = safe_stop_publication['receipt']
                 if safe_stop_publication['evidence_source'] == 'publisher_raw_ledger':
                     self.emit('R02C_RECEIPT_BOUND_FROM_PUBLISHER_LEDGER', {
                         'safe_stop_sequence':stop.sequence,
                         'final_publish_sequence':safe_stop_receipt.final_publish_sequence,
                         'steady_ns':self.now()})
-                safe_stop_receipt_view = r02c_safe_stop_receipt_view_from_ledgers(
-                    self, safe_stop_receipt, stop)
-                if safe_stop_receipt_view is None:
-                    raise RuntimeError('R02c exact native SAFE_STOP receipt binding is incomplete')
+                safe_stop_receipt_view = await self.until(lambda:
+                    r02c_safe_stop_receipt_view_from_ledgers(self, safe_stop_receipt, stop),
+                    deadline_ns=deadline, phase='R02c native SAFE_STOP receipt binding',
+                    expected_native_fault_flags=expected_gap_faults)
                 self.emit('R02C_SAFE_STOP_RECEIPT_BINDING_PINNED', {
                     'safe_stop_sequence':stop.sequence,
                     'final_publish_sequence':safe_stop_receipt_view.final_publish_sequence,
@@ -12643,10 +12654,8 @@ class TrainingWorkerIO:
                             io=self, policy_receipt=policy_receipt,
                             safe_stop_receipt=safe_stop_receipt,
                             step_index=token.step_index)),
-                    deadline_ns=deadline, phase='R02c exact SAFE_STOP publication-gap fault')
-                from mecanum_nav_rl_interfaces.msg import SimulationContactState
-                expected_gap_faults = (SimulationContactState.FAULT_COMMAND_SEQUENCE
-                    | SimulationContactState.FAULT_COMMAND_STALE)
+                    deadline_ns=deadline, phase='R02c exact SAFE_STOP publication-gap fault',
+                    expected_native_fault_flags=expected_gap_faults)
                 gate_fault_ns = int(safe_stop_fault_row['fields']['steady_ns'])
                 safe_stop_fault = await self.until(lambda:
                     {'state':self.ingress.backend_state,
@@ -12660,7 +12669,8 @@ class TrainingWorkerIO:
                     and self.ingress.backend_state.applied_final_publisher_instance_id == 0
                     and self.ingress.backend_state.applied_final_publish_sequence == 0
                     else None,
-                    deadline_ns=deadline, phase='R02c exact gap-fault native zero')
+                    deadline_ns=deadline, phase='R02c exact gap-fault native zero',
+                    expected_native_fault_flags=expected_gap_faults)
                 checked = verify_r02c_safe_stop_close(self, step_index=token.step_index,
                     policy_receipt=policy_receipt, safe_stop_receipt=safe_stop_receipt,
                     safe_stop_receipt_view=safe_stop_receipt_view,
