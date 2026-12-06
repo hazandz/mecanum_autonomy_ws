@@ -725,8 +725,8 @@ class LocalTrainingIngress:
             # Revalidate after the sink returns and linearize the final publish
             # under the same lock used by fault/inhibit/lifecycle/reset writers.
             pending_at_build = None
-            with self.lock:
-                if had_pending:
+            if had_pending:
+                with self.lock:
                     pending_at_build = self.pending_ack
             attempt_id = f"{lifecycle}:{prepared_revision}:{msg.sample_sequence}"
             self.emit('ADMISSION_BUILT', {

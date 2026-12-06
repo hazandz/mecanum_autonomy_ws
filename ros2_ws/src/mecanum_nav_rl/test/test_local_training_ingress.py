@@ -2038,6 +2038,53 @@ def _start_blocked_admission_build(f, *, inhibit=True):
     return thread, entered, release, errors
 
 
+@pytest.mark.parametrize('had_pending', [False, True])
+def test_admission_build_lock_only_reads_pending_when_present(source, had_pending):
+    f = source
+    ingress = f.ingress
+    if had_pending:
+        ingress.on_ground_truth(f.gt())
+        ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
+        ingress.arm_pending(f.ack(Control.Request.OP_BIND_PENDING_STEP, 2))
+        f.advance()
+    else:
+        ingress.inhibit()
+    captured = []
+    original_flush = ingress._flush_safety_publications
+    ingress._flush_safety_publications = lambda publications, **_kwargs: captured.extend(publications)
+    try:
+        ingress.on_ground_truth(f.gt())
+    finally:
+        ingress._flush_safety_publications = original_flush
+    assert len(captured) == 1 and captured[0][3] is had_pending
+    f.events.clear()
+    built = threading.Event()
+    emit = ingress.emit
+    def observe(event, facts):
+        emit(event, facts)
+        if event == 'ADMISSION_BUILT':
+            built.set()
+    ingress.emit = observe
+    errors = []
+    def flush():
+        try:
+            original_flush(captured)
+        except BaseException as error:
+            errors.append(error)
+    ingress.lock.acquire()
+    worker = threading.Thread(target=flush)
+    worker.start()
+    try:
+        assert built.wait(0.2) is (not had_pending)
+        assert worker.is_alive(), 'final revalidation must still wait for ingress lock'
+    finally:
+        ingress.lock.release()
+        worker.join(2)
+    assert not worker.is_alive() and not errors and built.is_set()
+    event = next(facts for name, facts in f.events if name == 'ADMISSION_BUILT')
+    assert (event['ack_observed_ns'] is not None) is had_pending
+
+
 def test_backend_callback_fault_revokes_prepared_admission_before_publication(source):
     f = source
     producer, _, release, producer_errors = _start_blocked_admission_build(f)
