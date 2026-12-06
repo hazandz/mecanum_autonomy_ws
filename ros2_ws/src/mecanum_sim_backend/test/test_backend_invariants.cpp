@@ -128,6 +128,32 @@ public:
       system.CreateActualRuntimeResource(resource);
   }
 
+  static void EnableReceiptProductionTick(BackendSystem &system,
+      gz::sim::EntityComponentManager &ecm,
+      std::vector<BodyCommand3D> &commands)
+  {
+    const auto link = ecm.CreateEntity();
+    ecm.CreateComponent(link, gz::sim::components::Link());
+    system.base_link_ = gz::sim::Link(link);
+    system.initialization_state_ = BackendSystem::InitializationState::READY;
+    system.configured_ = true;
+    system.contact_coverage_ = std::make_shared<ContactCoverage>(1);
+    system.actuator_apply_ = [&commands](auto &, const BodyCommand3D &command) {
+      commands.push_back(command);
+    };
+  }
+
+  static void PreUpdate(BackendSystem &system,
+      gz::sim::EntityComponentManager &ecm, std::uint64_t iteration,
+      std::int64_t sim_ns)
+  {
+    gz::sim::UpdateInfo info;
+    info.iterations = iteration;
+    info.simTime = std::chrono::nanoseconds(sim_ns);
+    info.paused = false;
+    system.PreUpdate(info, ecm);
+  }
+
   static rclcpp::Node::SharedPtr MainNode(BackendSystem &system)
   { return system.node_; }
 
@@ -1834,6 +1860,79 @@ Receipt SafeStopReceipt(
   return receipt;
 }
 }  // namespace
+
+TEST(BackendSystemLifecycle, ProductionPreUpdateSnapshotRaceKeepsWatchdogFailClosed)
+{
+  const auto receipt = [](std::uint64_t publication, std::uint64_t sequence,
+      std::int64_t stamp) {
+    Receipt r;
+    r.header.frame_id = "base_link";
+    SetStamp(r.header.stamp, stamp);
+    r.episode_generation = r.reset_epoch = r.runtime_generation = 1;
+    r.source = Receipt::SOURCE_SAFE_STOP;
+    r.sequence = sequence;
+    r.source_instance_id = 33;
+    r.final_publisher_instance_id = 11;
+    r.final_publish_sequence = publication;
+    return r;
+  };
+  const auto exercise = [&](bool race) {
+    BackendSystem system;
+    gz::sim::EntityComponentManager ecm;
+    std::vector<BodyCommand3D> commands;
+    BackendSystemTestPeer::CreateReceiptIngressRuntime(system);
+    BackendSystemTestPeer::EnableReceiptProductionTick(system, ecm, commands);
+    auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+        reinterpret_cast<void *>(1), [&](void *) { BackendSystemTestPeer::Shutdown(system); });
+    std::atomic<std::int64_t> now{2'000'000'000};
+    BackendSystemTestPeer::SetSteadyClockNow(system, [&]() { return now.load(); });
+    const auto anchor = receipt(1, 1, 1'000'000'010);
+    BackendSystemTestPeer::ReceiveReceipt(system, anchor);
+    BackendSystemTestPeer::PreUpdate(system, ecm, 1, 1'000'000'010);
+    ASSERT_EQ(BackendSystemTestPeer::GateWatermark(system), 1u);
+    if (!race)
+    {
+      now.store(2'100'000'000);
+      BackendSystemTestPeer::PreUpdate(system, ecm, 2, 1'000'000'020);
+      EXPECT_FALSE(BackendSystemTestPeer::ReceiptGateFaulted(system));
+      return;
+    }
+    // Duplicate is in the snapshot. Its timing observer runs after the swap,
+    // so the next receipt enters ingress at 99.999999 ms but is absent from this tick.
+    bool injected = false;
+    BackendSystemTestPeer::SetReceiptTimingObserver(system, [&](const auto &) {
+      if (injected) return;
+      injected = true;
+      now.store(2'099'999'999);
+      BackendSystemTestPeer::ReceiveReceipt(system, receipt(2, 2, 1'000'000'020));
+      now.store(2'100'000'001);
+    });
+    now.store(2'050'000'000);
+    BackendSystemTestPeer::ReceiveReceipt(system, anchor);
+    BackendSystemTestPeer::PreUpdate(system, ecm, 2, 1'000'000'020);
+    ASSERT_TRUE(injected);
+    EXPECT_EQ(BackendSystemTestPeer::ReceiptIngressQueueSize(system), 1u);
+    EXPECT_TRUE(BackendSystemTestPeer::ReceiptGateFaulted(system));
+    EXPECT_EQ(BackendSystemTestPeer::ReceiptGateFaultReason(system), "actuator_watchdog_expired");
+    EXPECT_EQ(BackendSystemTestPeer::GateWatermark(system), 1u);
+    EXPECT_FALSE(BackendSystemTestPeer::PolicyOpen(system));
+    EXPECT_TRUE(BackendSystemTestPeer::LocalOverride(system));
+    ASSERT_FALSE(commands.empty());
+    for (const auto value : commands.back().linear) EXPECT_DOUBLE_EQ(value, 0.0);
+    for (const auto value : commands.back().angular) EXPECT_DOUBLE_EQ(value, 0.0);
+    const auto command_count_at_fault = commands.size();
+    BackendSystemTestPeer::PreUpdate(system, ecm, 3, 1'000'000'030);
+    EXPECT_TRUE(BackendSystemTestPeer::ReceiptGateFaulted(system));
+    EXPECT_EQ(BackendSystemTestPeer::GateWatermark(system), 1u);
+    EXPECT_FALSE(BackendSystemTestPeer::PolicyOpen(system));
+    EXPECT_TRUE(BackendSystemTestPeer::LocalOverride(system));
+    ASSERT_GT(commands.size(), command_count_at_fault);
+    for (const auto value : commands.back().linear) EXPECT_DOUBLE_EQ(value, 0.0);
+    for (const auto value : commands.back().angular) EXPECT_DOUBLE_EQ(value, 0.0);
+  };
+  exercise(false);
+  exercise(true);
+}
 
 TEST(BackendSystemLifecycle,
      ReceiptAcrossProductionTickBoundaryHonorsDeadlineAndInvalidation)
