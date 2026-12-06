@@ -433,6 +433,26 @@ TEST(ReceiptGate, SafeStopGapCannotSuppressWatchdogDuringClockCatchup)
   }
 }
 
+TEST(ReceiptGate, LaterWatchdogInvalidationPreservesTheFirstSequenceFault)
+{
+  ReceiptGate gate(Binding()); AcceptAnchor(gate);
+  auto gap = Anchor();
+  gap.key.publish_sequence = 104;
+  gap.sequence = 2;
+  gap.stamp_ns = 1'010;  // future relative to sim, exact SAFE_STOP source counter
+  ASSERT_TRUE(gate.Enqueue(gap, 120'002'000));
+  const auto result = gate.ConsumeNext(1'009, 120'002'001);
+  ASSERT_EQ(result.disposition, GateDisposition::Faulted);
+  ASSERT_EQ(result.reason, "final_publication_sequence_gap");
+  ASSERT_TRUE(gate.WatchdogExpired(120'002'001));
+
+  gate.Invalidate("actuator_watchdog_expired");
+  EXPECT_EQ(gate.FaultReason(), "final_publication_sequence_gap");
+  EXPECT_FALSE(gate.Enqueue(Anchor(), 120'002'002));
+  EXPECT_EQ(gate.Watermark(), 100U);
+  EXPECT_EQ(gate.ExpectedSafeStopSequence(), 2U);
+}
+
 TEST(ReceiptGate, SafeStopSourceGapFaultsEvenWhenFinalPublicationIsContiguous)
 {
   for (const auto future_stamp : {false, true})

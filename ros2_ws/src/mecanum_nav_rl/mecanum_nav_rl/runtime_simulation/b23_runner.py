@@ -1197,6 +1197,31 @@ def ingress_scan_snapshot(ingress):
         return tuple(ingress.scans.items())
 
 
+def native_safe_stop_receive_ns(fields):
+    """Read the steady timestamp captured at native receipt ingress.
+
+    ``receive_ns`` is the stable ledger name. Newer native builds also expose
+    ``receipt_ingress_ns`` explicitly. If both are present they must describe
+    the same ingress instant; queue, processing, and application timestamps
+    are never substitutes.
+    """
+    if not isinstance(fields, dict):
+        raise RuntimeError('native SAFE_STOP ingress fields are missing')
+    values = []
+    for name in ('receive_ns', 'receipt_ingress_ns'):
+        if name not in fields:
+            continue
+        value = fields[name]
+        if not isinstance(value, str) or not value.isdigit() or int(value) <= 0:
+            raise RuntimeError('native SAFE_STOP ingress steady time is invalid')
+        values.append((name, int(value)))
+    if not values:
+        raise RuntimeError('native SAFE_STOP receive record lacks steady time')
+    if len(values) == 2 and values[0][1] != values[1][1]:
+        raise RuntimeError('native SAFE_STOP ingress timestamp aliases conflict')
+    return values[0][1]
+
+
 def native_zero_ingress_is_fresh(now_ns, received_ns, *, max_age_ns):
     """Kiểm giới hạn tuổi gốc trước khi chờ application của zero."""
     return (type(now_ns) is int and type(received_ns) is int
@@ -1229,12 +1254,13 @@ def r08_native_safe_stop_ingress_for_output(records, *, publisher_id, source_seq
                 or fields.get('source_sequence') != key[2]
                 or fields.get('stamp_ns') != key[3]):
             raise RuntimeError('R08 native zero ingress identity mismatch')
-        receive_ns = fields.get('receive_ns')
-        if (not isinstance(receive_ns, str) or not receive_ns.isdigit()
-                or int(receive_ns) <= 0 or int(key[3]) <= 0
-                or int(key[1]) <= 0):
+        try:
+            receive_ns = native_safe_stop_receive_ns(fields)
+        except RuntimeError as error:
+            raise RuntimeError('R08 native SAFE_STOP ingress record is invalid') from error
+        if int(key[3]) <= 0 or int(key[1]) <= 0:
             raise RuntimeError('R08 native SAFE_STOP ingress record is invalid')
-        matching.append((int(key[1]), key, row, int(receive_ns), int(key[3])))
+        matching.append((int(key[1]), key, row, receive_ns, int(key[3])))
     if not matching:
         return None
     sequence, key, row, receive_ns, publish_stamp_ns = max(
@@ -4739,33 +4765,58 @@ def verify_r02_late_receipt_rejected(io, *, case, step_index, receipt,
         'policy_backend_applied':False, 'b1_transition_committed':False}
 
 
-def verify_r02c_safe_stop_close(io, *, step_index, policy_receipt,
-        safe_stop_receipt, safe_stop_application=None):
-    """Verify R02c through the accepted SAFE_STOP path, not a required fault.
+def r02c_safe_stop_gap_fault_rows(rows, *, io, policy_receipt,
+        safe_stop_receipt, step_index):
+    """Select the gate fault for the exact SAFE_STOP that jumped over POLICY."""
+    if policy_receipt is None or safe_stop_receipt is None:
+        return []
+    expected_watermark = policy_receipt.final_publish_sequence - 1
+    return [row for row in rows
+        if row.get('kind') == 'B23_RECEIPT_GATE_RESULT'
+        and row.get('run_id') == io.descriptor.get('run_id')
+        and row.get('invocation_id') == io.descriptor.get('invocation_id')
+        and row.get('fields', {}).get('disposition') == '6'
+        and row.get('fields', {}).get('reason') == 'final_publication_sequence_gap'
+        and row.get('fields', {}).get('key') == str(safe_stop_receipt.final_publish_sequence)
+        and row.get('fields', {}).get('source') == '4'
+        and row.get('fields', {}).get('source_sequence') == str(safe_stop_receipt.sequence)
+        and row.get('fields', {}).get('watermark') == str(expected_watermark)
+        and safe_stop_receipt.final_publish_sequence
+            == policy_receipt.final_publish_sequence + 1
+        and safe_stop_receipt.sequence > 0
+        and step_index == policy_receipt.step_index]
 
-    A SAFE_STOP may advance the publication watermark before the held POLICY
-    receipt is drained. ReceiptGate then rejects that older key as replay/old
-    sequence while preserving the applied inhibited zero. R02c requires that
-    close behavior and no B1 commit; it does not require the backend to fault.
+
+def verify_r02c_safe_stop_close(io, *, step_index, policy_receipt,
+        safe_stop_receipt, safe_stop_receipt_view=None, safe_stop_fault=None):
+    """Verify exact sequence-gap closure, backend zero, and canceled POLICY.
+
+    The campaign holds POLICY key k while SAFE_STOP key k+1 reaches the strict
+    ACR gate first. That receipt must fault the segment; it cannot be treated
+    as applied or used to defer the watchdog. The correct R02c result is the
+    exact gate gap fault plus native inhibited zero, with no POLICY apply/B1
+    commit. A late release cannot reopen the faulted segment.
     """
     from mecanum_nav_rl_interfaces.msg import SimulationContactState
     if policy_receipt is None or safe_stop_receipt is None:
-        raise RuntimeError('R02c exact SAFE_STOP application evidence is incomplete')
-    # The worker waits for the exact application through a receipt view pinned
-    # to the raw publisher/native-ingress records. Keep that immutable result
-    # for verification: looking it up again can race bounded ingress retention
-    # or a later callback advancing the current lifecycle snapshot.
-    if safe_stop_application is None:
-        safe_stop_application = io.ingress.application_for_receipt(safe_stop_receipt)
-    if (not isinstance(safe_stop_application, dict)
-            or safe_stop_application.get('state') is None):
-        raise RuntimeError('R02c exact SAFE_STOP application evidence is incomplete')
+        raise RuntimeError('R02c exact SAFE_STOP gap evidence is incomplete')
+    if safe_stop_receipt_view is None:
+        raise RuntimeError('R02c SAFE_STOP ingress binding is incomplete')
+    if (safe_stop_receipt_view.final_publish_sequence
+            != safe_stop_receipt.final_publish_sequence
+            or safe_stop_receipt_view.source_sequence != safe_stop_receipt.sequence
+            or safe_stop_receipt_view.received_steady_ns <= 0):
+        raise RuntimeError('R02c SAFE_STOP ingress binding differs from publisher receipt')
     rows = [json.loads(line) for line in Path(io.descriptor['native_events_path'])
         .read_text().splitlines() if line.strip()]
     held = [row for row in rows if row.get('kind') == 'B23_POLICY_RECEIPT_HELD'
+        and row.get('run_id') == io.descriptor.get('run_id')
+        and row.get('invocation_id') == io.descriptor.get('invocation_id')
         and row.get('fields', {}).get('sequence') == str(policy_receipt.final_publish_sequence)
         and row.get('fields', {}).get('source_sequence') == str(step_index)]
     released = [row for row in rows if row.get('kind') == 'B23_POLICY_RECEIPT_RELEASED_AFTER_CLOSE'
+        and row.get('run_id') == io.descriptor.get('run_id')
+        and row.get('invocation_id') == io.descriptor.get('invocation_id')
         and row.get('fields', {}).get('sequence') == str(policy_receipt.final_publish_sequence)
         and row.get('fields', {}).get('reason') == 'safe_stop']
     if len(held) != 1 or len(released) != 1:
@@ -4774,19 +4825,45 @@ def verify_r02c_safe_stop_close(io, *, step_index, policy_receipt,
     release_ns = int(released[0]['fields']['receive_ns'])
     if release_ns < held_ns:
         raise RuntimeError('R02c SAFE_STOP release predates native receipt hold')
-    state = safe_stop_application['state']
+    rows = [json.loads(line) for line in Path(io.descriptor['native_events_path'])
+        .read_text().splitlines() if line.strip()]
+    gaps = r02c_safe_stop_gap_fault_rows(rows, io=io,
+        policy_receipt=policy_receipt, safe_stop_receipt=safe_stop_receipt,
+        step_index=step_index)
+    if len(gaps) != 1:
+        raise RuntimeError('R02c lacks the exact final-publication sequence-gap fault')
+    gate_fields = gaps[0]['fields']
+    if int(gate_fields['steady_ns']) <= safe_stop_receipt_view.received_steady_ns:
+        raise RuntimeError('R02c gate gap fault predates SAFE_STOP ingress')
+    state = (safe_stop_fault.get('state') if isinstance(safe_stop_fault, dict)
+        else io.ingress.backend_state)
+    fault_received_ns = (safe_stop_fault.get('received_ns')
+        if isinstance(safe_stop_fault, dict) else None)
+    if state is None:
+        raise RuntimeError('R02c native gap-fault zero status is incomplete')
+    if (safe_stop_fault is not None
+            and (type(fault_received_ns) is not int
+                or fault_received_ns <= int(gate_fields['steady_ns']))):
+        raise RuntimeError('R02c native gap-fault zero status is incomplete')
+    expected_faults = (SimulationContactState.FAULT_COMMAND_SEQUENCE
+        | SimulationContactState.FAULT_COMMAND_STALE)
     if (safe_stop_receipt.final_publish_sequence <= policy_receipt.final_publish_sequence
             or not safe_stop_receipt.final_publish_sequence
             or not safe_stop_receipt.final_command.linear.x == 0.0
             or not safe_stop_receipt.final_command.linear.y == 0.0
             or not safe_stop_receipt.final_command.angular.z == 0.0
-            or not state.applied_receipt_valid
-            or state.applied_final_publisher_instance_id
-                != safe_stop_receipt.final_publisher_instance_id
-            or state.applied_final_publish_sequence != safe_stop_receipt.final_publish_sequence
-            or state.fault_flags != 0 or state.local_zero_override
-            or not state.actuator_inhibited):
-        raise RuntimeError('R02c exact SAFE_STOP was not applied as an inhibited zero')
+            or state.fault_flags != expected_faults or not state.local_zero_override
+            or not state.actuator_inhibited or state.applied_receipt_valid
+            or state.applied_final_publisher_instance_id != 0
+            or state.applied_final_publish_sequence != 0):
+        raise RuntimeError('R02c native sequence-gap fault did not close in inhibited zero')
+    if (getattr(state, 'session_id', io.descriptor.get('session_id'))
+            != io.descriptor.get('session_id')
+            or getattr(state, 'config_hash', io.descriptor.get('config_hash'))
+            != io.descriptor.get('config_hash')
+            or (io.descriptor.get('backend_instance_id') is not None
+                and state.backend_instance_id != io.descriptor['backend_instance_id'])):
+        raise RuntimeError('R02c native fault status identity differs from the run')
     if io.ingress.policy_application_for_receipt(policy_receipt) is not None:
         raise RuntimeError('R02c held POLICY receipt was applied after SAFE_STOP close')
     if any(name == 'policy_backend_applied'
@@ -4800,8 +4877,9 @@ def verify_r02c_safe_stop_close(io, *, step_index, policy_receipt,
         'held_receive_ns':held_ns, 'release_receive_ns':release_ns,
         'release_reason':'safe_stop', 'safe_stop_final_publish_sequence':
             safe_stop_receipt.final_publish_sequence,
-        'safe_stop_applied_ns':safe_stop_application.get('received_ns'),
-        'native_fault_flags':state.fault_flags, 'local_zero_override':False,
+        'safe_stop_native_receive_ns':safe_stop_receipt_view.received_steady_ns,
+        'native_gap_reason':gate_fields['reason'],
+        'native_fault_flags':state.fault_flags, 'local_zero_override':True,
         'actuator_inhibited':True, 'policy_backend_applied':False,
         'b1_transition_committed':False}
 
@@ -4881,10 +4959,8 @@ def r02c_safe_stop_receipt_view_from_ledgers(io, receipt, stop):
         and row.get('fields', {}).get('source_sequence') == str(receipt.sequence)]
     if len(receives) != 1:
         return None
-    received_ns = receives[0].get('fields', {}).get('receive_ns')
-    if not isinstance(received_ns, str) or not received_ns.isdigit() or int(received_ns) <= 0:
-        raise RuntimeError('R02c native SAFE_STOP receive record lacks steady time')
-    if int(received_ns) < steady_ns:
+    received_ns = native_safe_stop_receive_ns(receives[0].get('fields'))
+    if received_ns < steady_ns:
         raise RuntimeError('R02c native SAFE_STOP receive predates publisher evidence')
 
     return IssuedCommandReceiptView(
@@ -4901,7 +4977,7 @@ def r02c_safe_stop_receipt_view_from_ledgers(io, receipt, stop):
         ingress_config_hash=io.ingress.identity.config_hash,
         final_command=(receipt.final_command.linear.x, receipt.final_command.linear.y,
             receipt.final_command.angular.z),
-        received_steady_ns=int(received_ns),
+        received_steady_ns=received_ns,
         frame_id=receipt.header.frame_id,
         admission_valid=True)
 
@@ -6070,6 +6146,75 @@ class TrainingWorkerIO:
                 'steady_ns': self.now()})
             return
         self.safety_publisher.publish(message)
+
+    def _hold_r02e_prebind_sample(self, previous_pending_ack):
+        """Build and transport-hold the old-token sample without ingress lock.
+
+        The state-lock section captures one immutable message using the old
+        admission token, then restores the closed context. Evidence writing
+        and the explicit no-DDS transport hold happen after releasing the
+        state lock, so inhibit/revoke can complete while the sink is slow.
+        """
+        from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput
+        from mecanum_nav_rl.runtime_simulation.local_training_ingress import (
+            lifecycle_identity, stamp_ns)
+        ingress = self.ingress
+        events, publications = [], []
+        with ingress.lock:
+            if (ingress.pending_ack is not None
+                    or ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_INHIBITED):
+                raise RuntimeError('R02e old slot was not closed before constructing the held sample')
+            candidates = tuple(ingress.noisy_samples.values())
+            if not candidates:
+                raise RuntimeError('R02e has no actual noisy sample to carry across the bind')
+            sample = candidates[-1]
+            if (ingress.lifecycle is None
+                    or lifecycle_identity(ingress.lifecycle)
+                        != lifecycle_identity(sample.lifecycle)):
+                raise RuntimeError('R02e noisy sample lifecycle changed before transport hold')
+            closed_sample_sequence = ingress.last_published_sample_sequence
+            old_state = ingress.admission_state
+            old_ack = ingress.pending_ack
+            old_enabled = ingress.admission_publication_enabled
+            ingress.pending_ack = previous_pending_ack
+            ingress.admission_state = LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
+            ingress.admission_publication_enabled = True
+            try:
+                ingress._prepare_admission_publication(
+                    sample, deferred_events=events,
+                    deferred_publications=publications)
+            finally:
+                ingress.pending_ack = old_ack
+                ingress.admission_state = old_state
+                ingress.admission_publication_enabled = old_enabled
+            if len(publications) != 1:
+                raise RuntimeError('R02e did not construct exactly one old-token safety input')
+
+        for event, facts in events:
+            ingress.emit(event, facts)
+        msg, lifecycle, received_ns, _had_pending, revision = publications[0]
+        from rclpy.serialization import serialize_message
+        attempt_id = f"{lifecycle}:{revision}:{msg.sample_sequence}"
+        ingress.emit('ADMISSION_BUILT', {
+            'publication_attempt_id':attempt_id,
+            'sample_sequence':msg.sample_sequence,
+            'source_ros_ns':stamp_ns(msg.header.stamp),
+            'sample_received_ns':received_ns,
+            'ack_observed_ns':previous_pending_ack.observed_steady_ns,
+            'steady_ns':self.now(),
+            'message_cdr_hex':serialize_message(msg).hex()})
+
+        if self._hold_next_safety_input or self._held_safety_input is not None:
+            raise RuntimeError('R02e transport hold slot is already occupied')
+        self._hold_next_safety_input = True
+        try:
+            self._publish_safety_input(msg)
+        finally:
+            if self._held_safety_input is None:
+                self._hold_next_safety_input = False
+        if self._held_safety_input is None:
+            raise RuntimeError('R02e safety input did not reach its transport hold')
+        return sample, closed_sample_sequence
 
     def observed_callback(self, message_type, topic, callback):
         """Giữ CDR do DDS trả trước decode/validator; không sửa payload nguồn."""
@@ -8193,23 +8338,35 @@ class TrainingWorkerIO:
             kind = record['kind']
             if kind == 'B23_SAFE_STOP_RECEIPT_INGRESS':
                 fields = record.get('fields')
-                names = ('publisher', 'key', 'source_sequence', 'stamp_ns', 'receive_ns')
+                names = ('publisher', 'key', 'source_sequence', 'stamp_ns')
                 valid_owner = (isinstance(fields, dict)
+                    and self.descriptor.get('run_id') is not None
+                    and record.get('run_id') == self.descriptor.get('run_id')
                     and record.get('server_leader_pid') == self.descriptor['server_leader_pid']
                     and record.get('invocation_id') == self.descriptor['invocation_id'])
                 valid_fields = (valid_owner and all(
                     isinstance(fields.get(name), str) and fields[name].isdigit()
                     and int(fields[name]) > 0 for name in names))
+                ingress_ns = None
+                if valid_fields:
+                    try:
+                        ingress_ns = native_safe_stop_receive_ns(fields)
+                    except RuntimeError:
+                        valid_fields = False
                 if not valid_fields:
                     self.emit('NATIVE_SAFE_STOP_RECEIPT_RECORD_REJECTED', {
                         'reason':('ownership_mismatch' if not valid_owner else 'incomplete_or_invalid_fields'),
                         'record_sha256':hashlib.sha256(line).hexdigest()})
                     continue
-                key = tuple(fields[name] for name in names[:4])
+                key = tuple(fields[name] for name in names)
                 prior = safe_stop_ingress.get(key)
                 if prior is not None and prior != record:
                     raise RuntimeError('native SAFE_STOP receipt evidence conflicts for exact key')
-                safe_stop_ingress[key] = record
+                normalized = dict(record)
+                normalized_fields = dict(fields)
+                normalized_fields.setdefault('receive_ns', str(ingress_ns))
+                normalized['fields'] = normalized_fields
+                safe_stop_ingress[key] = normalized
                 continue
             if kind == 'B23_RECEIPT_GATE_RESULT':
                 fields = record.get('fields')
@@ -11956,30 +12113,8 @@ class TrainingWorkerIO:
             # inhibited sample, but before binding the new slot. This keeps
             # its real producer sequence monotonic at the consumer while its
             # token and measurement still belong to the previous slot.
-            with self.ingress.lock:
-                if (self.ingress.pending_ack is not None
-                        or self.ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_INHIBITED):
-                    raise RuntimeError('R02e old slot was not closed before constructing the held sample')
-                candidates = tuple(self.ingress.noisy_samples.values())
-                if not candidates:
-                    raise RuntimeError('R02e has no actual noisy sample to carry across the bind')
-                sample = candidates[-1]
-                closed_sample_sequence = self.ingress.last_published_sample_sequence
-                old_state = self.ingress.admission_state
-                old_ack = self.ingress.pending_ack
-                old_enabled = self.ingress.admission_publication_enabled
-                self.ingress.pending_ack = previous_pending_ack
-                self.ingress.admission_state = LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
-                self.ingress.admission_publication_enabled = True
-                self._hold_next_safety_input = True
-                try:
-                    self.ingress._publish_safety(sample)
-                finally:
-                    self.ingress.pending_ack = old_ack
-                    self.ingress.admission_state = old_state
-                    self.ingress.admission_publication_enabled = old_enabled
-                    if self._held_safety_input is None:
-                        self._hold_next_safety_input = False
+            sample, closed_sample_sequence = self._hold_r02e_prebind_sample(
+                previous_pending_ack)
             held_prebind = self._held_safety_input
             if (held_prebind is None
                     or held_prebind.admission_state != LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
@@ -12501,13 +12636,35 @@ class TrainingWorkerIO:
                     'final_publish_sequence':safe_stop_receipt_view.final_publish_sequence,
                     'native_received_ns':safe_stop_receipt_view.received_steady_ns,
                     'steady_ns':self.now()})
-                safe_stop_application = await self.until(lambda:
-                    r02c_safe_stop_application_for_bound_receipt(
-                        self, safe_stop_receipt_view),
-                    deadline_ns=deadline, phase='R02c exact inhibited SAFE_STOP application')
+                safe_stop_fault_row = await self.until(lambda:
+                    (lambda rows: rows[0] if len(rows) == 1 else None)(
+                        r02c_safe_stop_gap_fault_rows(
+                            complete_jsonl_rows(self.descriptor['native_events_path']),
+                            io=self, policy_receipt=policy_receipt,
+                            safe_stop_receipt=safe_stop_receipt,
+                            step_index=token.step_index)),
+                    deadline_ns=deadline, phase='R02c exact SAFE_STOP publication-gap fault')
+                from mecanum_nav_rl_interfaces.msg import SimulationContactState
+                expected_gap_faults = (SimulationContactState.FAULT_COMMAND_SEQUENCE
+                    | SimulationContactState.FAULT_COMMAND_STALE)
+                gate_fault_ns = int(safe_stop_fault_row['fields']['steady_ns'])
+                safe_stop_fault = await self.until(lambda:
+                    {'state':self.ingress.backend_state,
+                     'received_ns':self.ingress.backend_received_ns}
+                    if self.ingress.backend_state is not None
+                    and self.ingress.backend_received_ns > gate_fault_ns
+                    and self.ingress.backend_state.fault_flags == expected_gap_faults
+                    and self.ingress.backend_state.local_zero_override
+                    and self.ingress.backend_state.actuator_inhibited
+                    and not self.ingress.backend_state.applied_receipt_valid
+                    and self.ingress.backend_state.applied_final_publisher_instance_id == 0
+                    and self.ingress.backend_state.applied_final_publish_sequence == 0
+                    else None,
+                    deadline_ns=deadline, phase='R02c exact gap-fault native zero')
                 checked = verify_r02c_safe_stop_close(self, step_index=token.step_index,
                     policy_receipt=policy_receipt, safe_stop_receipt=safe_stop_receipt,
-                    safe_stop_application=safe_stop_application)
+                    safe_stop_receipt_view=safe_stop_receipt_view,
+                    safe_stop_fault=safe_stop_fault)
                 aborted = b1.lifecycle.abort_step('R02_late_policy_receipt_after_safe_stop')
                 self.emit('R02_LATE_POLICY_RECEIPT_REJECTED', {
                     **checked, 'b1_abort_status':str(aborted.status), 'steady_ns':self.now()})
@@ -12928,6 +13085,16 @@ class RunEvidence:
                                 or any(re.fullmatch(r'[0-9]+', fields[key]) is None
                                        for key in numeric)):
                             reason = 'incomplete_unexpected_pause_latch'
+                    elif kind == 'B23_SAFE_STOP_RECEIPT_INGRESS':
+                        required = ('publisher', 'key', 'source_sequence', 'stamp_ns')
+                        try:
+                            ingress_ns = native_safe_stop_receive_ns(fields)
+                        except RuntimeError:
+                            ingress_ns = None
+                        if (any(re.fullmatch(r'[0-9]+', fields.get(key, '')) is None
+                                or int(fields[key]) <= 0 for key in required)
+                                or ingress_ns is None):
+                            reason = 'incomplete_native_safe_stop_ingress_identity'
                     elif (kind in ('B23_RECEIPT_FAULT',
                                    'B23_POLICY_RECEIPT_SUPPRESSED')
                             and fields.get('mode') == 'drop_policy_until_watchdog'):

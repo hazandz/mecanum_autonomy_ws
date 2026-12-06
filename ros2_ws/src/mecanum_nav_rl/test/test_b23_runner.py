@@ -617,6 +617,79 @@ def test_r08_native_ingress_join_rejects_conflicting_identity_fields():
             records, publisher_id=88, source_sequence=7)
 
 
+@pytest.mark.parametrize('fields', [
+    {'receive_ns':'950', 'receipt_ingress_ns':'951'},
+    {'receive_ns':'bad'},
+])
+def test_native_safe_stop_timestamp_aliases_fail_closed(fields):
+    with pytest.raises(RuntimeError, match='timestamp|steady time'):
+        runner_module.native_safe_stop_receive_ns(fields)
+
+
+def test_backend_safe_stop_ingress_log_flows_through_collector_to_r08_join(
+        native_reader, tmp_path):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import RunEvidence
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+    from rclpy.serialization import serialize_message
+    value, path, _record = native_reader
+    log_line = (
+        'B23_SAFE_STOP_RECEIPT_INGRESS publisher=55 key=12 source_sequence=7 '
+        'stamp_ns=300000000 receive_ns=400000000 receipt_ingress_ns=400000000 '
+        'enqueue_lock_wait_started_ns=400000001 enqueue_lock_acquired_ns=400000002 '
+        'ingress_enqueue_completed_ns=400000003 processing_started_ns=400000004 '
+        'queue_delay_ns=1 callback_lock_wait_started_ns=400000005 '
+        'callback_lock_acquired_ns=400000006 callback_lock_wait_ns=1 '
+        'gate_enqueue_completed_ns=400000007 callback_completed_ns=400000008')
+    sink = RunEvidence(tmp_path, 'parent', run_id='B23_TEST', invocation_id='inv-1')
+    try:
+        sink.record('owned_process_output', {
+            'process':'server', 'pid':777, 'text':'[Msg] '+log_line})
+        sink.sync()
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        native = next(row for row in rows
+            if row.get('kind') == 'B23_SAFE_STOP_RECEIPT_INGRESS')
+        assert native['fields']['receive_ns'] == '400000000'
+        assert native['fields']['receipt_ingress_ns'] == '400000000'
+        assert native['raw_record']['facts']['text'] == '[Msg] '+log_line
+        assert value.read_native_input_watermark() == 0
+        joined = runner_module.r08_native_safe_stop_ingress_for_output(
+            value._native_safe_stop_ingress, publisher_id=55, source_sequence=7)
+        assert joined['native_key'] == ('55','12','7','300000000')
+        assert joined['native_receive_ns'] == 400000000
+
+        receipt = FinalIssuedCommandReceipt()
+        receipt.header.frame_id = 'base_link'
+        receipt.header.stamp.sec = 0
+        receipt.header.stamp.nanosec = 300000000
+        receipt.source = FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+        receipt.sequence = 7
+        receipt.source_instance_id = 801
+        receipt.final_publisher_instance_id = 55
+        receipt.final_publish_sequence = 12
+        receipt.step_index = 0
+        receipt.episode_generation = 1
+        receipt.reset_epoch = 2
+        receipt.runtime_generation = 3
+        (tmp_path/'final-events.jsonl').write_text(json.dumps({
+            'run_id':'B23_TEST','invocation_id':'inv-1','event':'FINAL_PUBLISHED',
+            'facts':{'identity':[1,2,3],'publisher_instance_id':55,
+                'publish_sequence':12,'receipt_cdr_hex':serialize_message(receipt).hex(),
+                'source_instance_id':801,'source_sequence':7,'steady_ns':399000000}})+'\n')
+        stop = NS(source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=7,
+            source_instance_id=801)
+        io = NS(descriptor={'run_root':str(tmp_path),'run_id':'B23_TEST',
+                'invocation_id':'inv-1'},
+            final=NS(publisher_instance_id=55),
+            ingress=NS(identity=NS(session_id='own-session',config_hash='a'*64)))
+        view = runner_module.r02c_safe_stop_receipt_view_from_ledgers(
+            io, receipt, stop)
+        assert view.final_publish_sequence == 12
+        assert view.source_sequence == 7
+        assert view.received_steady_ns == 400000000
+    finally:
+        sink.close()
+
+
 def test_worker_async_task_snapshot_captures_suspended_production_task():
     async def blocked_worker():
         release = asyncio.Event()
@@ -2089,7 +2162,7 @@ def test_policy_step_waits_for_applied_zero_after_cutoff_when_bind_window_is_too
     worker.ingress, worker.final = ingress, NS(publisher_instance_id=77,
         publication_for_source_sequence=lambda *,source,sequence: publications.get(sequence)
             if source == FinalIssuedCommandReceipt.SOURCE_SAFE_STOP else None)
-    worker.descriptor={'session_id':'session','config_hash':'a'*64,'backend_instance_id':99,
+    worker.descriptor={'run_id':'B23_TEST','session_id':'session','config_hash':'a'*64,'backend_instance_id':99,
         'native_events_path':str(native_path),'server_leader_pid':777,
         'invocation_id':'inv-1'}
     worker._native_offset, worker._native_partial = 0, b''
@@ -2118,6 +2191,7 @@ def test_policy_step_waits_for_applied_zero_after_cutoff_when_bind_window_is_too
                     'receive_ns':str(steady)}
                 with native_path.open('a') as stream:
                     stream.write(json.dumps({'kind':'B23_SAFE_STOP_RECEIPT_INGRESS',
+                        'run_id':'B23_TEST',
                         'server_leader_pid':777,'invocation_id':'inv-1',
                         'fields':fields})+'\n')
                 value=predicate()
@@ -2257,7 +2331,7 @@ def test_r08_reuses_exact_applied_zero_without_refreshing_watchdog():
         reset_epoch=2,runtime_generation=3)
     worker.safety=NS(local_training=NS(set_stream_enabled=lambda enabled:
         setattr(worker.safety.local_training,'stream_enabled',enabled),stream_enabled=True))
-    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+    worker.descriptor={'run_id':'B23_TEST','session_id':'session','config_hash':'a'*64,
         'backend_instance_id':99}
     worker.ingress=NS(lifecycle=life,backend_state=state,backend_received_ns=95,
         receipt_for_publication_sequence=lambda sequence:receipt if sequence==2 else None,
@@ -2308,7 +2382,7 @@ def test_r08_rejects_local_zero_override_and_records_current_state_snapshot():
         episode_generation=1,reset_epoch=2,runtime_generation=3,status_sequence=17)
     worker.safety=NS(local_training=NS(set_stream_enabled=lambda enabled:
         setattr(worker.safety.local_training,'stream_enabled',enabled),stream_enabled=True))
-    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+    worker.descriptor={'run_id':'B23_TEST','session_id':'session','config_hash':'a'*64,
         'backend_instance_id':99}
     worker.ingress=NS(lifecycle=life,backend_state=state,backend_received_ns=95)
     worker.now=lambda:100
@@ -2661,7 +2735,7 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
         publication_for_source_sequence=lambda *,source,sequence:publication
             if source==FinalIssuedCommandReceipt.SOURCE_SAFE_STOP and sequence==2 else None)
     native_path=tmp_path/'native-events.jsonl'
-    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+    worker.descriptor={'run_id':'B23_TEST','session_id':'session','config_hash':'a'*64,
         'backend_instance_id':99,'native_events_path':str(native_path),
         'server_leader_pid':777,'invocation_id':'inv-1'}
     worker._native_offset=0; worker._native_partial=b''
@@ -2676,7 +2750,8 @@ def test_policy_bind_selects_safe_stop_before_required_application_window(tmp_pa
         if phase=='post-cutoff native SAFE_STOP ingress with POLICY bind window':
             clock.update(ros_ns=5_030_000_000,steady_ns=550)
             ingress.receipts.append(selected)
-            row={'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','server_leader_pid':777,
+            row={'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','run_id':'B23_TEST',
+                'server_leader_pid':777,
                 'invocation_id':'inv-1','fields':{'publisher':'77','key':'2',
                 'source_sequence':'2','stamp_ns':'5020000000','receive_ns':'550'}}
             native_path.write_text(json.dumps(row)+'\n')
@@ -2781,7 +2856,7 @@ def test_policy_bind_realigns_after_exact_zero_application_is_observed_late(
         publication_for_source_sequence=lambda *,source,sequence:publications.get(sequence)
             if source==FinalIssuedCommandReceipt.SOURCE_SAFE_STOP else None)
     native_path=tmp_path/'native-events.jsonl'
-    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+    worker.descriptor={'run_id':'B23_TEST','session_id':'session','config_hash':'a'*64,
         'backend_instance_id':99,'native_events_path':str(native_path),
         'server_leader_pid':777,'invocation_id':'inv-1'}
     worker._native_offset=0; worker._native_partial=b''
@@ -2792,7 +2867,8 @@ def test_policy_bind_realigns_after_exact_zero_application_is_observed_late(
     waits=[]; deadline=2_000_000_000
 
     def write_native(view,receive_ns):
-        row={'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','server_leader_pid':777,
+        row={'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','run_id':'B23_TEST',
+            'server_leader_pid':777,
             'invocation_id':'inv-1','fields':{'publisher':'77',
                 'key':str(view.final_publish_sequence),
                 'source_sequence':str(view.source_sequence),
@@ -2901,7 +2977,7 @@ def test_policy_bind_realigns_when_selected_native_zero_expires_freshness(
         publication_for_source_sequence=lambda *,source,sequence:publications.get(sequence)
             if source==FinalIssuedCommandReceipt.SOURCE_SAFE_STOP else None)
     native_path=tmp_path/'native-events.jsonl'
-    worker.descriptor={'session_id':'session','config_hash':'a'*64,
+    worker.descriptor={'run_id':'B23_TEST','session_id':'session','config_hash':'a'*64,
         'backend_instance_id':99,'native_events_path':str(native_path),
         'server_leader_pid':777,'invocation_id':'inv-1'}
     worker._native_offset=0; worker._native_partial=b''
@@ -2912,7 +2988,8 @@ def test_policy_bind_realigns_when_selected_native_zero_expires_freshness(
     waits=[]; deadline=2_000_000_000
 
     def write_native(view,receive_ns):
-        row={'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','server_leader_pid':777,
+        row={'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','run_id':'B23_TEST',
+            'server_leader_pid':777,
             'invocation_id':'inv-1','fields':{'publisher':'77',
                 'key':str(view.final_publish_sequence),
                 'source_sequence':str(view.source_sequence),
@@ -11170,8 +11247,19 @@ def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
     io.ros_now = clock.now
     io._hold_next_safety_input = False
     io._held_safety_input = None
+    dds_publications = []
+    io.safety_publisher = NS(publish=lambda message: dds_publications.append(message))
     io._publish_safety_input = TrainingWorkerIO._publish_safety_input.__get__(io)
-    io.emit = lambda name, facts: held_events.append((name, facts))
+    sink_entered, revoke_done = threading.Event(), threading.Event()
+    sink_errors = []
+    def controlled_emit(name, facts):
+        if name == 'ADMISSION_BUILT':
+            sink_entered.set()
+            if not revoke_done.wait(1.0):
+                sink_errors.append('inhibit blocked behind evidence sink')
+                raise AssertionError(sink_errors[-1])
+        held_events.append((name, facts))
+    io.emit = controlled_emit
     io.ingress.lock = threading.RLock()
     io.ingress.noisy_samples = {1: sample}
     io.ingress.pending_ack = old_ack
@@ -11200,6 +11288,7 @@ def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
     io.ingress._flush_safety_publications = (
         LocalTrainingIngress._flush_safety_publications.__get__(io.ingress))
     io.ingress._publish_safety = LocalTrainingIngress._publish_safety.__get__(io.ingress)
+    io.ingress.inhibit = LocalTrainingIngress.inhibit.__get__(io.ingress)
 
     async def freeze_closing_old_slot(*, deadline_ns):
         assert deadline_ns > io.now()
@@ -11216,6 +11305,16 @@ def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
     io.safety = NS(local_training=NS(set_stream_enabled=lambda enabled:
         held_events.append(('stream',enabled))))
 
+    def revoke_during_sink():
+        if not sink_entered.wait(1.0):
+            sink_errors.append('R02e production caller did not reach ADMISSION_BUILT')
+            return
+        io.ingress.inhibit()
+        revoke_done.set()
+
+    revoker = threading.Thread(target=revoke_during_sink, name='r02e-prebind-inhibit')
+    revoker.start()
+
     class B1:
         def begin_step(self):
             held_events.append(('bind_step_begin',{}))
@@ -11223,6 +11322,9 @@ def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
 
     with pytest.raises(BindReached):
         asyncio.run(io.policy_step(B1(), (0.2, 0.0, 0.0), prebind_admission=True))
+    revoker.join(1.0)
+    assert not revoker.is_alive(), 'inhibit failed to complete while R02e evidence sink was blocked'
+    assert revoke_done.is_set() and not sink_errors, sink_errors
 
     held = io._held_safety_input
     assert held is not None, f'production ingress did not build and hold a pre-bind input: {held_events!r}'
@@ -11236,6 +11338,7 @@ def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
     assert held.sample_sequence == 31 and held.sample_sequence > 30
     assert io.ingress.pending_ack is None
     assert io.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
+    assert not dds_publications, 'R02e pre-bind transport hold escaped to the safety-input publisher'
     assert ('stream',False) in held_events
 
 
@@ -13448,81 +13551,72 @@ def test_r02d_rebinds_exact_later_zero_safe_stop_from_retained_receipt_ledger():
         safe_stop_sequence_before_close=48) is None
 
 
-def test_r02c_safe_stop_close_requires_exact_inhibited_zero_and_canceled_policy(tmp_path):
+def _r02c_gap_close_fixture(tmp_path):
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
     native=tmp_path/'native-events.jsonl'
     native.write_text('\n'.join(json.dumps(row) for row in (
-        {'kind':'B23_POLICY_RECEIPT_HELD','fields':{
-            'sequence':'52','source_sequence':'1','receive_ns':'100'}},
-        {'kind':'B23_POLICY_RECEIPT_RELEASED_AFTER_CLOSE','fields':{
-            'sequence':'52','source_sequence':'1','reason':'safe_stop','receive_ns':'200'}}))+'\n')
-    policy_receipt=NS(final_publish_sequence=52)
-    safe_stop_receipt=NS(final_publish_sequence=53,final_publisher_instance_id=81,
+        {'kind':'B23_POLICY_RECEIPT_HELD','run_id':'R02C-TEST','invocation_id':'inv-1',
+            'fields':{'sequence':'52','source_sequence':'1','receive_ns':'100'}},
+        {'kind':'B23_POLICY_RECEIPT_RELEASED_AFTER_CLOSE','run_id':'R02C-TEST','invocation_id':'inv-1',
+            'fields':{'sequence':'52','source_sequence':'1','reason':'safe_stop','receive_ns':'200'}},
+        {'kind':'B23_RECEIPT_GATE_RESULT','run_id':'R02C-TEST','invocation_id':'inv-1',
+            'fields':{'disposition':'6','reason':'final_publication_sequence_gap',
+                'sim_ns':'2000000000','steady_ns':'300','watermark':'51','key':'53',
+                'source':'4','source_sequence':'4','next_safe_stop':'4'}}))+'\n')
+    policy=NS(final_publish_sequence=52,step_index=1)
+    stop=NS(final_publish_sequence=53,final_publisher_instance_id=81,sequence=4,
         final_command=NS(linear=NS(x=0.0,y=0.0),angular=NS(z=0.0)))
-    state=NS(applied_receipt_valid=True,applied_final_publisher_instance_id=81,
-        applied_final_publish_sequence=53,fault_flags=0,local_zero_override=False,
+    view=NS(final_publish_sequence=53,source_sequence=4,received_steady_ns=250)
+    state=NS(applied_receipt_valid=False,applied_final_publisher_instance_id=0,
+        applied_final_publish_sequence=0,
+        fault_flags=(SimulationContactState.FAULT_COMMAND_SEQUENCE
+            | SimulationContactState.FAULT_COMMAND_STALE),local_zero_override=True,
         actuator_inhibited=True)
-    io=NS(descriptor={'native_events_path':str(native)},
-        ingress=NS(policy_application_for_receipt=lambda _receipt: None,
-            application_for_receipt=lambda _receipt: {'state':state,'received_ns':300}),events=[])
-    result=verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy_receipt,
-        safe_stop_receipt=safe_stop_receipt)
-    assert result['release_reason'] == 'safe_stop'
-    assert result['safe_stop_final_publish_sequence'] == 53
-    assert result['native_fault_flags'] == 0
+    io=NS(descriptor={'native_events_path':str(native),'run_id':'R02C-TEST',
+            'invocation_id':'inv-1'},
+        ingress=NS(policy_application_for_receipt=lambda _r:None,backend_state=state),events=[])
+    return io,policy,stop,view,state
+
+
+def test_r02c_gap_fault_closes_inhibited_zero_and_cancels_policy(tmp_path):
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    io,policy,stop,view,state=_r02c_gap_close_fixture(tmp_path)
+    result=verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy,
+        safe_stop_receipt=stop,safe_stop_receipt_view=view,
+        safe_stop_fault={'state':state,'received_ns':301})
+    assert result['native_gap_reason']=='final_publication_sequence_gap'
+    assert result['safe_stop_final_publish_sequence']==53
+    assert result['native_fault_flags']==(SimulationContactState.FAULT_COMMAND_SEQUENCE
+        | SimulationContactState.FAULT_COMMAND_STALE)
+    assert result['local_zero_override'] is True
     assert result['actuator_inhibited'] is True
     assert result['policy_backend_applied'] is False
     assert result['b1_transition_committed'] is False
 
-    state.actuator_inhibited=False
+    state.local_zero_override=False
     with pytest.raises(RuntimeError,match='inhibited zero'):
-        verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy_receipt,
-            safe_stop_receipt=safe_stop_receipt)
-
-    state.actuator_inhibited=True
-    io.ingress.policy_application_for_receipt=lambda _receipt: {'applied':True}
+        verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy,
+            safe_stop_receipt=stop,safe_stop_receipt_view=view)
+    state.local_zero_override=True
+    io.ingress.policy_application_for_receipt=lambda _r:{'applied':True}
     with pytest.raises(RuntimeError,match='POLICY receipt was applied'):
-        verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy_receipt,
-            safe_stop_receipt=safe_stop_receipt)
-    io.ingress.policy_application_for_receipt=lambda _receipt: None
+        verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy,
+            safe_stop_receipt=stop,safe_stop_receipt_view=view)
+    io.ingress.policy_application_for_receipt=lambda _r:None
     io.events.append(('POLICY_STEP_COMPLETE',{'step_index':1}))
     with pytest.raises(RuntimeError,match='B1 commit'):
-        verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy_receipt,
-            safe_stop_receipt=safe_stop_receipt)
+        verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy,
+            safe_stop_receipt=stop,safe_stop_receipt_view=view)
 
 
-def test_r02c_close_verifies_the_exact_application_snapshot_without_relookup(tmp_path):
-    from mecanum_nav_rl.runtime_simulation.b23_runner import verify_r02c_safe_stop_close
-
-    native=tmp_path/'native-events.jsonl'
-    native.write_text('\n'.join(json.dumps(row) for row in (
-        {'kind':'B23_POLICY_RECEIPT_HELD','fields':{
-            'sequence':'52','source_sequence':'1','receive_ns':'100'}},
-        {'kind':'B23_POLICY_RECEIPT_RELEASED_AFTER_CLOSE','fields':{
-            'sequence':'52','source_sequence':'1','reason':'safe_stop','receive_ns':'200'}}))+'\n')
-    policy_receipt=NS(final_publish_sequence=52)
-    safe_stop_receipt=NS(final_publish_sequence=53,final_publisher_instance_id=81,
-        final_command=NS(linear=NS(x=0.0,y=0.0),angular=NS(z=0.0)))
-    state=NS(applied_receipt_valid=True,applied_final_publisher_instance_id=81,
-        applied_final_publish_sequence=53,fault_flags=0,local_zero_override=False,
-        actuator_inhibited=True)
-    lookups=[]
-    def later_bounded_lookup(_receipt):
-        lookups.append('called')
-        return None
-    io=NS(descriptor={'native_events_path':str(native)},
-        ingress=NS(policy_application_for_receipt=lambda _receipt: None,
-            application_for_receipt=later_bounded_lookup),events=[])
-
-    # The exact result was returned by the production wait against the pinned
-    # receipt view. A second lookup may no longer find it in bounded ingress
-    # retention, so close verification must consume this captured snapshot.
-    captured={'state':state,'received_ns':300}
-    result=verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy_receipt,
-        safe_stop_receipt=safe_stop_receipt,safe_stop_application=captured)
-
-    assert lookups == []
-    assert result['safe_stop_applied_ns'] == 300
-    assert result['safe_stop_final_publish_sequence'] == 53
+def test_r02c_gap_close_uses_captured_fault_status_without_relookup(tmp_path):
+    io,policy,stop,view,state=_r02c_gap_close_fixture(tmp_path)
+    io.ingress.backend_state=None
+    result=verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy,
+        safe_stop_receipt=stop,safe_stop_receipt_view=view,
+        safe_stop_fault={'state':state,'received_ns':301})
+    assert result['safe_stop_native_receive_ns']==250
+    assert result['safe_stop_final_publish_sequence']==53
 
 
 def _postmortem_residue_fixture(tmp_path):

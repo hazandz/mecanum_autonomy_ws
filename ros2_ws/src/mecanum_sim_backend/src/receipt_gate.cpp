@@ -430,7 +430,18 @@ bool ReceiptGate::BindResetContext(
   fault_reason_.clear();
   return true;
 }
-void ReceiptGate::Invalidate(std::string reason) { faulted_ = true; fault_reason_ = std::move(reason); queue_.clear(); }
+void ReceiptGate::Invalidate(std::string reason)
+{
+  // Preserve the first fault cause. Later watchdog observation still adds its
+  // independent stale status bit, but must not relabel a sequence/lifecycle
+  // fault as a timeout (or make that earlier cause eligible for reset clear).
+  if (!faulted_)
+  {
+    faulted_ = true;
+    fault_reason_ = std::move(reason);
+  }
+  queue_.clear();
+}
 bool ReceiptGate::Faulted() const { return faulted_; }
 std::uint64_t ReceiptGate::Watermark() const { return watermark_; }
 std::uint64_t ReceiptGate::ExpectedSafeStopSequence() const

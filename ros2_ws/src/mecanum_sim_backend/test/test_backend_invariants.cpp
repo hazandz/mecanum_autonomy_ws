@@ -958,6 +958,14 @@ public:
       std::int64_t sim_ns, std::int64_t steady_ns)
   { system.ProcessCallbackInputs(sim_ns, steady_ns); }
 
+  static GateResult ProcessReceiptGateTick(
+      BackendSystem &system, std::int64_t sim_ns, std::uint64_t iteration)
+  {
+    std::optional<ReceiptQueueIdentity> attempted;
+    TimedGateResult timed;
+    return system.ProcessReceiptGateTick(sim_ns, iteration, attempted, timed);
+  }
+
   static std::size_t ReceiptIngressQueueSize(const BackendSystem &system)
   {
     std::lock_guard<std::mutex> lock(system.receipt_ingress_mutex_);
@@ -1828,28 +1836,16 @@ Receipt SafeStopReceipt(
 }  // namespace
 
 TEST(BackendSystemLifecycle,
-     ReceiptArrivingAfterDrainSnapshotCannotRefreshThatTickWatchdog)
+     ReceiptAcrossProductionTickBoundaryHonorsDeadlineAndInvalidation)
 {
-  BackendSystem system;
-  BackendSystemTestPeer::CreateReceiptIngressRuntime(system);
-  auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
-      reinterpret_cast<void *>(1), [&](void *) {
-        BackendSystemTestPeer::Shutdown(system);
-      });
-  std::atomic<std::int64_t> now_ns{2'000'000'000};
-  BackendSystemTestPeer::SetSteadyClockNow(system, [&]() { return now_ns.load(); });
   const auto make_receipt = [](std::uint64_t final_sequence,
-                               std::uint64_t source_sequence,
-                               std::int64_t stamp_ns,
-                               std::uint64_t episode = 1,
-                               std::uint32_t reset = 1,
-                               std::uint32_t runtime = 1) {
+      std::uint64_t source_sequence, std::int64_t stamp_ns) {
     Receipt receipt;
     receipt.header.frame_id = "base_link";
     SetStamp(receipt.header.stamp, stamp_ns);
-    receipt.episode_generation = episode;
-    receipt.reset_epoch = reset;
-    receipt.runtime_generation = runtime;
+    receipt.episode_generation = 1;
+    receipt.reset_epoch = 1;
+    receipt.runtime_generation = 1;
     receipt.source = Receipt::SOURCE_SAFE_STOP;
     receipt.sequence = source_sequence;
     receipt.source_instance_id = 33;
@@ -1858,52 +1854,81 @@ TEST(BackendSystemLifecycle,
     return receipt;
   };
 
-  BackendSystemTestPeer::ReceiveReceipt(system,
-      make_receipt(100, 1, 1'000'000'010));
-  BackendSystemTestPeer::ProcessCallbackTick(
-      system, 1'000'000'010, now_ns.load());
-  EXPECT_EQ(BackendSystemTestPeer::ReceiptQueueSize(system), 1u);
-  EXPECT_EQ(BackendSystemTestPeer::ConsumeGateReceipt(
-      system, 1'000'000'010, now_ns.load()).disposition,
-      GateDisposition::Anchored);
+  const auto start_case = [&]() {
+    auto *system = new BackendSystem();
+    BackendSystemTestPeer::CreateReceiptIngressRuntime(*system);
+    auto now = std::make_shared<std::atomic<std::int64_t>>(2'000'000'000);
+    BackendSystemTestPeer::SetSteadyClockNow(*system,
+        [now]() { return now->load(); });
+    BackendSystemTestPeer::ReceiveReceipt(*system,
+        make_receipt(100, 1, 1'000'000'010));
+    BackendSystemTestPeer::ProcessCallbackTick(
+        *system, 1'000'000'010, now->load());
+    EXPECT_EQ(BackendSystemTestPeer::ProcessReceiptGateTick(
+        *system, 1'000'000'010, 1).disposition, GateDisposition::Anchored);
+    return std::pair{system, now};
+  };
 
-  now_ns.store(2'101'000'001);
-  EXPECT_TRUE(BackendSystemTestPeer::GateWatchdogExpired(
-      system, now_ns.load()));
-  // This is after ProcessCallbackInputs' drain snapshot and before the tick's
-  // actuator watchdog observation. The callback queue is not gate evidence yet.
-  BackendSystemTestPeer::ProcessCallbackTick(
-      system, 1'000'000'010, now_ns.load());
-  BackendSystemTestPeer::ReceiveReceipt(system,
-      make_receipt(101, 2, 1'000'000'020));
-  EXPECT_EQ(BackendSystemTestPeer::ReceiptQueueSize(system), 0u);
-  EXPECT_TRUE(BackendSystemTestPeer::GateWatchdogExpired(
-      system, now_ns.load()));
+  {
+    auto [system, now] = start_case();
+    auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+        reinterpret_cast<void *>(1), [&](void *) {
+          BackendSystemTestPeer::Shutdown(*system); delete system;
+        });
+    now->store(2'099'999'999);
+    BackendSystemTestPeer::ProcessCallbackTick(
+        *system, 1'000'000'010, now->load());
+    BackendSystemTestPeer::ReceiveReceipt(*system,
+        make_receipt(101, 2, 1'000'000'020));
+    const auto before = BackendSystemTestPeer::ProcessReceiptGateTick(
+        *system, 1'000'000'010, 2);
+    EXPECT_NE(before.disposition, GateDisposition::Faulted);
+    EXPECT_FALSE(BackendSystemTestPeer::ReceiptGateFaulted(*system));
+    EXPECT_EQ(BackendSystemTestPeer::GateWatermark(*system), 100u);
 
-  // The next tick's receiver drain exposes the fresh contiguous SAFE_STOP.
-  now_ns.store(2'101'000'002);
-  BackendSystemTestPeer::ProcessCallbackTick(
-      system, 1'000'000'020, now_ns.load());
-  EXPECT_EQ(BackendSystemTestPeer::ReceiptQueueSize(system), 1u);
-  EXPECT_FALSE(BackendSystemTestPeer::GateWatchdogExpired(
-      system, now_ns.load()));
-  EXPECT_EQ(BackendSystemTestPeer::ConsumeGateReceipt(
-      system, 1'000'000'020, now_ns.load()).disposition,
-      GateDisposition::Applied);
+    now->store(2'100'000'000);
+    BackendSystemTestPeer::ProcessCallbackTick(
+        *system, 1'000'000'020, now->load());
+    const auto accepted = BackendSystemTestPeer::ProcessReceiptGateTick(
+        *system, 1'000'000'020, 3);
+    EXPECT_EQ(accepted.disposition, GateDisposition::Applied);
+    EXPECT_EQ(BackendSystemTestPeer::GateWatermark(*system), 101u);
+    EXPECT_FALSE(BackendSystemTestPeer::ReceiptGateFaulted(*system));
+  }
 
-  // A receipt already in callback ingress when reset commits cannot bridge
-  // the reset fence or become the post-barrier startup anchor.
-  BackendSystemTestPeer::ReceiveReceipt(system,
-      make_receipt(102, 3, 1'000'000'030));
-  ASSERT_TRUE(BackendSystemTestPeer::BindResetContext(
-      system, 2'000'000'000, 2, 2, 2, 3));
-  now_ns.store(2'101'000'003);
-  BackendSystemTestPeer::ProcessCallbackTick(
-      system, 2'000'000'010, now_ns.load());
-  EXPECT_EQ(BackendSystemTestPeer::ConsumeGateReceipt(
-      system, 2'000'000'010, now_ns.load()).disposition,
-      GateDisposition::Faulted);
-  EXPECT_EQ(BackendSystemTestPeer::Watermark(system), 101u);
+  {
+    auto [system, now] = start_case();
+    auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+        reinterpret_cast<void *>(1), [&](void *) {
+          BackendSystemTestPeer::Shutdown(*system); delete system;
+        });
+    now->store(2'100'000'001);
+    BackendSystemTestPeer::ProcessCallbackTick(
+        *system, 1'000'000'010, now->load());
+    BackendSystemTestPeer::ReceiveReceipt(*system,
+        make_receipt(101, 2, 1'000'000'020));
+    const auto timed_out = BackendSystemTestPeer::ProcessReceiptGateTick(
+        *system, 1'000'000'010, 2);
+    EXPECT_NE(timed_out.disposition, GateDisposition::Applied);
+    EXPECT_TRUE(BackendSystemTestPeer::ReceiptGateFaulted(*system));
+    EXPECT_EQ(BackendSystemTestPeer::ReceiptGateFaultReason(*system),
+        "actuator_watchdog_expired");
+    EXPECT_FALSE(BackendSystemTestPeer::PolicyOpen(*system));
+    EXPECT_TRUE(BackendSystemTestPeer::LocalOverride(*system));
+    EXPECT_EQ(BackendSystemTestPeer::Watermark(*system), 100u);
+    EXPECT_NE(BackendSystemTestPeer::FaultFlags(*system) &
+        BackendState::FAULT_COMMAND_STALE, 0u);
+
+    now->store(2'100'000'002);
+    BackendSystemTestPeer::ProcessCallbackTick(
+        *system, 1'000'000'020, now->load());
+    const auto late = BackendSystemTestPeer::ProcessReceiptGateTick(
+        *system, 1'000'000'020, 3);
+    EXPECT_NE(late.disposition, GateDisposition::Applied);
+    EXPECT_TRUE(BackendSystemTestPeer::ReceiptGateFaulted(*system));
+    EXPECT_EQ(BackendSystemTestPeer::GateWatermark(*system), 100u);
+    EXPECT_EQ(BackendSystemTestPeer::ExpectedSafeStopSequence(*system), 2u);
+  }
 }
 
 TEST(BackendSystemLifecycle, ReceiptDiagnosticsSeparateIngressQueueAndMutexTiming)
@@ -4601,6 +4626,89 @@ TEST(BackendSystemReceiptFault, LateHeldPolicyReceiptDoesNotAddQueueFault)
             "actuator_watchdog_expired");
   EXPECT_EQ(BackendSystemTestPeer::CallbackFaultFlags(system), 0u)
       << "từ chối receipt muộn dự kiến không được nâng thành FAULT_QUEUE";
+}
+
+TEST(BackendSystemReceiptFault,
+     R02cSafeStopGapFaultsThroughReceiverAndLateHeldPolicyCannotReopen)
+{
+  BackendSystem system;
+  BackendSystemTestPeer::CreateReceiptIngressRuntime(system);
+  auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+      reinterpret_cast<void *>(1), [&](void *) {
+        BackendSystemTestPeer::Shutdown(system);
+      });
+  std::atomic<std::int64_t> now_ns{2'000'000'000};
+  BackendSystemTestPeer::SetSteadyClockNow(system,
+      [&]() { return now_ns.load(); });
+  const auto make_receipt = [](std::uint64_t final_sequence,
+      std::uint64_t source_sequence, std::uint8_t source,
+      std::int64_t stamp_ns) {
+    Receipt receipt;
+    receipt.header.frame_id = "base_link";
+    SetStamp(receipt.header.stamp, stamp_ns);
+    receipt.final_publisher_instance_id = 11;
+    receipt.final_publish_sequence = final_sequence;
+    receipt.episode_generation = 1;
+    receipt.reset_epoch = 1;
+    receipt.runtime_generation = 1;
+    receipt.source = source;
+    receipt.sequence = source_sequence;
+    receipt.source_instance_id = source == Receipt::SOURCE_POLICY ? 22 : 33;
+    if (source == Receipt::SOURCE_POLICY)
+    {
+      receipt.step_index = source_sequence;
+      receipt.transition_id = "r02c-policy-step";
+    }
+    return receipt;
+  };
+
+  BackendSystemTestPeer::ReceiveReceipt(system,
+      make_receipt(1, 1, Receipt::SOURCE_SAFE_STOP, 1'000'000'010));
+  BackendSystemTestPeer::ProcessCallbackTick(system, 1'000'000'010, now_ns.load());
+  EXPECT_EQ(BackendSystemTestPeer::ProcessReceiptGateTick(
+      system, 1'000'000'010, 1).disposition, GateDisposition::Anchored);
+  ASSERT_EQ(BackendSystemTestPeer::GateWatermark(system), 1u);
+
+  BackendSystemTestPeer::HoldPolicyReceiptUntilSafeStop(system);
+  const auto held_policy = make_receipt(
+      2, 1, Receipt::SOURCE_POLICY, 1'000'000'020);
+  BackendSystemTestPeer::ReceiveReceipt(system, held_policy);
+  BackendSystemTestPeer::ProcessCallbackTick(system, 1'000'000'020, now_ns.load());
+  ASSERT_TRUE(BackendSystemTestPeer::HeldPolicyReceipt(system));
+  const auto safe_stop = make_receipt(
+      3, 2, Receipt::SOURCE_SAFE_STOP, 1'000'000'030);
+  BackendSystemTestPeer::ReceiveReceipt(system, safe_stop);
+  BackendSystemTestPeer::ProcessCallbackTick(system, 1'000'000'030, now_ns.load());
+  ASSERT_FALSE(BackendSystemTestPeer::HeldPolicyReceipt(system));
+
+  const auto gap = BackendSystemTestPeer::ProcessReceiptGateTick(
+      system, 1'000'000'030, 3);
+  EXPECT_EQ(gap.disposition, GateDisposition::Faulted);
+  EXPECT_EQ(gap.reason, "final_publication_sequence_gap");
+  EXPECT_TRUE(BackendSystemTestPeer::ReceiptGateFaulted(system));
+  EXPECT_EQ(BackendSystemTestPeer::ReceiptGateFaultReason(system),
+      "final_publication_sequence_gap");
+  EXPECT_EQ(BackendSystemTestPeer::GateWatermark(system), 1u);
+  EXPECT_EQ(BackendSystemTestPeer::ExpectedSafeStopSequence(system), 2u);
+  EXPECT_EQ(BackendSystemTestPeer::ReceiptHistoryDepth(system), 1u)
+      << "held POLICY/SAFE_STOP gap must not enter accepted application history";
+  EXPECT_EQ(BackendSystemTestPeer::FaultFlags(system),
+      BackendState::FAULT_COMMAND_SEQUENCE | BackendState::FAULT_COMMAND_STALE);
+  EXPECT_TRUE(BackendSystemTestPeer::LocalOverride(system));
+  EXPECT_FALSE(BackendSystemTestPeer::PolicyOpen(system));
+  EXPECT_EQ(BackendSystemTestPeer::CallbackFaultFlags(system), 0u);
+
+  // Re-deliver the held POLICY after the gate has already closed. The real
+  // receiver/gate path must leave the segment faulted and preserve watermarks.
+  BackendSystemTestPeer::ReceiveReceipt(system, held_policy);
+  BackendSystemTestPeer::ProcessCallbackTick(system, 1'000'000'040, now_ns.load());
+  const auto late = BackendSystemTestPeer::ProcessReceiptGateTick(
+      system, 1'000'000'040, 4);
+  EXPECT_NE(late.disposition, GateDisposition::Applied);
+  EXPECT_TRUE(BackendSystemTestPeer::ReceiptGateFaulted(system));
+  EXPECT_EQ(BackendSystemTestPeer::GateWatermark(system), 1u);
+  EXPECT_EQ(BackendSystemTestPeer::ExpectedSafeStopSequence(system), 2u);
+  EXPECT_EQ(BackendSystemTestPeer::ReceiptHistoryDepth(system), 1u);
 }
 
 TEST(BackendSystemReceiptFault, InhibitHoldSuppressesLaterPolicyUntilClose)

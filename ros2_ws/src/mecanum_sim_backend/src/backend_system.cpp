@@ -927,64 +927,8 @@ public:
     TimedGateResult timed_decision;
     GateResult decision;
     std::optional<ReceiptQueueIdentity> attempted_receipt;
-    {
-      std::lock_guard<std::mutex> lock(callback_mutex_);
-      attempted_receipt = gate_->FrontReceiptIdentity();
-      timed_decision = gate_->ConsumeNextAtCurrentTime(
-          now_sim, [this]() { return steady_clock_now_(); });
-      decision = timed_decision.result;
-      if (decision.disposition == GateDisposition::Pending ||
-          decision.disposition == GateDisposition::Faulted ||
-          decision.disposition == GateDisposition::Rejected ||
-          decision.disposition == GateDisposition::Anchored ||
-          decision.disposition == GateDisposition::Applied)
-      {
-        const auto key = decision.accepted ?
-            decision.accepted->key.publish_sequence :
-            (attempted_receipt ? attempted_receipt->key.publish_sequence : 0);
-        const auto source = decision.accepted ?
-            static_cast<unsigned>(decision.accepted->source) :
-            (attempted_receipt ? static_cast<unsigned>(attempted_receipt->source) : 0);
-        const auto source_sequence = decision.accepted ?
-            decision.accepted->sequence :
-            (attempted_receipt ? attempted_receipt->source_sequence : 0);
-        EmitStructuredDiagnostic([&]() {
-          gzmsg << "B23_RECEIPT_GATE_RESULT disposition="
-              << static_cast<unsigned>(decision.disposition)
-              << " reason=" << decision.reason
-              << " sim_ns=" << now_sim
-              << " steady_ns=" << timed_decision.steady_now_ns
-              << " accepted_receive_steady_ns="
-              << (decision.accepted ? gate_->LastAcceptedSteadyNs() : 0)
-              << " watermark=" << gate_->Watermark()
-              << " next_safe_stop=" << gate_->ExpectedSafeStopSequence()
-              << " key=" << key << " source=" << source
-              << " source_sequence=" << source_sequence << std::endl;
-          std::fflush(stdout);
-        });
-      }
-      if (gate_->WatchdogExpired(timed_decision.steady_now_ns))
-      {
-        if (!gate_->Faulted())
-        {
-          EmitStructuredDiagnostic([&]() {
-            gzmsg << "B23_WATCHDOG_INVALIDATED"
-                << " sim_ns=" << now_sim
-                << " iteration=" << info.iterations
-                << " steady_ns=" << timed_decision.steady_now_ns
-                << " last_accepted_ns=" << gate_->LastAcceptedSteadyNs()
-                << " watermark=" << gate_->Watermark()
-                << " front_key=" << (attempted_receipt ? attempted_receipt->key.publish_sequence : 0)
-                << " disposition=" << static_cast<unsigned>(decision.disposition)
-                << " reason=" << decision.reason << std::endl;
-            std::fflush(stdout);
-          });
-        }
-        fault_flags_ |= BackendState::FAULT_COMMAND_STALE;
-        gate_->Invalidate("actuator_watchdog_expired");
-        policy_open_ = false;
-      }
-    }
+    decision = ProcessReceiptGateTick(now_sim, info.iterations,
+        attempted_receipt, timed_decision);
     if (decision.disposition == GateDisposition::Pending)
     {
       // Keep motion closed while the clock catches the just-finished step;
@@ -995,10 +939,6 @@ public:
       ApplyEmergencyZero(ecm);
       return;
     }
-    if (decision.disposition == GateDisposition::Faulted &&
-        !backend_detail::IsRepeatedZeroWatchdogFault(
-            decision, fault_flags_, gate_->FaultReason()))
-      SetFault(BackendState::FAULT_COMMAND_SEQUENCE, decision.reason);
     if (decision.disposition == GateDisposition::Applied ||
         decision.disposition == GateDisposition::Anchored)
     {
@@ -4135,6 +4075,7 @@ private:
             << msg.final_publisher_instance_id << " key="
             << msg.final_publish_sequence << " source_sequence="
             << msg.sequence << " stamp_ns=" << receipt_stamp_ns
+            << " receive_ns=" << receive_ns
             << " receipt_ingress_ns=" << receive_ns
             << " enqueue_lock_wait_started_ns=" << item.enqueue_lock_wait_started_ns
             << " enqueue_lock_acquired_ns=" << item.enqueue_lock_acquired_ns
@@ -4395,6 +4336,81 @@ private:
       }
       if (!safety_admission_candidate_) policy_open_ = false;
     }
+  }
+
+  GateResult ProcessReceiptGateTick(
+      std::int64_t sim_now_ns, std::uint64_t iteration,
+      std::optional<ReceiptQueueIdentity> &attempted_receipt,
+      TimedGateResult &timed_decision)
+  {
+    GateResult decision;
+    {
+      std::lock_guard<std::mutex> lock(callback_mutex_);
+      if (!gate_)
+        return {GateDisposition::Inhibited, "receipt_gate_missing", {}, false};
+      attempted_receipt = gate_->FrontReceiptIdentity();
+      timed_decision = gate_->ConsumeNextAtCurrentTime(
+          sim_now_ns, [this]() { return steady_clock_now_(); });
+      decision = timed_decision.result;
+      if (decision.disposition == GateDisposition::Pending ||
+          decision.disposition == GateDisposition::Faulted ||
+          decision.disposition == GateDisposition::Rejected ||
+          decision.disposition == GateDisposition::Anchored ||
+          decision.disposition == GateDisposition::Applied)
+      {
+        const auto key = decision.accepted ?
+            decision.accepted->key.publish_sequence :
+            (attempted_receipt ? attempted_receipt->key.publish_sequence : 0);
+        const auto source = decision.accepted ?
+            static_cast<unsigned>(decision.accepted->source) :
+            (attempted_receipt ? static_cast<unsigned>(attempted_receipt->source) : 0);
+        const auto source_sequence = decision.accepted ?
+            decision.accepted->sequence :
+            (attempted_receipt ? attempted_receipt->source_sequence : 0);
+        EmitStructuredDiagnostic([&]() {
+          gzmsg << "B23_RECEIPT_GATE_RESULT disposition="
+              << static_cast<unsigned>(decision.disposition)
+              << " reason=" << decision.reason
+              << " sim_ns=" << sim_now_ns
+              << " steady_ns=" << timed_decision.steady_now_ns
+              << " accepted_receive_steady_ns="
+              << (decision.accepted ? gate_->LastAcceptedSteadyNs() : 0)
+              << " watermark=" << gate_->Watermark()
+              << " next_safe_stop=" << gate_->ExpectedSafeStopSequence()
+              << " key=" << key << " source=" << source
+              << " source_sequence=" << source_sequence << std::endl;
+          std::fflush(stdout);
+        });
+      }
+      if (gate_->WatchdogExpired(timed_decision.steady_now_ns))
+      {
+        if (!gate_->Faulted())
+        {
+          EmitStructuredDiagnostic([&]() {
+            gzmsg << "B23_WATCHDOG_INVALIDATED"
+                << " sim_ns=" << sim_now_ns
+                << " iteration=" << iteration
+                << " steady_ns=" << timed_decision.steady_now_ns
+                << " last_accepted_ns=" << gate_->LastAcceptedSteadyNs()
+                << " watermark=" << gate_->Watermark()
+                << " front_key=" << (attempted_receipt ?
+                    attempted_receipt->key.publish_sequence : 0)
+                << " disposition=" << static_cast<unsigned>(decision.disposition)
+                << " reason=" << decision.reason << std::endl;
+            std::fflush(stdout);
+          });
+        }
+        fault_flags_ |= BackendState::FAULT_COMMAND_STALE;
+        gate_->Invalidate("actuator_watchdog_expired");
+        policy_open_ = false;
+        local_zero_override_ = true;
+      }
+    }
+    if (decision.disposition == GateDisposition::Faulted &&
+        !backend_detail::IsRepeatedZeroWatchdogFault(
+            decision, fault_flags_, gate_->FaultReason()))
+      SetFault(BackendState::FAULT_COMMAND_SEQUENCE, decision.reason);
+    return decision;
   }
 
   void ApplyEmergencyZero(gz::sim::EntityComponentManager &ecm)

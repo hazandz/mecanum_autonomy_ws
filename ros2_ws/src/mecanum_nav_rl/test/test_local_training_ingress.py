@@ -1923,6 +1923,50 @@ def test_backend_callback_fault_revokes_prepared_admission_before_publication(so
     assert suppressed['publication_attempt_id'] == built['publication_attempt_id']
 
 
+def test_backend_callback_fault_suppresses_pending_policy_open_publication(source):
+    f = source
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
+    pending = f.ack(Control.Request.OP_BIND_PENDING_STEP, 2)
+    f.ingress.arm_pending(pending, publish_admission=False)
+    f.ingress.resume_admission_publication()
+    f.advance()
+    producer, _, release, producer_errors = _start_blocked_admission_build(
+        f, inhibit=False)
+    callback_done = threading.Event()
+    callback_errors = []
+
+    def backend_callback():
+        invalid = f.backend(iteration=2, sequence=2)
+        invalid.backend_instance_id += 1
+        try:
+            f.ingress.on_backend(invalid)
+        except ValueError as error:
+            callback_errors.append(str(error))
+        finally:
+            callback_done.set()
+
+    callback = threading.Thread(target=backend_callback,
+        name='pending-policy-backend-fault-callback')
+    callback.start()
+    try:
+        assert callback_done.wait(1.0), 'backend fault waited for POLICY_OPEN evidence sink'
+        assert f.ingress.fault == 'backend source identity/schema mismatch'
+        assert not f.sent, 'faulted POLICY_OPEN sample escaped after revocation'
+    finally:
+        release.set()
+        callback.join(1.0)
+        producer.join(1.0)
+    assert not callback.is_alive() and not producer.is_alive()
+    assert not producer_errors
+    assert callback_errors == ['backend source identity/schema mismatch']
+    built = next(facts for event, facts in f.events if event == 'ADMISSION_BUILT')
+    suppressed = next(facts for event, facts in f.events
+        if event == 'ADMISSION_PUBLICATION_SUPPRESSED')
+    assert bytes.fromhex(built['message_cdr_hex'])
+    assert suppressed['publication_attempt_id'] == built['publication_attempt_id']
+
+
 def test_pending_step_replacement_suppresses_old_built_admission(source):
     f = source
     f.ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
