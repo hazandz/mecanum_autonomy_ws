@@ -1884,17 +1884,18 @@ def r04d_unexpected_new_context_publications(rows, *, marker_armed_ns,
     if not held_by_key:
         errors.append('no bound new-context SAFE_STOP was held')
 
-    released_keys = set()
+    released_keys = {}
     for released in released_safe_stops:
         key = (released.get('source_sequence'), tuple(released.get('identity', ())),
             released.get('source_instance_id', safe_stop_source_instance_id))
         held = held_by_key.get(key)
         if (held is None or key in released_keys
                 or type(released.get('delivery_ns')) is not int
-                or released['delivery_ns'] < held['release_after_ns']):
+                or released['delivery_ns'] < held['release_after_ns']
+                or type(released.get('ingress_completed_ns')) is not int):
             errors.append('released SAFE_STOP has no matching held identity or is early/duplicate')
             continue
-        released_keys.add(key)
+        released_keys[key] = released
     if not released_keys:
         errors.append('no held SAFE_STOP release was observed')
 
@@ -1924,6 +1925,9 @@ def r04d_unexpected_new_context_publications(rows, *, marker_armed_ns,
             int(receipt.source_instance_id))
         held = held_by_key.get(receipt_key)
         released = receipt_key in released_keys
+        release = released_keys.get(receipt_key)
+        started_ns = facts.get('cmd_publish_started_steady_ns')
+        receipt_started_ns = facts.get('receipt_publish_started_steady_ns')
         command = receipt.final_command
         components = (command.linear.x, command.linear.y, command.linear.z,
             command.angular.x, command.angular.y, command.angular.z)
@@ -1939,7 +1943,11 @@ def r04d_unexpected_new_context_publications(rows, *, marker_armed_ns,
             and facts.get('publish_sequence') == receipt.final_publish_sequence
             and identity == receipt_identity
             and all(value == 0.0 for value in components)
-            and facts['steady_ns'] >= held['release_after_ns']
+            and type(started_ns) is int
+            and type(receipt_started_ns) is int
+            and max(marker_armed_ns, held['release_after_ns']) <= started_ns <= receipt_started_ns <= facts['steady_ns']
+            and release['ingress_completed_ns'] <= started_ns
+            and facts['steady_ns'] <= release['delivery_ns']
             and receipt.final_publish_sequence not in publication_sequences)
         if exact_safe_stop:
             expected_publications += 1

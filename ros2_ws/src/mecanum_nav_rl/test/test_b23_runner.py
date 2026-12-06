@@ -6872,13 +6872,14 @@ def test_r04d_accepts_released_zero_safe_stop_with_other_safe_stops_still_held()
     held_later = {'source_sequence':84, 'source_instance_id':77, 'identity':identity,
         'received_ns':200, 'release_after_ns':900}
     released = {'source_sequence':83, 'identity':identity,
-        'received_ns':100, 'delivery_ns':810}
+        'received_ns':100, 'ingress_completed_ns':802, 'delivery_ns':810}
     receipt = NS(source=CommandEnvelope.SOURCE_SAFE_STOP, source_instance_id=77,
         sequence=83, final_publisher_instance_id=99, final_publish_sequence=4,
         episode_generation=2, reset_epoch=2, runtime_generation=3,
         final_command=NS(linear=NS(x=0.0, y=0.0, z=0.0),
             angular=NS(x=0.0, y=0.0, z=0.0)))
-    row = {'event':'FINAL_PUBLISHED', 'facts':{'steady_ns':805,
+    row = {'event':'FINAL_PUBLISHED', 'facts':{'steady_ns':805, 'cmd_publish_started_steady_ns':803,
+        'receipt_publish_started_steady_ns':804,
         'identity':identity, 'source_instance_id':77, 'source_sequence':83,
         'publisher_instance_id':99, 'publish_sequence':4, 'receipt_cdr_hex':'01'}}
     decode = lambda raw: receipt if raw == b'\x01' else None
@@ -6888,6 +6889,12 @@ def test_r04d_accepts_released_zero_safe_stop_with_other_safe_stops_still_held()
         'decode_receipt':decode}
 
     assert r04d_unexpected_new_context_publications([row], **kwargs) == []
+    for invalid_start in (None, 799, 801, 806):
+        row['facts']['cmd_publish_started_steady_ns'] = invalid_start
+        assert r04d_unexpected_new_context_publications([row], **kwargs)
+    row['facts']['cmd_publish_started_steady_ns'] = 803
+    assert r04d_unexpected_new_context_publications([row],
+        **{**kwargs, 'released_safe_stops':[{k:v for k,v in released.items() if k != 'ingress_completed_ns'}]})
     assert r04d_unexpected_new_context_publications([row],
         **{**kwargs, 'released_safe_stops':[]})
     assert r04d_unexpected_new_context_publications([row],

@@ -288,9 +288,16 @@ def test_local_final_publisher_defers_policy_with_one_physics_step_before_cutoff
     from builtin_interfaces.msg import Time
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, SafetyLifecycleState
     from mecanum_nav_rl.runtime_safety import final_twist_publisher_node as module
-    monkeypatch.setattr(module.time, 'monotonic_ns', lambda: 2_000_000_000)
+    tick = {'ns':2_000_000_000}
+    def monotonic():
+        tick['ns'] += 1
+        return tick['ns']
+    monkeypatch.setattr(module.time, 'monotonic_ns', monotonic)
     now = {'ns':1_190_000_000}
-    published, receipts, evidence = [], [], []
+    published, receipts, evidence, publish_call_times = [], [], [], []
+    def publish(command):
+        publish_call_times.append(monotonic())
+        published.append(command)
     life = SafetyLifecycleState()
     life.header.stamp = Time(sec=1, nanosec=100_000_000)
     life.primary_state, life.barrier_state, life.motion_permitted = (
@@ -300,7 +307,7 @@ def test_local_final_publisher_defers_policy_with_one_physics_step_before_cutoff
         _policy_source=11, _safe_stop_source=12, _identity=life,
         _identity_received_ns=1_900_000_000, _scan_period_ns=100_000_000,
         _physics_step_ns=10_000_000, _final_publish_sequence=0,
-        _publisher_instance_id=13, _cmd_pub=NS(publish=published.append),
+        _publisher_instance_id=13, _cmd_pub=NS(publish=publish),
         _receipt_pub=NS(publish=receipts.append),
         _emit=lambda name, facts:evidence.append((name, facts)),
         get_clock=lambda:NS(now=lambda:NS(nanoseconds=now['ns'], to_msg=lambda:
@@ -334,6 +341,9 @@ def test_local_final_publisher_defers_policy_with_one_physics_step_before_cutoff
     assert receipts[0].source == receipts[0].SOURCE_SAFE_STOP
     assert evidence[-1][0] == 'FINAL_PUBLISHED'
     callback_facts = evidence[-1][1]
+    assert callback_facts['callback_entry_ns'] <= callback_facts['cmd_publish_started_steady_ns']
+    assert callback_facts['cmd_publish_started_steady_ns'] <= publish_call_times[0] <= callback_facts['receipt_publish_started_steady_ns']
+    assert callback_facts['cmd_publish_started_steady_ns'] <= callback_facts['receipt_publish_started_steady_ns']
     assert callback_facts['callback_entry_ns'] <= callback_facts['publisher_callback_completed_ns']
     assert callback_facts['publisher_callback_completed_ns'] <= callback_facts['steady_ns']
 

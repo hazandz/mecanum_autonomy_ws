@@ -275,6 +275,7 @@ class FinalTwistPublisherNode(Node):
             transition_id = "sim_eval_nav2_baseline"
         final_command = Twist() if is_safe_stop else envelope.twist
         try:
+            cmd_publish_started_steady_ns = time.monotonic_ns()
             self._cmd_pub.publish(final_command)
         except Exception as error:
             self.get_logger().error(f"FINAL_CMD_PUBLISH_FAILED:{type(error).__name__}")
@@ -308,6 +309,7 @@ class FinalTwistPublisherNode(Node):
             from rclpy.serialization import serialize_message
             self._last_receipt_bytes = serialize_message(receipt)
             record = {'receipt_cdr_hex': self._last_receipt_bytes.hex(),
+                'cmd_publish_started_steady_ns': cmd_publish_started_steady_ns,
                 'receipt_publish_started_steady_ns': receipt_publish_started_steady_ns,
                 'callback_entry_ns': callback_entry_ns,
                 'publisher_callback_completed_ns': time.monotonic_ns(),
