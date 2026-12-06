@@ -490,6 +490,9 @@ class LocalTrainingIngress:
             if traced:
                 trace['remaining_oracle_locks'] -= 1
             self.lock.release()
+            if traced:
+                post_started = time.monotonic_ns()
+                post_cpu_started = time.thread_time_ns()
             notify_error = None
             if (pair_evidence and completed
                     and callable(self.physics_pair_ready_callback)):
@@ -497,6 +500,9 @@ class LocalTrainingIngress:
                     self.physics_pair_ready_callback()
                 except Exception as error:
                     notify_error = repr(error)
+            if traced:
+                notify_done = time.monotonic_ns()
+                notify_cpu_done = time.thread_time_ns()
             if notify_error is not None:
                 for event, facts in deferred_events:
                     self.emit(event, facts)
@@ -521,11 +527,34 @@ class LocalTrainingIngress:
                     })
                 except BaseException:
                     pass
+            if traced:
+                lock_log_done = time.monotonic_ns()
+                lock_log_cpu_done = time.thread_time_ns()
             for event, facts in deferred_events:
                 self.emit(event, facts)
+            if traced:
+                deferred_done = time.monotonic_ns()
+                deferred_cpu_done = time.thread_time_ns()
             self._flush_safety_publications(deferred_publications)
+            if traced:
+                flush_done = time.monotonic_ns()
+                flush_cpu_done = time.thread_time_ns()
             for event, facts in pair_evidence:
                 self.emit(event, facts)
+            if traced and completed:
+                pair_done = time.monotonic_ns()
+                pair_cpu_done = time.thread_time_ns()
+                pair = pair_evidence[0][1] if pair_evidence else {}
+                self.emit('RESET_ORACLE_POST_LOCK_TIMING', {
+                    'source_stamp_ns':stamp_ns(msg.header.stamp),
+                    'received_steady_ns':received_steady_ns,
+                    'iteration':pair.get('iteration'), 'oracle_sha256':pair.get('oracle_sha256'),
+                    'post_start_ns':post_started, 'notify_done_ns':notify_done,
+                    'lock_log_done_ns':lock_log_done, 'deferred_done_ns':deferred_done,
+                    'flush_done_ns':flush_done, 'pair_done_ns':pair_done,
+                    'post_cpu_start_ns':post_cpu_started, 'notify_cpu_done_ns':notify_cpu_done,
+                    'lock_log_cpu_done_ns':lock_log_cpu_done, 'deferred_cpu_done_ns':deferred_cpu_done,
+                    'flush_cpu_done_ns':flush_cpu_done, 'pair_cpu_done_ns':pair_cpu_done})
 
     def _on_ground_truth(self, msg, pair_evidence, deferred_events, *,
             received_steady_ns=None, deferred_publications=None):

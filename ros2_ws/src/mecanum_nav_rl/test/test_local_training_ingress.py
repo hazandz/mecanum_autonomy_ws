@@ -352,6 +352,8 @@ def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source,
     ingress.physics_pair_ready_callback = notify
 
     def emit(event, facts):
+        if event == 'RESET_ORACLE_POST_LOCK_TIMING':
+            assert not ingress.lock._is_owned()
         if event == 'PHYSICS_PAIR':
             acquired = threading.Event()
 
@@ -382,6 +384,10 @@ def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source,
     assert ingress._reset_pair_trace_state == {'remaining':0, 'remaining_oracle_locks':0}
     lock_trace = next(data for event, data in f.events if event == 'ORACLE_INGRESS_LOCK_WAIT')
     assert lock_trace['source_stamp_ns'] == f.clock.ros
+    post = next(data for event, data in f.events if event == 'RESET_ORACLE_POST_LOCK_TIMING')
+    assert post['source_stamp_ns'] == f.clock.ros
+    assert post['post_start_ns'] <= post['notify_done_ns'] <= post['lock_log_done_ns'] <= post['deferred_done_ns'] <= post['flush_done_ns'] <= post['pair_done_ns']
+    assert post['post_cpu_start_ns'] <= post['notify_cpu_done_ns'] <= post['lock_log_cpu_done_ns'] <= post['deferred_cpu_done_ns'] <= post['flush_cpu_done_ns'] <= post['pair_cpu_done_ns']
     assert pair_records[0]['stamp_ns'] == f.clock.ros
     assert len(pair_records[0]['oracle_sha256']) == 64
     assert len(pair_records[0]['backend_sha256']) == 64
@@ -393,6 +399,7 @@ def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source,
 @pytest.mark.parametrize('complete_on', ['backend', 'ground_truth'])
 def test_physics_pair_notify_failure_keeps_evidence_and_inhibits(source, complete_on):
     f=source
+    f.ingress._reset_pair_trace_state={'remaining':1, 'remaining_oracle_locks':1}
     def failed_notify():
         assert not f.ingress.lock._is_owned()
         raise RuntimeError('loop closed')
