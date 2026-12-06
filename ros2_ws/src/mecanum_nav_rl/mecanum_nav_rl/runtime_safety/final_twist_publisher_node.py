@@ -295,6 +295,7 @@ class FinalTwistPublisherNode(Node):
         receipt.final_publish_sequence = self._final_publish_sequence
         receipt.final_command = final_command
         try:
+            receipt_publish_started_steady_ns = time.monotonic_ns()
             self._receipt_pub.publish(receipt)
         except Exception:
             if local and hasattr(self, '_emit'):
@@ -307,6 +308,7 @@ class FinalTwistPublisherNode(Node):
             from rclpy.serialization import serialize_message
             self._last_receipt_bytes = serialize_message(receipt)
             record = {'receipt_cdr_hex': self._last_receipt_bytes.hex(),
+                'receipt_publish_started_steady_ns': receipt_publish_started_steady_ns,
                 'callback_entry_ns': callback_entry_ns,
                 'publisher_callback_completed_ns': time.monotonic_ns(),
                 'steady_ns': time.monotonic_ns(), 'source_instance_id': receipt.source_instance_id,

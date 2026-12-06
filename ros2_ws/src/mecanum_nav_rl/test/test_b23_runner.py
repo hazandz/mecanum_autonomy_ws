@@ -674,7 +674,8 @@ def test_backend_safe_stop_ingress_log_flows_through_collector_to_r08_join(
             'run_id':'B23_TEST','invocation_id':'inv-1','event':'FINAL_PUBLISHED',
             'facts':{'identity':[1,2,3],'publisher_instance_id':55,
                 'publish_sequence':12,'receipt_cdr_hex':serialize_message(receipt).hex(),
-                'source_instance_id':801,'source_sequence':7,'steady_ns':399000000}})+'\n')
+                'source_instance_id':801,'source_sequence':7,'steady_ns':399000000,
+                'receipt_publish_started_steady_ns':398999999}})+'\n')
         stop = NS(source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=7,
             source_instance_id=801)
         io = NS(descriptor={'run_root':str(tmp_path),'run_id':'B23_TEST',
@@ -5842,7 +5843,8 @@ def test_r02c_recovers_safe_stop_application_when_worker_receipt_callback_is_coa
         'run_id':'R02C-LEDGER','invocation_id':'inv-1','event':'FINAL_PUBLISHED',
         'facts':{'identity':[1,2,3],'publisher_instance_id':55,
             'publish_sequence':54,'receipt_cdr_hex':raw.hex(),
-            'source_instance_id':801,'source_sequence':51,'steady_ns':900}})+'\n')
+            'source_instance_id':801,'source_sequence':51,'steady_ns':900,
+            'receipt_publish_started_steady_ns':899}})+'\n')
     (tmp_path/'native-events.jsonl').write_text(json.dumps({
         'run_id':'R02C-LEDGER','invocation_id':'inv-1',
         'kind':'B23_SAFE_STOP_RECEIPT_INGRESS',
@@ -5902,7 +5904,8 @@ def test_r02c_pins_file_evidence_once_then_joins_late_exact_native_status(tmp_pa
         'run_id':'R02C-LATE-STATUS','invocation_id':'inv-late','event':'FINAL_PUBLISHED',
         'facts':{'identity':[1,2,3],'publisher_instance_id':55,
             'publish_sequence':54,'receipt_cdr_hex':receipt_raw.hex(),
-            'source_instance_id':801,'source_sequence':51,'steady_ns':900}})+'\n')
+            'source_instance_id':801,'source_sequence':51,'steady_ns':900,
+            'receipt_publish_started_steady_ns':899}})+'\n')
     (tmp_path/'native-events.jsonl').write_text(json.dumps({
         'run_id':'R02C-LATE-STATUS','invocation_id':'inv-late',
         'kind':'B23_SAFE_STOP_RECEIPT_INGRESS',
@@ -5986,7 +5989,8 @@ def test_r02c_does_not_use_publisher_ledger_without_matching_native_receipt(tmp_
         'run_id':'R02C-LEDGER','invocation_id':'inv-1','event':'FINAL_PUBLISHED',
         'facts':{'identity':[1,1,2],'publisher_instance_id':55,
             'publish_sequence':9,'receipt_cdr_hex':serialize_message(receipt).hex(),
-            'source_instance_id':80,'source_sequence':8,'steady_ns':900}})+'\n')
+            'source_instance_id':80,'source_sequence':8,'steady_ns':900,
+            'receipt_publish_started_steady_ns':899}})+'\n')
     (tmp_path/'native-events.jsonl').write_text(json.dumps({
         'run_id':'R02C-LEDGER','invocation_id':'inv-1',
         'kind':'B23_SAFE_STOP_RECEIPT_INGRESS',
@@ -8637,6 +8641,56 @@ def test_r02c_selects_final_key_not_latest_safety_output(tmp_path):
     path.write_text(json.dumps({'event':'FINAL_PUBLISHED','run_id':'run',
         'invocation_id':'inv','facts':facts})+'\n')
     assert module.r02c_published_safe_stop_for_policy(io, NS(final_publish_sequence=52)) is None
+
+
+@pytest.mark.parametrize('case', ['received_during_publish', 'before_publish', 'missing', 'invalid'])
+def test_r02c_uses_real_publisher_receipt_start_timestamp(tmp_path, monkeypatch, case):
+    from builtin_interfaces.msg import Time
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, SafetyLifecycleState
+    from mecanum_nav_rl.runtime_safety import final_twist_publisher_node as publisher
+    from mecanum_nav_rl.runtime_simulation.b23_runner import r02c_safe_stop_receipt_view_from_ledgers
+    time_ns = {'value':100}
+    monkeypatch.setattr(publisher.time, 'monotonic_ns', lambda:time_ns['value'])
+    life = SafetyLifecycleState()
+    life.episode_generation, life.reset_epoch, life.runtime_generation = 1, 2, 3
+    events, receipts = [], []
+    def send(receipt):
+        receipts.append(receipt)
+        time_ns['value'] = 105
+    node = NS(_local_training=True, _local_admitted=True, _session_id='run',
+        _policy_source=33, _safe_stop_source=44, _identity=life,
+        _final_publish_sequence=52, _publisher_instance_id=55,
+        _cmd_pub=NS(publish=lambda _:None), _receipt_pub=NS(publish=send),
+        _emit=lambda event,facts:events.append((event,facts)),
+        get_clock=lambda:NS(now=lambda:NS(to_msg=lambda:Time(sec=2))),
+        get_logger=lambda:NS(error=lambda msg:pytest.fail(msg)))
+    command = CommandEnvelope()
+    command.header.frame_id = 'base_link'
+    command.source, command.source_instance_id, command.sequence = command.SOURCE_SAFE_STOP,44,7
+    command.episode_generation, command.reset_epoch, command.runtime_generation = 1,2,3
+    publisher.FinalTwistPublisherNode._on_accepted(node, command)
+    facts = next(facts for event,facts in events if event == 'FINAL_PUBLISHED')
+    assert facts['receipt_publish_started_steady_ns'] == 100
+    assert facts['steady_ns'] == 105
+    if case == 'missing':
+        del facts['receipt_publish_started_steady_ns']
+    elif case == 'invalid':
+        facts['receipt_publish_started_steady_ns'] = '100'
+    (tmp_path/'final-events.jsonl').write_text(json.dumps({'run_id':'run',
+        'invocation_id':'inv', 'event':'FINAL_PUBLISHED','facts':facts})+'\n')
+    received = 99 if case == 'before_publish' else 102
+    (tmp_path/'native-events.jsonl').write_text(json.dumps({'run_id':'run',
+        'invocation_id':'inv', 'kind':'B23_SAFE_STOP_RECEIPT_INGRESS',
+        'fields':{'publisher':'55','key':'53','source_sequence':'7',
+            'stamp_ns':'2000000000','receive_ns':str(received)}})+'\n')
+    io = NS(descriptor={'run_root':str(tmp_path),'run_id':'run','invocation_id':'inv'},
+        final=NS(publisher_instance_id=55),
+        ingress=NS(identity=NS(session_id='run',config_hash='a'*64)))
+    if case == 'received_during_publish':
+        assert r02c_safe_stop_receipt_view_from_ledgers(io, receipts[0], command).received_steady_ns == 102
+    else:
+        with pytest.raises(RuntimeError, match='predates|publish start'):
+            r02c_safe_stop_receipt_view_from_ledgers(io, receipts[0], command)
 
 
 def test_r02c_wait_accepts_only_expected_fault_until_gap_evidence_arrives():
@@ -13729,6 +13783,7 @@ def test_r02c_wait_pins_k_plus_one_when_safety_already_advanced(tmp_path):
     final_row = {'event':'FINAL_PUBLISHED','run_id':'R02C-TEST','invocation_id':'inv-1',
         'facts':{'identity':[1,2,3], 'publisher_instance_id':81, 'publish_sequence':53,
             'source_instance_id':44,'source_sequence':4,'steady_ns':200,
+            'receipt_publish_started_steady_ns':199,
             'receipt_cdr_hex':serialize_message(receipt).hex()}}
     ingress_row = {'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','run_id':'R02C-TEST',
         'invocation_id':'inv-1','fields':{'publisher':'81','key':'53',

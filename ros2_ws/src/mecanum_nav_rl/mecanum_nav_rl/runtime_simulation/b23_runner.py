@@ -4891,7 +4891,7 @@ def r02c_safe_stop_receipt_view_from_ledgers(io, receipt, stop):
     in-memory, receipt-keyed native status map without repeatedly parsing the
     growing run ledgers on every short polling interval.
     """
-    from rclpy.serialization import deserialize_message
+    from rclpy.serialization import deserialize_message, serialize_message
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
     from mecanum_nav_rl.core.issued_command_cutoff import IssuedCommandReceiptView, ReceiptSource
     from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity, stamp_ns
@@ -4930,12 +4930,16 @@ def r02c_safe_stop_receipt_view_from_ledgers(io, receipt, stop):
     if (not isinstance(raw_hex, str) or type(steady_ns) is not int or steady_ns <= 0
             or not isinstance(identity, list) or len(identity) != 3):
         raise RuntimeError('R02c publisher SAFE_STOP record lacks raw binding')
+    publish_started_ns = facts.get('receipt_publish_started_steady_ns')
+    if type(publish_started_ns) is not int or publish_started_ns <= 0:
+        raise RuntimeError('R02c receipt publish start timestamp missing or invalid')
     try:
         raw_receipt = deserialize_message(bytes.fromhex(raw_hex), FinalIssuedCommandReceipt)
     except (TypeError, ValueError) as error:
         raise RuntimeError('R02c publisher SAFE_STOP bytes are invalid') from error
     receipt_identity = lifecycle_identity(receipt)
-    if (raw_receipt.source != receipt.source
+    if (bytes.fromhex(raw_hex) != serialize_message(receipt)
+            or raw_receipt.source != receipt.source
             or raw_receipt.sequence != receipt.sequence
             or raw_receipt.source_instance_id != receipt.source_instance_id
             or raw_receipt.final_publisher_instance_id != receipt.final_publisher_instance_id
@@ -4964,8 +4968,8 @@ def r02c_safe_stop_receipt_view_from_ledgers(io, receipt, stop):
     if len(receives) != 1:
         return None
     received_ns = native_safe_stop_receive_ns(receives[0].get('fields'))
-    if received_ns < steady_ns:
-        raise RuntimeError('R02c native SAFE_STOP receive predates publisher evidence')
+    if received_ns < publish_started_ns:
+        raise RuntimeError('R02c native SAFE_STOP receive predates receipt publish start')
 
     return IssuedCommandReceiptView(
         publish_stamp_ns=stamp_ns(receipt.header.stamp),
