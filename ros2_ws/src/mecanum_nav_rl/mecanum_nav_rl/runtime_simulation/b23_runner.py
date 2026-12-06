@@ -5843,6 +5843,7 @@ class TrainingWorkerIO:
         self._policy_input_event = asyncio.Event()
         self._backend_application_loop = self._policy_input_loop
         self._backend_application_event = asyncio.Event()
+        self._physics_pair_event = asyncio.Event()
         self.deadline_ns = descriptor['active_deadline_ns']
         self.context = Context()
         self.nodes, self.calls = [], []
@@ -5981,6 +5982,7 @@ class TrainingWorkerIO:
                 safe_stop_source_id=self.safe_stop_source_id, safety_publish=self._publish_safety_input,
                 emit=emit_ingress_evidence, now_ros_ns=self.ros_now)
             self.ingress.application_ready_callback = self._notify_backend_application_waiter
+            self.ingress.physics_pair_ready_callback = self._notify_physics_pair_waiter
             self.final.ingress = self.ingress
             for message, topic, callback, qos in (
                 (LaserScan, '/scan', self.ingress.on_scan, sensor_qos),
@@ -7471,6 +7473,11 @@ class TrainingWorkerIO:
             cpu_start = time.thread_time_ns()
             check_ns = predicate_ns = pause_ns = polls = 0
         while self.now() < deadline_ns:
+            pair_event = getattr(self, '_physics_pair_event', None) if profile_reset else None
+            if pair_event is not None:
+                # Clear before checking retained state: callbacks racing either
+                # side of the snapshot cannot make a retained pair disappear.
+                pair_event.clear()
             if profile_reset:
                 stage_start = self.now()
             self.check(expected_native_fault_flags=expected_native_fault_flags)
@@ -7500,7 +7507,14 @@ class TrainingWorkerIO:
             if duration > 0:
                 if profile_reset:
                     pause_start = self.now()
-                await self.pause(duration)
+                if pair_event is None:
+                    await self.pause(duration)
+                else:
+                    import asyncio
+                    try:
+                        await asyncio.wait_for(pair_event.wait(), timeout=duration)
+                    except asyncio.TimeoutError:
+                        pass
                 if profile_reset:
                     pause_ns += self.now() - pause_start
                 if self.now() <= before:
@@ -7515,6 +7529,10 @@ class TrainingWorkerIO:
         """Wake exact-application waiters after ingress retains the status proof."""
         self._backend_application_loop.call_soon_threadsafe(
             self._backend_application_event.set)
+
+    def _notify_physics_pair_waiter(self):
+        """Wake the reset waiter only after a real physics pair was retained."""
+        self._policy_input_loop.call_soon_threadsafe(self._physics_pair_event.set)
 
     async def until_backend_application(self, predicate, *, deadline_ns, phase,
             expected_native_fault_flags=None):

@@ -12730,6 +12730,99 @@ def test_reset_prescan_batch_never_skips_first_eligible_or_invalid_pair():
             check=lambda:(_ for _ in ()).throw(RuntimeError('stop requested')),deadline_ns=200)
 
 
+def test_reset_physics_wait_rechecks_clear_race_thread_wakeup_deadline_and_cancel():
+    async def exercise():
+        io=object.__new__(TrainingWorkerIO)
+        io.now=time.monotonic_ns
+        io.pause=asyncio.sleep
+        io.deadline_ns=io.now()+1_000_000_000
+        io.check=lambda **_kwargs:None
+        io.emit=lambda *_args:None
+        io._policy_input_loop=asyncio.get_running_loop()
+        retained=[]
+        expected=NS(iteration=3)
+        class ClearRace:
+            def clear(self): retained.append(expected)
+            async def wait(self): pytest.fail('clear race must recheck retained pair')
+        io._physics_pair_event=ClearRace()
+        predicate=lambda:retained[0] if retained else None
+        result=await io.until(predicate,deadline_ns=io.deadline_ns,phase='fresh reset physics pair')
+        assert result is expected
+
+        retained.clear()
+        io._physics_pair_event=asyncio.Event()
+        def produce():
+            retained.append(expected)
+            io._notify_physics_pair_waiter()
+        task=asyncio.create_task(io.until(predicate,deadline_ns=io.deadline_ns,
+            phase='fresh reset physics pair'))
+        await asyncio.sleep(0)
+        thread=threading.Thread(target=produce)
+        thread.start(); thread.join()
+        result=await task
+        assert result is expected
+
+        retained.clear()
+        io._physics_pair_event=asyncio.Event()
+        with pytest.raises(TimeoutError,match='deadline expired'):
+            await io.until(predicate,deadline_ns=io.now()+8_000_000,phase='fresh reset physics pair')
+        task=asyncio.create_task(io.until(predicate,deadline_ns=io.deadline_ns,
+            phase='fresh reset physics pair'))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError): await task
+    asyncio.run(exercise())
+
+
+def test_reset_physics_event_wakeup_does_not_hide_measurement_gap():
+    from nav_msgs.msg import Odometry
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    from rclpy.serialization import serialize_message
+    from mecanum_nav_rl.simulation.local_training_reset import LocalTrainingResetAdapter
+
+    async def exercise():
+        io=object.__new__(TrainingWorkerIO)
+        io.now=time.monotonic_ns; io.pause=asyncio.sleep
+        io.deadline_ns=io.now()+1_000_000_000
+        io.check=lambda **_kwargs:None; io.emit=lambda *_args:None
+        io._policy_input_loop=asyncio.get_running_loop(); io._physics_pair_event=asyncio.Event()
+        io.ros_now=lambda:2_000_000_000
+        io.ingress=NS(physics_pairs=[],profile={'reset_footprint_clearance_expansion_m':0.0})
+        io.fresh_reset_scan=lambda **_kwargs:NS(stamp_ns=1_000_000_000,received_steady_ns=0)
+        io.scan_clearance=lambda **_kwargs:2.0
+        io._r06b_measurement_fault=None; io.fault_hooks=()
+        adapter=object.__new__(LocalTrainingResetAdapter)
+        adapter._expected_session_id='reset-test'; adapter._expected_config_hash='a'*64
+        adapter._expected_backend_instance_id=9; adapter._expected_episode_generation=1
+        adapter._expected_reset_epoch=1; adapter._expected_runtime_generation=1
+        adapter._oracle_max_age_ns=None; adapter._monotonic=time.monotonic
+
+        def pair(iteration):
+            now=io.now(); stamp=1_000_000_000+iteration*10_000_000
+            oracle=Odometry(); oracle.pose.pose.orientation.w=1.0
+            state=SimulationContactState(); state.session_id='reset-test'; state.config_hash='a'*64
+            state.backend_instance_id=9; state.episode_generation=state.reset_epoch=state.runtime_generation=1
+            state.contact_source_healthy=True; state.coverage_complete=True
+            state.required_collision_mask=state.observed_collision_mask=1
+            return NS(iteration=iteration,stamp_ns=stamp,oracle_bytes=serialize_message(oracle),
+                backend_bytes=serialize_message(state),oracle_received_steady_ns=now,backend_received_steady_ns=now)
+
+        async def producer():
+            await asyncio.sleep(.005)
+            for iteration in (1,3):
+                io.ingress.physics_pairs.append(pair(iteration))
+                io._notify_physics_pair_waiter()
+                await asyncio.sleep(.005)
+        task=asyncio.create_task(producer())
+        try:
+            with pytest.raises(ValueError,match='missing physics iteration'):
+                await adapter._collect_window_async(io.measurements(deadline_ns=io.deadline_ns,after_iteration=0),
+                    deadline=time.monotonic()+.5,after_steady_s=time.monotonic()-1)
+        finally:
+            await task
+    asyncio.run(exercise())
+
+
 def test_reset_measurements_wait_for_scan_with_original_deadline():
     value, clock=worker()
     value.ingress.scans={}

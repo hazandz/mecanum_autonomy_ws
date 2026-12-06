@@ -159,6 +159,7 @@ class LocalTrainingIngress:
         self._last_applied_sequence = 0
         self.r08_selected_application_callback = None
         self.application_ready_callback = None
+        self.physics_pair_ready_callback = None
         self.pending_ack = self.observation0_ack = None
         self.admission_state = LocalTrainingSafetyInput.ADMISSION_INHIBITED
         self.admission_publication_enabled = False
@@ -471,10 +472,13 @@ class LocalTrainingIngress:
         lock_wait_started_ns = time.monotonic_ns()
         self.lock.acquire()
         lock_acquired_ns = time.monotonic_ns()
+        completed = False
         try:
-            return self._on_ground_truth(msg, pair_evidence, deferred_events,
+            result = self._on_ground_truth(msg, pair_evidence, deferred_events,
                 received_steady_ns=received_steady_ns,
                 deferred_publications=deferred_publications)
+            completed = True
+            return result
         finally:
             lock_released_ns = time.monotonic_ns()
             lock_hold_ns = lock_released_ns-lock_acquired_ns
@@ -482,6 +486,19 @@ class LocalTrainingIngress:
                 'pending_backend_count':len(self._states),
                 'physics_pair_count':len(self.physics_pairs)}
             self.lock.release()
+            notify_error = None
+            if (pair_evidence and completed
+                    and callable(self.physics_pair_ready_callback)):
+                try:
+                    self.physics_pair_ready_callback()
+                except Exception as error:
+                    notify_error = repr(error)
+            if notify_error is not None:
+                for event, facts in deferred_events:
+                    self.emit(event, facts)
+                for event, facts in pair_evidence:
+                    self.emit(event, facts)
+                self._fail('physics pair notification failed: ' + notify_error)
             lock_wait_ns = lock_acquired_ns - lock_wait_started_ns
             if lock_wait_ns >= 5_000_000 or lock_hold_ns >= 5_000_000:
                 try:
@@ -778,18 +795,29 @@ class LocalTrainingIngress:
     def on_backend(self, msg, *, received_steady_ns=None):
         pair_evidence = []
         deferred_events = []
+        completed = False
         try:
             result = self._on_backend(msg, pair_evidence, deferred_events,
                 received_steady_ns=received_steady_ns)
             callback = self.r08_selected_application_callback
             if callback is not None:
                 callback(msg)
+            completed = True
             return result
         finally:
+            notify_error = None
+            if (pair_evidence and completed
+                    and callable(self.physics_pair_ready_callback)):
+                try:
+                    self.physics_pair_ready_callback()
+                except Exception as error:
+                    notify_error = repr(error)
             for event, facts in deferred_events:
                 self.emit(event, facts)
             for event, facts in pair_evidence:
                 self.emit(event, facts)
+            if notify_error is not None:
+                self._fail('physics pair notification failed: ' + notify_error)
 
     def _on_backend(self, msg, pair_evidence, deferred_events, *,
             received_steady_ns=None):

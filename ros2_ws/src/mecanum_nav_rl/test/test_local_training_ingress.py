@@ -340,6 +340,15 @@ def test_ground_truth_records_shared_ingress_lock_wait(source):
 def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source, complete_on):
     f = source; ingress = f.ingress
     pair_records = []
+    notifications = []
+
+    def notify():
+        assert not ingress.lock._is_owned()
+        assert ingress.physics_pairs[-1].iteration == 1
+        assert not pair_records
+        notifications.append(1)
+
+    ingress.physics_pair_ready_callback = notify
 
     def emit(event, facts):
         if event == 'PHYSICS_PAIR':
@@ -366,6 +375,7 @@ def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source,
         ingress.on_ground_truth(f.gt())
 
     assert len(ingress.physics_pairs) == len(pair_records) == 1
+    assert notifications == [1]
     assert pair_records[0]['iteration'] == 1
     assert pair_records[0]['stamp_ns'] == f.clock.ros
     assert len(pair_records[0]['oracle_sha256']) == 64
@@ -373,6 +383,38 @@ def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source,
     assert pair_records[0]['oracle_frame_id'] == 'world'
     assert pair_records[0]['oracle_child_frame_id'] == 'base_link'
     assert pair_records[0]['body_twist'] == [0.02, -0.03, 0.0]
+
+
+@pytest.mark.parametrize('complete_on', ['backend', 'ground_truth'])
+def test_physics_pair_notify_failure_keeps_evidence_and_inhibits(source, complete_on):
+    f=source
+    def failed_notify():
+        assert not f.ingress.lock._is_owned()
+        raise RuntimeError('loop closed')
+    f.ingress.physics_pair_ready_callback=failed_notify
+    status=f.backend(iteration=1,sequence=1)
+    if complete_on=='backend':
+        f.ingress.on_ground_truth(f.gt())
+        invoke=lambda:f.ingress.on_backend(status)
+    else:
+        f.ingress.on_backend(status)
+        invoke=lambda:f.ingress.on_ground_truth(f.gt())
+    with pytest.raises(ValueError,match='physics pair notification failed'):
+        invoke()
+    assert [data['iteration'] for name,data in f.events if name=='PHYSICS_PAIR']==[1]
+    assert f.ingress.fault.startswith('physics pair notification failed')
+    assert f.ingress.admission_state==LocalTrainingSafetyInput.ADMISSION_INHIBITED
+
+
+def test_physics_pair_notify_does_not_mask_original_backend_error(source):
+    f=source
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.physics_pair_ready_callback=lambda:pytest.fail('must not replace original error')
+    def fail_original(_message): raise RuntimeError('original callback failed')
+    f.ingress.r08_selected_application_callback=fail_original
+    with pytest.raises(RuntimeError,match='original callback failed'):
+        f.ingress.on_backend(f.backend(iteration=1,sequence=1))
+    assert [data['iteration'] for name,data in f.events if name=='PHYSICS_PAIR']==[1]
 
 
 def test_pending_ack_requires_new_sample_before_build_and_publish(source):
