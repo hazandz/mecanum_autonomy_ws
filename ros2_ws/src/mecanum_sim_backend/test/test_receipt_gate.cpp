@@ -408,22 +408,71 @@ TEST(ReceiptGate, WatchdogDeferralRejectsMalformedOrNonmonotonicSafeStops)
 
 TEST(ReceiptGate, SafeStopGapCannotSuppressWatchdogDuringClockCatchup)
 {
-  ReceiptGate gate(Binding());
-  AcceptAnchor(gate);
-  auto safe_stop = Anchor();
-  safe_stop.key.publish_sequence = 104;
-  safe_stop.sequence = 5;
-  safe_stop.stamp_ns = 1'010;
-  ASSERT_TRUE(gate.Enqueue(safe_stop, 120'002'000));
+  for (const bool future_stamp : {false, true})
+  {
+    ReceiptGate gate(Binding());
+    AcceptAnchor(gate);
+    auto safe_stop = Anchor();
+    safe_stop.key.publish_sequence = 104;
+    safe_stop.sequence = 2;  // source sequence is exact; only final sequence gaps.
+    safe_stop.stamp_ns = future_stamp ? 1'010 : 1'009;
+    ASSERT_TRUE(gate.Enqueue(safe_stop, 120'002'000));
 
-  const auto waiting = gate.ConsumeNext(1'009, 120'002'001);
-  EXPECT_EQ(waiting.disposition, GateDisposition::Faulted);
-  EXPECT_TRUE(gate.WatchdogExpired(120'002'001));
+    EXPECT_TRUE(gate.WatchdogExpired(120'002'001));
+    const auto result = gate.ConsumeNext(1'009, 120'002'001);
+    EXPECT_EQ(result.disposition, GateDisposition::Faulted);
+    EXPECT_TRUE(gate.WatchdogExpired(120'002'001));
+    EXPECT_EQ(gate.FaultReason(), "final_publication_sequence_gap");
+    EXPECT_EQ(gate.Watermark(), 100u);
+    EXPECT_EQ(gate.ExpectedSafeStopSequence(), 2u);
 
-  const auto applied = gate.ConsumeNext(1'010, 120'002'002);
-  EXPECT_EQ(applied.disposition, GateDisposition::Faulted);
-  EXPECT_EQ(gate.Watermark(), 100u);
-  EXPECT_EQ(gate.ExpectedSafeStopSequence(), 2u);
+    EXPECT_EQ(gate.ConsumeNext(1'010, 120'002'002).disposition,
+              GateDisposition::Faulted);
+    EXPECT_EQ(gate.Watermark(), 100u);
+    EXPECT_EQ(gate.ExpectedSafeStopSequence(), 2u);
+  }
+}
+
+TEST(ReceiptGate, SafeStopSourceGapFaultsEvenWhenFinalPublicationIsContiguous)
+{
+  for (const auto future_stamp : {false, true})
+  {
+    ReceiptGate gate(Binding());
+    AcceptAnchor(gate);
+    auto safe_stop = Anchor();
+    safe_stop.key.publish_sequence = 101;
+    safe_stop.sequence = 3;
+    safe_stop.stamp_ns = future_stamp ? 1'010 : 1'009;
+    ASSERT_TRUE(gate.Enqueue(safe_stop, 120'002'000));
+
+    const auto result = gate.ConsumeNext(1'009, 120'002'001);
+    EXPECT_EQ(result.disposition, GateDisposition::Faulted);
+    EXPECT_TRUE(gate.WatchdogExpired(120'002'001));
+    EXPECT_EQ(gate.Watermark(), 100u);
+    EXPECT_EQ(gate.ExpectedSafeStopSequence(), 2u);
+    EXPECT_EQ(gate.ConsumeNext(1'010, 120'002'002).disposition,
+              GateDisposition::Faulted);
+  }
+}
+
+TEST(ReceiptGate, SafeStopWithBothSequencesGappedFaultsWithoutAdvancing)
+{
+  for (const bool future_stamp : {false, true})
+  {
+    ReceiptGate gate(Binding());
+    AcceptAnchor(gate);
+    auto safe_stop = Anchor();
+    safe_stop.key.publish_sequence = 104;
+    safe_stop.sequence = 5;
+    safe_stop.stamp_ns = future_stamp ? 1'010 : 1'009;
+    ASSERT_TRUE(gate.Enqueue(safe_stop, 120'002'000));
+
+    const auto result = gate.ConsumeNext(1'009, 120'002'001);
+    EXPECT_EQ(result.disposition, GateDisposition::Faulted);
+    EXPECT_TRUE(gate.WatchdogExpired(120'002'001));
+    EXPECT_EQ(gate.Watermark(), 100u);
+    EXPECT_EQ(gate.ExpectedSafeStopSequence(), 2u);
+  }
 }
 
 TEST(ReceiptGate, FutureDatedPolicyAndMalformedSafeStopStillFault)

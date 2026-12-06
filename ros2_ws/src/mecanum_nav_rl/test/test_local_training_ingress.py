@@ -1336,7 +1336,7 @@ def test_receipt_evidence_sink_does_not_block_physics_ingress(source):
     assert not receipt_thread.is_alive() and not oracle_thread.is_alive()
 
 
-def test_ground_truth_safety_publish_runs_outside_ingress_lock_and_serializes_revoke(source):
+def test_ground_truth_safety_publish_is_revoke_linearization_barrier(source):
     f = source
     entered, release = threading.Event(), threading.Event()
     published = []
@@ -1351,16 +1351,17 @@ def test_ground_truth_safety_publish_runs_outside_ingress_lock_and_serializes_re
     producer = threading.Thread(target=lambda: f.ingress.on_ground_truth(f.gt()))
     producer.start()
     assert entered.wait(1.0), 'GroundTruth callback did not reach Safety publisher'
-    can_take_ingress_lock = f.ingress.lock.acquire(blocking=False)
-    if can_take_ingress_lock:
+    publication_holds_ingress_lock = not f.ingress.lock.acquire(blocking=False)
+    if not publication_holds_ingress_lock:
         f.ingress.lock.release()
-    assert can_take_ingress_lock, 'slow Safety publish retained the shared ingress lock'
+    assert publication_holds_ingress_lock, (
+        'publication must be linearized under the same lock as admission revoke')
 
     revoke_done = threading.Event()
     revoker = threading.Thread(target=lambda: (f.ingress.inhibit(), revoke_done.set()))
     revoker.start()
     try:
-        assert not revoke_done.wait(0.03), 'revoke crossed an in-flight publication barrier'
+        assert not revoke_done.wait(0.03), 'revoke completed before in-flight publication returned'
     finally:
         release.set()
         producer.join(1.0)
@@ -1372,24 +1373,18 @@ def test_ground_truth_safety_publish_runs_outside_ingress_lock_and_serializes_re
 
 
 def test_ground_truth_safety_wait_does_not_refresh_sample_freshness(source):
-    import time
     f = source
     f.ingress.admission_publication_enabled = True
-    f.ingress._safety_publication_lock.acquire()
-    producer = threading.Thread(target=lambda: f.ingress.on_ground_truth(f.gt()))
-    producer.start()
+    producer, _, release, producer_errors = _start_blocked_admission_build(f, inhibit=False)
+    source_stamp = f.clock.ros
+    received_stamp = f.clock.steady
     try:
-        deadline = time.monotonic() + 1.0
-        while not any(name == 'SAMPLE_RECEIVED' for name, _ in f.events):
-            assert time.monotonic() < deadline, 'GroundTruth callback did not prepare the sample'
-            time.sleep(0.001)
-        source_stamp = f.clock.ros
-        received_stamp = f.clock.steady
         f.advance(300_000_000)
     finally:
-        f.ingress._safety_publication_lock.release()
+        release.set()
         producer.join(1.0)
     assert not producer.is_alive()
+    assert not producer_errors
     assert not f.sent
     rejected = [facts for name, facts in f.events if name == 'ADMISSION_SAMPLE_REJECTED']
     assert rejected[-1]['reason'] == 'sample became stale while waiting for Safety publication'
@@ -1743,3 +1738,271 @@ def test_pause_oracle_quarantine_fails_closed_on_conflicting_context(source, cha
             f.ingress.confirm_pause_transition(ack)
     assert f.ingress.fault is not None
     assert f.ingress.pending_ack is None
+
+
+@pytest.mark.parametrize('path', ['r02e', 'r09b'])
+def test_r02e_and_r09b_runner_helpers_do_not_invert_ingress_publication_locks(source, path):
+    """Force the old ingress->producer / producer->ingress lock order with Events."""
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+
+    class RescueLock:
+        """A test lock that lets teardown release a regression-created deadlock."""
+        def __init__(self):
+            self._lock = threading.Lock()
+
+        def acquire(self, blocking=True, timeout=-1):
+            return self._lock.acquire(blocking, timeout)
+
+        def release(self):
+            if self._lock.locked():
+                self._lock.release()
+
+        def __enter__(self):
+            self.acquire()
+            return self
+
+        def __exit__(self, *_):
+            self.release()
+
+    f = source
+    ingress = f.ingress
+    if path == 'r02e':
+        ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
+        pending = f.ack(Control.Request.OP_BIND_PENDING_STEP, 2)
+        ingress.arm_pending(pending, publish_admission=False)
+        ingress.last_published_sample_sequence = 41
+        ingress.admission_publication_enabled = False
+    else:
+        ingress.inhibit()
+
+    worker = object.__new__(TrainingWorkerIO)
+    worker.ingress = ingress
+    worker.now = ingress.now
+    worker.emit = lambda event, facts: f.events.append((event, facts))
+    if path == 'r02e':
+        run_helper = lambda: worker.resume_r02e_admission_after_acceptance(
+            acceptance={'postbind_sample_sequence':41,
+                'postbind_native_accept_count':1,'pending_token_nonzero':True},
+            fresh_sample_sequence=41, pending_token=bytes([7] * 16),
+            step_index=1, transition_id='accepted-r02e')
+    else:
+        run_helper = worker.resume_r09b_fixture_inhibited_admission
+
+    ingress.bind_safety_publisher_gid(bytes(range(1, 25)))
+    state = SafetyState()
+    state.header.frame_id = 'base_link'
+    state.header.stamp = stamp(f.clock.ros)
+    publication_lock = RescueLock()
+    ingress._safety_publication_lock = publication_lock
+    worker_holds_ingress = threading.Event()
+    call_runner_helper = threading.Event()
+    producer_holds_publication = threading.Event()
+    helper_finished = threading.Event()
+    producer_finished = threading.Event()
+    errors = []
+
+    def run_worker():
+        try:
+            with ingress.lock:
+                worker_holds_ingress.set()
+                if not call_runner_helper.wait(2.0):
+                    raise AssertionError('runner helper was not released')
+                run_helper()
+            helper_finished.set()
+        except BaseException as error:
+            errors.append(error)
+
+    def publish_then_observe_ingress(_message):
+        producer_holds_publication.set()
+        if not call_runner_helper.wait(2.0):
+            raise AssertionError('worker did not reach its production helper')
+        with ingress.lock:
+            pass
+
+    def run_producer():
+        try:
+            ingress.publish_safety_state(
+                state, publish=publish_then_observe_ingress,
+                source_instance_id=ingress.safe_stop_source_id)
+            producer_finished.set()
+        except BaseException as error:
+            errors.append(error)
+
+    worker_thread = threading.Thread(target=run_worker, name=f'{path}-runner-helper')
+    producer_thread = threading.Thread(target=run_producer, name=f'{path}-safety-state-producer')
+    worker_thread.start()
+    assert worker_holds_ingress.wait(1.0)
+    producer_thread.start()
+    assert producer_holds_publication.wait(1.0)
+    try:
+        call_runner_helper.set()
+        completed = helper_finished.wait(1.0) and producer_finished.wait(1.0)
+    finally:
+        call_runner_helper.set()
+        publication_lock.release()
+        worker_thread.join(1.0)
+        producer_thread.join(1.0)
+
+    assert completed, f'{path} helper/producer lock cycle did not complete: {errors!r}'
+    assert not worker_thread.is_alive() and not producer_thread.is_alive()
+    assert not errors
+    if path == 'r02e':
+        assert ingress.admission_publication_enabled
+        assert ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
+    else:
+        assert ingress.admission_publication_enabled
+        assert ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
+
+
+def _start_blocked_admission_build(f, *, inhibit=True):
+    entered, release = threading.Event(), threading.Event()
+    original_emit = f.ingress.emit
+
+    def controlled_emit(event, facts):
+        original_emit(event, facts)
+        if event == 'ADMISSION_BUILT' and not entered.is_set():
+            entered.set()
+            if not release.wait(2.0):
+                raise AssertionError('controlled evidence sink was not released')
+
+    f.ingress.emit = controlled_emit
+    if inhibit:
+        f.ingress.inhibit()
+    errors = []
+
+    def produce():
+        try:
+            f.ingress.on_ground_truth(f.gt())
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=produce, name='admission-built-writer-regression')
+    thread.start()
+    if not entered.wait(1.0):
+        release.set()
+        thread.join(1.0)
+        raise AssertionError(
+            f'producer did not emit ADMISSION_BUILT: errors={errors!r}; '
+            f'events={[name for name, _ in f.events[-8:]]!r}')
+    return thread, entered, release, errors
+
+
+def test_backend_callback_fault_revokes_prepared_admission_before_publication(source):
+    f = source
+    producer, _, release, producer_errors = _start_blocked_admission_build(f)
+    callback_done = threading.Event()
+    callback_errors = []
+
+    def backend_callback():
+        invalid = f.backend(iteration=1, sequence=1)
+        invalid.backend_instance_id += 1
+        try:
+            f.ingress.on_backend(invalid)
+        except ValueError as error:
+            callback_errors.append(str(error))
+        finally:
+            callback_done.set()
+
+    callback = threading.Thread(target=backend_callback, name='backend-fault-callback')
+    callback.start()
+    try:
+        assert callback_done.wait(1.0), 'fault callback waited for evidence writer'
+        assert f.ingress.fault == 'backend source identity/schema mismatch'
+        assert not f.sent
+    finally:
+        release.set()
+        callback.join(1.0)
+        producer.join(1.0)
+    assert not callback.is_alive() and not producer.is_alive()
+    assert not producer_errors
+    assert callback_errors == ['backend source identity/schema mismatch']
+    built = next(facts for event, facts in f.events if event == 'ADMISSION_BUILT')
+    suppressed = next(facts for event, facts in f.events
+        if event == 'ADMISSION_PUBLICATION_SUPPRESSED')
+    assert suppressed['publication_attempt_id'] == built['publication_attempt_id']
+
+
+def test_pending_step_replacement_suppresses_old_built_admission(source):
+    f = source
+    f.ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
+    old_pending = f.ack(Control.Request.OP_BIND_PENDING_STEP, 2)
+    f.ingress.arm_pending(old_pending)
+    f.advance(1)
+    producer, _, release, errors = _start_blocked_admission_build(f, inhibit=False)
+    replacement = f.ack(Control.Request.OP_BIND_PENDING_STEP, 3)
+    replacement_request, replacement_response = replacement.request, replacement.response
+    replacement_response.pending_admission_token = [8] * 16
+    replacement = BackendControlAck(serialize_message(replacement_request),
+        serialize_message(replacement_response), f.clock.steady)
+    f.ingress.arm_pending(replacement)
+    f.advance(1)
+    try:
+        release.set()
+        producer.join(1.0)
+    finally:
+        release.set()
+    assert not producer.is_alive() and not errors
+    assert not f.sent
+    assert any(event == 'ADMISSION_PUBLICATION_SUPPRESSED' for event, _ in f.events)
+
+    f.ingress.emit = lambda event, facts: f.events.append((event, facts))
+    f.ingress.on_ground_truth(f.gt())
+    assert len(f.sent) == 1
+    assert bytes(f.sent[0].admission_token) == bytes([8] * 16)
+
+
+def test_slow_admission_evidence_cannot_publish_expired_sample_and_fresh_sample_continues(source):
+    f = source
+    producer, _, release, producer_errors = _start_blocked_admission_build(f)
+    try:
+        f.advance(f.ingress.profile['odometry_max_age_ms'] * 1_000_000 + 1)
+    finally:
+        release.set()
+        producer.join(1.0)
+    assert not producer.is_alive() and not producer_errors
+    assert not f.sent
+    stale = next(facts for event, facts in f.events
+        if event == 'ADMISSION_SAMPLE_REJECTED')
+    assert stale['reason'] == 'sample became stale while waiting for Safety publication'
+    assert stale['source_ros_ns'] < stale['now_ros_ns']
+    assert stale['steady_age_ns'] > stale['max_age_ns']
+
+    f.ingress.emit = lambda event, facts: f.events.append((event, facts))
+    f.advance(1)
+    f.ingress.on_ground_truth(f.gt())
+    assert len(f.sent) == 1
+    assert f.sent[0].header.stamp == stamp(f.clock.ros)
+
+
+@pytest.mark.parametrize('revoke', ['inhibit', 'reset', 'lifecycle'])
+def test_admission_built_is_suppressed_after_revoke_reset_or_lifecycle_change(source, revoke):
+    f = source
+    producer, _, release, errors = _start_blocked_admission_build(f)
+    revoke_done = threading.Event()
+
+    def apply_revoke():
+        if revoke == 'inhibit':
+            f.ingress.inhibit()
+        elif revoke == 'reset':
+            f.ingress.reset_noise(2026120601)
+        else:
+            life = copy.deepcopy(f.life)
+            life.sequence += 1
+            life.episode_generation += 1
+            life.barrier_stamp = stamp(f.clock.ros)
+            f.ingress.bind_lifecycle(life)
+        revoke_done.set()
+
+    revoker = threading.Thread(target=apply_revoke, name=f'{revoke}-revoke')
+    revoker.start()
+    try:
+        assert revoke_done.wait(1.0), f'{revoke} waited for ADMISSION_BUILT evidence'
+        assert not f.sent
+    finally:
+        release.set()
+        revoker.join(1.0)
+        producer.join(1.0)
+    assert not revoker.is_alive() and not producer.is_alive() and not errors
+    assert not f.sent
+    assert any(event == 'ADMISSION_PUBLICATION_SUPPRESSED' for event, _ in f.events)

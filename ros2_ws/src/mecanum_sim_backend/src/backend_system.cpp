@@ -1537,6 +1537,8 @@ private:
   {
     std::lock_guard<std::recursive_mutex> trace_lock(heartbeat_trace_mutex_);
     if (!heartbeat_trace_writer_) return;
+    if (heartbeat_trace_append_hook_for_test_)
+      heartbeat_trace_append_hook_for_test_();
     const unsigned char payload[1]{event};
     if (hbtrace_append(heartbeat_trace_writer_, 2,
                        hbtrace_clock_monotonic_ns(), sequence, payload, 1) != 1)
@@ -3882,26 +3884,54 @@ private:
     CompleteResetPauseLocked(now_ns);
   }
 
+  struct ReceiptIngressItem
+  {
+    Receipt receipt;
+    std::int64_t receive_steady_ns{};
+    std::int64_t enqueue_lock_wait_started_ns{};
+    std::int64_t enqueue_lock_acquired_ns{};
+    std::int64_t enqueue_completed_ns{};
+  };
+
+  struct ReceiptIngressTiming
+  {
+    std::int64_t receipt_ingress_ns{};
+    std::int64_t enqueue_lock_wait_started_ns{};
+    std::int64_t enqueue_lock_acquired_ns{};
+    std::int64_t enqueue_completed_ns{};
+    std::int64_t processing_started_ns{};
+    std::int64_t callback_lock_wait_started_ns{};
+    std::int64_t callback_lock_acquired_ns{};
+    std::int64_t callback_enqueue_completed_ns{};
+    std::int64_t callback_completed_ns{};
+  };
+
   void OnReceipt(const Receipt &msg)
   {
     if (shutdown_started_.load()) return;
     const auto received_ns = steady_clock_now_();
+    const auto enqueue_lock_wait_started_ns = steady_clock_now_();
     {
-      std::lock_guard<std::mutex> ingress_lock(receipt_ingress_mutex_);
+      std::unique_lock<std::mutex> ingress_lock(receipt_ingress_mutex_);
+      const auto enqueue_lock_acquired_ns = steady_clock_now_();
       if (receipt_ingress_queue_.size() >= ReceiptGate::kQueueCapacity)
       {
         receipt_ingress_overflow_.store(true);
         callback_fault_flags_.fetch_or(BackendState::FAULT_QUEUE);
         return;
       }
-      receipt_ingress_queue_.emplace_back(msg, received_ns);
+      receipt_ingress_queue_.push_back({msg, received_ns,
+          enqueue_lock_wait_started_ns, enqueue_lock_acquired_ns, 0});
+      receipt_ingress_queue_.back().enqueue_completed_ns = steady_clock_now_();
     }
   }
 
-  void ProcessReceipt(const Receipt &msg, std::int64_t receive_ns)
+  void ProcessReceipt(const ReceiptIngressItem &item)
   {
     if (shutdown_started_.load()) return;
-    const auto callback_entry_ns = steady_clock_now_();
+    const auto processing_started_ns = steady_clock_now_();
+    const auto &msg = item.receipt;
+    const auto receive_ns = item.receive_steady_ns;
     ReceiptFacts facts;
     facts.session_id = session_id_; facts.config_hash = config_hash_;
     facts.key = {msg.final_publisher_instance_id, msg.final_publish_sequence};
@@ -3916,10 +3946,12 @@ private:
                    msg.final_command.linear.z, msg.final_command.angular.x,
                    msg.final_command.angular.y, msg.final_command.angular.z};
     const auto lock_wait_started_ns = steady_clock_now_();
+    std::int64_t lock_acquired_ns = 0;
     std::int64_t enqueue_completed_ns = 0;
     std::vector<std::function<void()>> deferred_diagnostics;
     {
     std::unique_lock<std::mutex> lock(callback_mutex_);
+    lock_acquired_ns = steady_clock_now_();
     auto flush_diagnostics = std::unique_ptr<void, std::function<void(void *)>>(
         reinterpret_cast<void *>(1), [&](void *) {
           if (lock.owns_lock()) lock.unlock();
@@ -4090,6 +4122,12 @@ private:
       });
     }
     }
+    if (receipt_timing_observer_for_test_)
+      receipt_timing_observer_for_test_({receive_ns,
+          item.enqueue_lock_wait_started_ns, item.enqueue_lock_acquired_ns,
+          item.enqueue_completed_ns, processing_started_ns,
+          lock_wait_started_ns, lock_acquired_ns, enqueue_completed_ns,
+          steady_clock_now_()});
     if (msg.source == Receipt::SOURCE_SAFE_STOP)
     {
       EmitStructuredDiagnostic([&]() {
@@ -4097,10 +4135,18 @@ private:
             << msg.final_publisher_instance_id << " key="
             << msg.final_publish_sequence << " source_sequence="
             << msg.sequence << " stamp_ns=" << receipt_stamp_ns
-            << " callback_entry_ns=" << callback_entry_ns
-            << " lock_wait_ns=" << receive_ns - lock_wait_started_ns
-            << " receive_ns=" << receive_ns
-            << " enqueue_completed_ns=" << enqueue_completed_ns
+            << " receipt_ingress_ns=" << receive_ns
+            << " enqueue_lock_wait_started_ns=" << item.enqueue_lock_wait_started_ns
+            << " enqueue_lock_acquired_ns=" << item.enqueue_lock_acquired_ns
+            << " ingress_enqueue_completed_ns=" << item.enqueue_completed_ns
+            << " processing_started_ns=" << processing_started_ns
+            << " queue_delay_ns=" << std::max<std::int64_t>(
+                0, processing_started_ns - item.enqueue_completed_ns)
+            << " callback_lock_wait_started_ns=" << lock_wait_started_ns
+            << " callback_lock_acquired_ns=" << lock_acquired_ns
+            << " callback_lock_wait_ns=" << std::max<std::int64_t>(
+                0, lock_acquired_ns - lock_wait_started_ns)
+            << " gate_enqueue_completed_ns=" << enqueue_completed_ns
             << " callback_completed_ns=" << steady_clock_now_()
             << std::endl;
         std::fflush(stdout);
@@ -4110,15 +4156,15 @@ private:
 
   void DrainReceiptIngress()
   {
-    std::deque<std::pair<Receipt, std::int64_t>> receipts;
+    std::deque<ReceiptIngressItem> receipts;
     {
       std::lock_guard<std::mutex> ingress_lock(receipt_ingress_mutex_);
       receipts.swap(receipt_ingress_queue_);
     }
     if (receipt_ingress_overflow_.exchange(false))
       RecordQueueFault(2, "receipt_callback_ingress", "capacity=receipt_gate");
-    for (const auto &[receipt, received_ns] : receipts)
-      ProcessReceipt(receipt, received_ns);
+    for (const auto &receipt : receipts)
+      ProcessReceipt(receipt);
   }
 
   void OnSafetyInput(const SafetyInput &msg)
@@ -4757,9 +4803,12 @@ private:
   std::unique_ptr<gz::transport::Node::Publisher> gt_publisher_;
   hbtrace_writer *heartbeat_trace_writer_{};
   std::recursive_mutex heartbeat_trace_mutex_;
+  std::function<void()> heartbeat_trace_append_hook_for_test_;
   std::string heartbeat_trace_error_;
   mutable std::mutex receipt_ingress_mutex_;
-  std::deque<std::pair<Receipt, std::int64_t>> receipt_ingress_queue_;
+  std::deque<ReceiptIngressItem> receipt_ingress_queue_;
+  std::function<void(const ReceiptIngressTiming &)>
+      receipt_timing_observer_for_test_;
   std::atomic_bool receipt_ingress_overflow_{};
   std::mutex callback_mutex_;
   std::mutex structured_event_log_mutex_;

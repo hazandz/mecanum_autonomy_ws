@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <limits>
 #include <future>
 #include <mutex>
@@ -10,6 +11,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <gz/sim/components/Link.hh>
 #include <gz/sim/components/LinearVelocity.hh>
 #include <gz/sim/components/AngularVelocity.hh>
@@ -23,6 +28,8 @@
 #include "../src/backend_system.cpp"
 #include "mecanum_sim_backend/backend_system.hpp"
 #include "mecanum_sim_backend/contact_coverage.hpp"
+#include "mecanum_sim_backend/heartbeat_trace_writer.hpp"
+#include "mecanum_sim_backend/heartbeat_trace_writer_c.h"
 using namespace mecanum_sim_backend;
 using ControlRequest = mecanum_nav_rl_interfaces::srv::LocalTrainingBackendControl::Request;
 using ControlResponse = mecanum_nav_rl_interfaces::srv::LocalTrainingBackendControl::Response;
@@ -889,11 +896,67 @@ public:
 
   static void EarlyReceipt(BackendSystem &system, const Receipt &receipt)
   {
-    system.ProcessReceipt(receipt, BackendSystemTestPeer::SteadyNow(system));
+    const auto now = BackendSystemTestPeer::SteadyNow(system);
+    system.ProcessReceipt({receipt, now, now, now, now});
   }
 
   static void DrainReceiptIngress(BackendSystem &system)
   { system.DrainReceiptIngress(); }
+
+  static void ReceiveReceipt(BackendSystem &system, const Receipt &receipt)
+  { system.OnReceipt(receipt); }
+
+  static void SetSteadyClockNow(BackendSystem &system,
+      std::function<std::int64_t()> now)
+  { system.steady_clock_now_ = std::move(now); }
+
+  static void SetReceiptTimingObserver(BackendSystem &system,
+      std::function<void(const std::array<std::int64_t, 9> &)> observer)
+  {
+    system.receipt_timing_observer_for_test_ = [observer = std::move(observer)](
+        const BackendSystem::ReceiptIngressTiming &timing) {
+      observer({timing.receipt_ingress_ns,
+          timing.enqueue_lock_wait_started_ns, timing.enqueue_lock_acquired_ns,
+          timing.enqueue_completed_ns, timing.processing_started_ns,
+          timing.callback_lock_wait_started_ns, timing.callback_lock_acquired_ns,
+          timing.callback_enqueue_completed_ns, timing.callback_completed_ns});
+    };
+  }
+
+  static bool CallbackMutexAvailable(BackendSystem &system)
+  {
+    if (!system.callback_mutex_.try_lock()) return false;
+    system.callback_mutex_.unlock();
+    return true;
+  }
+
+  static bool GateWatchdogExpired(BackendSystem &system,
+      std::int64_t now_steady_ns)
+  {
+    std::lock_guard<std::mutex> lock(system.callback_mutex_);
+    return system.gate_ && system.gate_->WatchdogExpired(now_steady_ns);
+  }
+
+  static GateResult ConsumeGateReceipt(BackendSystem &system,
+      std::int64_t now_ros_ns, std::int64_t now_steady_ns)
+  {
+    std::lock_guard<std::mutex> lock(system.callback_mutex_);
+    if (!system.gate_) throw std::runtime_error("test receipt gate missing");
+    return system.gate_->ConsumeNext(now_ros_ns, now_steady_ns);
+  }
+
+  static bool BindResetContext(BackendSystem &system,
+      std::int64_t barrier_ns, std::uint64_t episode, std::uint32_t reset,
+      std::uint32_t runtime, std::uint64_t next_safe_stop)
+  {
+    std::lock_guard<std::mutex> lock(system.callback_mutex_);
+    return system.gate_ && system.gate_->BindResetContext(
+        barrier_ns, episode, reset, runtime, next_safe_stop);
+  }
+
+  static void ProcessCallbackTick(BackendSystem &system,
+      std::int64_t sim_ns, std::int64_t steady_ns)
+  { system.ProcessCallbackInputs(sim_ns, steady_ns); }
 
   static std::size_t ReceiptIngressQueueSize(const BackendSystem &system)
   {
@@ -1019,6 +1082,21 @@ public:
 
   static bool ShutdownStarted(const BackendSystem &system)
   { return system.shutdown_started_.load(); }
+
+  static void SetHeartbeatAppendHook(BackendSystem &system,
+      std::function<void()> hook)
+  { system.heartbeat_trace_append_hook_for_test_ = std::move(hook); }
+
+  static void RecordHeartbeatTrace(BackendSystem &system,
+      std::uint8_t event, std::uint64_t sequence)
+  { system.RecordHeartbeatTrace(event, sequence); }
+
+  static std::string HeartbeatTraceError(const BackendSystem &system)
+  { return system.heartbeat_trace_error_; }
+
+  static void SetHeartbeatTraceWriter(BackendSystem &system,
+      hbtrace_writer *writer)
+  { system.heartbeat_trace_writer_ = writer; }
 
   static bool LocalOverride(const BackendSystem &system)
   {
@@ -1748,6 +1826,291 @@ Receipt SafeStopReceipt(
   return receipt;
 }
 }  // namespace
+
+TEST(BackendSystemLifecycle,
+     ReceiptArrivingAfterDrainSnapshotCannotRefreshThatTickWatchdog)
+{
+  BackendSystem system;
+  BackendSystemTestPeer::CreateReceiptIngressRuntime(system);
+  auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+      reinterpret_cast<void *>(1), [&](void *) {
+        BackendSystemTestPeer::Shutdown(system);
+      });
+  std::atomic<std::int64_t> now_ns{2'000'000'000};
+  BackendSystemTestPeer::SetSteadyClockNow(system, [&]() { return now_ns.load(); });
+  const auto make_receipt = [](std::uint64_t final_sequence,
+                               std::uint64_t source_sequence,
+                               std::int64_t stamp_ns,
+                               std::uint64_t episode = 1,
+                               std::uint32_t reset = 1,
+                               std::uint32_t runtime = 1) {
+    Receipt receipt;
+    receipt.header.frame_id = "base_link";
+    SetStamp(receipt.header.stamp, stamp_ns);
+    receipt.episode_generation = episode;
+    receipt.reset_epoch = reset;
+    receipt.runtime_generation = runtime;
+    receipt.source = Receipt::SOURCE_SAFE_STOP;
+    receipt.sequence = source_sequence;
+    receipt.source_instance_id = 33;
+    receipt.final_publisher_instance_id = 11;
+    receipt.final_publish_sequence = final_sequence;
+    return receipt;
+  };
+
+  BackendSystemTestPeer::ReceiveReceipt(system,
+      make_receipt(100, 1, 1'000'000'010));
+  BackendSystemTestPeer::ProcessCallbackTick(
+      system, 1'000'000'010, now_ns.load());
+  EXPECT_EQ(BackendSystemTestPeer::ReceiptQueueSize(system), 1u);
+  EXPECT_EQ(BackendSystemTestPeer::ConsumeGateReceipt(
+      system, 1'000'000'010, now_ns.load()).disposition,
+      GateDisposition::Anchored);
+
+  now_ns.store(2'101'000'001);
+  EXPECT_TRUE(BackendSystemTestPeer::GateWatchdogExpired(
+      system, now_ns.load()));
+  // This is after ProcessCallbackInputs' drain snapshot and before the tick's
+  // actuator watchdog observation. The callback queue is not gate evidence yet.
+  BackendSystemTestPeer::ProcessCallbackTick(
+      system, 1'000'000'010, now_ns.load());
+  BackendSystemTestPeer::ReceiveReceipt(system,
+      make_receipt(101, 2, 1'000'000'020));
+  EXPECT_EQ(BackendSystemTestPeer::ReceiptQueueSize(system), 0u);
+  EXPECT_TRUE(BackendSystemTestPeer::GateWatchdogExpired(
+      system, now_ns.load()));
+
+  // The next tick's receiver drain exposes the fresh contiguous SAFE_STOP.
+  now_ns.store(2'101'000'002);
+  BackendSystemTestPeer::ProcessCallbackTick(
+      system, 1'000'000'020, now_ns.load());
+  EXPECT_EQ(BackendSystemTestPeer::ReceiptQueueSize(system), 1u);
+  EXPECT_FALSE(BackendSystemTestPeer::GateWatchdogExpired(
+      system, now_ns.load()));
+  EXPECT_EQ(BackendSystemTestPeer::ConsumeGateReceipt(
+      system, 1'000'000'020, now_ns.load()).disposition,
+      GateDisposition::Applied);
+
+  // A receipt already in callback ingress when reset commits cannot bridge
+  // the reset fence or become the post-barrier startup anchor.
+  BackendSystemTestPeer::ReceiveReceipt(system,
+      make_receipt(102, 3, 1'000'000'030));
+  ASSERT_TRUE(BackendSystemTestPeer::BindResetContext(
+      system, 2'000'000'000, 2, 2, 2, 3));
+  now_ns.store(2'101'000'003);
+  BackendSystemTestPeer::ProcessCallbackTick(
+      system, 2'000'000'010, now_ns.load());
+  EXPECT_EQ(BackendSystemTestPeer::ConsumeGateReceipt(
+      system, 2'000'000'010, now_ns.load()).disposition,
+      GateDisposition::Faulted);
+  EXPECT_EQ(BackendSystemTestPeer::Watermark(system), 101u);
+}
+
+TEST(BackendSystemLifecycle, ReceiptDiagnosticsSeparateIngressQueueAndMutexTiming)
+{
+  BackendSystem system;
+  BackendSystemTestPeer::CreateReceiptIngressRuntime(system);
+  auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+      reinterpret_cast<void *>(1), [&](void *) {
+        BackendSystemTestPeer::Shutdown(system);
+      });
+  std::atomic<std::int64_t> next_ns{2'000'000'000};
+  BackendSystemTestPeer::SetSteadyClockNow(system,
+      [&]() { return next_ns.fetch_add(10); });
+  std::vector<std::array<std::int64_t, 9>> timings;
+  std::atomic_bool observer_outside_callback_lock{false};
+  BackendSystemTestPeer::SetReceiptTimingObserver(system, [&](
+      const std::array<std::int64_t, 9> &timing) {
+        observer_outside_callback_lock.store(
+            BackendSystemTestPeer::CallbackMutexAvailable(system));
+        timings.push_back(timing);
+      });
+  Receipt receipt;
+  receipt.header.frame_id = "base_link";
+  SetStamp(receipt.header.stamp, 1'000'000'010);
+  receipt.episode_generation = 1;
+  receipt.reset_epoch = 1;
+  receipt.runtime_generation = 1;
+  receipt.source = Receipt::SOURCE_SAFE_STOP;
+  receipt.sequence = 1;
+  receipt.source_instance_id = 33;
+  receipt.final_publisher_instance_id = 11;
+  receipt.final_publish_sequence = 100;
+  BackendSystemTestPeer::ReceiveReceipt(system, receipt);
+  BackendSystemTestPeer::DrainReceiptIngress(system);
+
+  ASSERT_EQ(timings.size(), 1u);
+  const auto &timing = timings.front();
+  EXPECT_LE(timing[0], timing[1]);  // receipt ingress -> ingress-lock wait start
+  EXPECT_LE(timing[1], timing[2]);  // ingress-lock wait start -> acquired
+  EXPECT_LE(timing[2], timing[3]);  // acquired -> enqueue complete
+  EXPECT_LE(timing[3], timing[4]);  // enqueue complete -> processing start
+  EXPECT_LE(timing[4], timing[5]);  // processing start -> callback-lock wait
+  EXPECT_LE(timing[5], timing[6]);  // callback-lock wait -> acquired
+  EXPECT_LE(timing[6], timing[7]);  // acquired -> gate enqueue complete
+  EXPECT_LE(timing[7], timing[8]);  // gate enqueue complete -> callback complete
+  EXPECT_GT(timing[4] - timing[3], 0);
+  EXPECT_GE(timing[6] - timing[5], 0);
+  EXPECT_TRUE(observer_outside_callback_lock.load());
+}
+
+TEST(BackendSystemLifecycle, ReceiptCallbackIngressOverflowFailsClosed)
+{
+  BackendSystem system;
+  BackendSystemTestPeer::CreateReceiptIngressRuntime(system);
+  auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+      reinterpret_cast<void *>(1), [&](void *) {
+        BackendSystemTestPeer::Shutdown(system);
+      });
+  BackendSystemTestPeer::SetSteadyClockNow(system, 2'000'000'000);
+  Receipt receipt;
+  receipt.header.frame_id = "base_link";
+  SetStamp(receipt.header.stamp, 1'000'000'010);
+  receipt.episode_generation = 1;
+  receipt.reset_epoch = 1;
+  receipt.runtime_generation = 1;
+  receipt.source = Receipt::SOURCE_SAFE_STOP;
+  receipt.sequence = 1;
+  receipt.source_instance_id = 33;
+  receipt.final_publisher_instance_id = 11;
+  receipt.final_publish_sequence = 100;
+
+  for (std::size_t index = 0; index < ReceiptGate::kQueueCapacity; ++index)
+    BackendSystemTestPeer::ReceiveReceipt(system, receipt);
+  BackendSystemTestPeer::ReceiveReceipt(system, receipt);
+  EXPECT_EQ(BackendSystemTestPeer::ReceiptIngressQueueSize(system),
+            ReceiptGate::kQueueCapacity);
+  EXPECT_NE(BackendSystemTestPeer::CallbackFaultFlags(system) & BackendState::FAULT_QUEUE,
+            0u);
+  BackendSystemTestPeer::ProcessCallbackTick(
+      system, 1'000'000'010, 2'000'000'000);
+  EXPECT_EQ(BackendSystemTestPeer::ReceiptQueueSize(system),
+            ReceiptGate::kQueueCapacity);
+  EXPECT_NE(BackendSystemTestPeer::CallbackFaultFlags(system) & BackendState::FAULT_QUEUE,
+            0u);
+}
+
+TEST(BackendSystemLifecycle, HeartbeatAppendCompletesBeforeShutdownEndAndClose)
+{
+  BackendSystem system;
+  BackendSystemTestPeer::CreateReceiptIngressRuntime(system);
+  char path_template[] = "/tmp/b23-heartbeat-shutdown-XXXXXX";
+  const int fd = mkstemp(path_template);
+  ASSERT_GE(fd, 0);
+  const std::string path(path_template);
+  ASSERT_EQ(fchmod(fd, 0600), 0);
+  constexpr std::uint32_t kCapacity = 4;
+  constexpr std::size_t kFileSize = mecanum_sim_backend::heartbeat_trace::header_size +
+      kCapacity * mecanum_sim_backend::heartbeat_trace::record_size;
+  ASSERT_EQ(ftruncate(fd, kFileSize), 0);
+  struct stat file_info {};
+  ASSERT_EQ(fstat(fd, &file_info), 0);
+  const std::string uuid = "00000000-0000-0000-0000-000000000001";
+  auto *writer = hbtrace_open_path(path.c_str(),
+      static_cast<std::uint64_t>(file_info.st_dev),
+      static_cast<std::uint64_t>(file_info.st_ino), kCapacity, uuid.c_str(),
+      uuid.c_str(), 8, std::string(64, 'a').c_str(), "b2_training_arena",
+      "CLOCK_MONOTONIC", "backend", "linux-clock-v1");
+  ASSERT_NE(writer, nullptr);
+  ASSERT_EQ(hbtrace_append(writer, 1, hbtrace_clock_monotonic_ns(),
+      0, nullptr, 0), 1);
+  BackendSystemTestPeer::SetHeartbeatTraceWriter(system, writer);
+
+  std::atomic_bool append_entered{false};
+  std::atomic_bool shutdown_done{false};
+  std::atomic_bool append_done{false};
+  std::mutex release_mutex;
+  std::condition_variable release_cv;
+  bool release_append = false;
+  BackendSystemTestPeer::SetHeartbeatAppendHook(system, [&]() {
+    append_entered.store(true);
+    std::unique_lock<std::mutex> lock(release_mutex);
+    release_cv.wait(lock, [&]() { return release_append; });
+  });
+
+  std::thread append_thread;
+  std::thread shutdown_thread;
+  auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+      reinterpret_cast<void *>(1), [&](void *) {
+        {
+          std::lock_guard<std::mutex> lock(release_mutex);
+          release_append = true;
+        }
+        release_cv.notify_all();
+        if (append_thread.joinable()) append_thread.join();
+        if (shutdown_thread.joinable()) shutdown_thread.join();
+        BackendSystemTestPeer::Shutdown(system);
+        close(fd);
+        unlink(path.c_str());
+      });
+
+  append_thread = std::thread([&]() {
+    BackendSystemTestPeer::RecordHeartbeatTrace(system, 2, 7);
+    append_done.store(true);
+  });
+  ASSERT_TRUE([&]() {
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::seconds(1);
+    while (!append_entered.load() && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::yield();
+    return append_entered.load();
+  }());
+
+  shutdown_thread = std::thread([&]() {
+    BackendSystemTestPeer::Shutdown(system);
+    shutdown_done.store(true);
+  });
+  ASSERT_TRUE([&]() {
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::seconds(1);
+    while (!BackendSystemTestPeer::ShutdownStarted(system) &&
+           std::chrono::steady_clock::now() < deadline)
+      std::this_thread::yield();
+    return BackendSystemTestPeer::ShutdownStarted(system);
+  }());
+  EXPECT_FALSE(shutdown_done.load());
+  EXPECT_FALSE(append_done.load());
+
+  {
+    std::lock_guard<std::mutex> lock(release_mutex);
+    release_append = true;
+  }
+  release_cv.notify_all();
+  append_thread.join();
+  shutdown_thread.join();
+  EXPECT_TRUE(append_done.load());
+  EXPECT_TRUE(shutdown_done.load());
+  EXPECT_TRUE(BackendSystemTestPeer::HeartbeatTraceError(system).empty());
+
+  BackendSystemTestPeer::Shutdown(system);  // idempotent
+  BackendSystemTestPeer::RecordHeartbeatTrace(system, 2, 8);  // closed writer
+  auto *bytes = static_cast<unsigned char *>(mmap(nullptr, kFileSize,
+      PROT_READ, MAP_SHARED, fd, 0));
+  ASSERT_NE(bytes, MAP_FAILED);
+  const auto read32 = [](const unsigned char *value) {
+    return static_cast<std::uint32_t>(value[0]) |
+        (static_cast<std::uint32_t>(value[1]) << 8) |
+        (static_cast<std::uint32_t>(value[2]) << 16) |
+        (static_cast<std::uint32_t>(value[3]) << 24);
+  };
+  const auto kind_at = [&](std::size_t index) {
+    return read32(bytes + mecanum_sim_backend::heartbeat_trace::header_size +
+        index * mecanum_sim_backend::heartbeat_trace::record_size + 8);
+  };
+  for (std::size_t index = 0; index < 3; ++index)
+    EXPECT_EQ(read32(bytes + mecanum_sim_backend::heartbeat_trace::header_size +
+        index * mecanum_sim_backend::heartbeat_trace::record_size + 92),
+        mecanum_sim_backend::heartbeat_trace::record_complete);
+  EXPECT_EQ(kind_at(0), 1u);  // BEGIN
+  EXPECT_EQ(kind_at(1), 2u);  // in-flight append
+  EXPECT_EQ(kind_at(2), 3u);  // END after append
+  EXPECT_EQ(read32(bytes + mecanum_sim_backend::heartbeat_trace::header_size +
+      3 * mecanum_sim_backend::heartbeat_trace::record_size + 92), 0u);
+  munmap(bytes, kFileSize);
+  cleanup.release();
+  close(fd);
+  unlink(path.c_str());
+}
 
 TEST(BackendSystemLifecycle,
      ReceiptIngressKeepsSequenceContinuousWhenMainCallbackIsBlocked)

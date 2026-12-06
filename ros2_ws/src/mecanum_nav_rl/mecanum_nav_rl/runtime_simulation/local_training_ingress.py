@@ -101,7 +101,13 @@ class LocalTrainingIngress:
         self.final_publisher_id, self.policy_source_id, self.safe_stop_source_id = (
             final_publisher_id, policy_source_id, safe_stop_source_id)
         self.publish, self.emit, self.now, self.ros_now = safety_publish, emit, now_ns, now_ros_ns
+        # State mutation and Safety publication use one serialization lock.
+        # Keeping a second publication mutex created an ingress->publication
+        # / publication->ingress lock cycle in runner helpers and callbacks.
         self.lock = threading.RLock()
+        # Independent serialization is retained only for SafetyState producer
+        # receipt vs its DDS callback; it is never acquired by admission or
+        # revocation paths that already hold self.lock.
         self._safety_publication_lock = threading.Lock()
         # Pair local receive time with the ROS clock observed in that same
         # callback. Historical goal-settle samples can be evaluated at their
@@ -138,6 +144,7 @@ class LocalTrainingIngress:
         # entire accumulated history.
         self._physics_pairs_by_iteration = {}
         self._sample_sequence = 0
+        self._admission_context_revision = 0
         self._freeze_after_first_policy_admission = False
         self.frozen_policy_admission_sequence = None
         self.last_published_admission_state = None
@@ -209,12 +216,14 @@ class LocalTrainingIngress:
         return value
 
     def _fail(self, reason):
-        self.fault = reason
-        self._pose_mutation = None
-        self._pause_transition = None
-        self.pending_ack = None
-        self._freeze_after_first_policy_admission = False
-        self.admission_state = LocalTrainingSafetyInput.ADMISSION_INHIBITED
+        with self.lock:
+            self.fault = reason
+            self._pose_mutation = None
+            self._pause_transition = None
+            self.pending_ack = None
+            self._freeze_after_first_policy_admission = False
+            self.admission_state = LocalTrainingSafetyInput.ADMISSION_INHIBITED
+            self._admission_context_revision += 1
         self.emit('INGRESS_FAULT', {'reason': reason, 'steady_ns': self.now()})
         raise ValueError(reason)
 
@@ -234,7 +243,8 @@ class LocalTrainingIngress:
     def bind_lifecycle(self, msg: SafetyLifecycleState):
         if not isinstance(msg, SafetyLifecycleState) or msg.header.frame_id != 'b2_training_arena':
             self._fail('invalid actual lifecycle message')
-        with self._safety_publication_lock, self.lock:
+        with self.lock:
+            self._admission_context_revision += 1
             raw = copy.deepcopy(msg)
             if self.lifecycle is not None:
                 if raw.sequence < self.lifecycle.sequence:
@@ -268,7 +278,8 @@ class LocalTrainingIngress:
             p['position_drift_sigma_m_per_tick'], p['yaw_drift_sigma_rad_per_tick'],
             p['linear_velocity_noise_sigma_mps'], p['yaw_rate_noise_sigma_radps'],
             p['noise_delay_samples'], p['noise_dropout_probability'])
-        with self._safety_publication_lock, self.lock:
+        with self.lock:
+            self._admission_context_revision += 1
             self.scan_reset_stamp_ns = self.ros_now()
             self.noise_port.reset(seed, noise)
             self._noise_ready = True
@@ -277,7 +288,7 @@ class LocalTrainingIngress:
             self._clear_physics_pair_index()
             self.safety_states.clear()
             self._last_join_iteration = 0
-            self.emit('EMULATOR_RESET', {'seed': seed, 'steady_ns': self.now()})
+        self.emit('EMULATOR_RESET', {'seed': seed, 'steady_ns': self.now()})
 
     def reset_pairing_epoch_after_r07b_rollback(self, status, *, received_ns,
             rollback_observed, expected_fault_flags):
@@ -377,20 +388,21 @@ class LocalTrainingIngress:
         return req, res
 
     def confirm_observation0(self, ack):
-        with self._safety_publication_lock, self.lock:
+        with self.lock:
             req, _ = self._check_ack(ack, Control.Request.OP_CONFIRM_OBSERVATION0)
             if (req.selected_zero_final_publisher_instance_id != self.final_publisher_id
                     or req.selected_zero_final_publish_sequence == 0
                     or req.adjacent_boundary_final_publish_sequence <= req.selected_zero_final_publish_sequence):
                 self._fail('observation0 publication proof identity missing')
             self.observation0_ack = ack
+            self._admission_context_revision += 1
 
     def arm_pending(self, ack, *, publish_admission=True, freeze_after_first=False):
         if type(publish_admission) is not bool:
             raise TypeError('publish_admission must be bool')
         if type(freeze_after_first) is not bool:
             raise TypeError('freeze_after_first must be bool')
-        with self._safety_publication_lock, self.lock:
+        with self.lock:
             req, res = self._check_ack(ack, Control.Request.OP_BIND_PENDING_STEP)
             if self.observation0_ack is None or not any(res.pending_admission_token):
                 self._fail('pending admission lacks observation0/token')
@@ -402,13 +414,15 @@ class LocalTrainingIngress:
                     or stamp_ns(req.action_barrier_stamp) <= stamp_ns(self.lifecycle.barrier_stamp)):
                 self._fail('pending step binding differs from B1 identity/barrier')
             self.pending_ack = ack
+            self._admission_context_revision += 1
             self.admission_state = LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
             self.admission_publication_enabled = publish_admission
             self._freeze_after_first_policy_admission = publish_admission and freeze_after_first
             self.frozen_policy_admission_sequence = None
 
     def inhibit(self, *, zero_only=False):
-        with self._safety_publication_lock, self.lock:
+        with self.lock:
+            self._admission_context_revision += 1
             self.pending_ack = None
             self._freeze_after_first_policy_admission = False
             self.admission_state = (LocalTrainingSafetyInput.ADMISSION_ZERO_ONLY if zero_only
@@ -416,14 +430,38 @@ class LocalTrainingIngress:
             self.admission_publication_enabled = True
 
     def pause_admission_publication(self):
-        with self._safety_publication_lock, self.lock:
+        with self.lock:
+            self._admission_context_revision += 1
             self.admission_publication_enabled = False
 
-    def resume_admission_publication(self):
-        with self._safety_publication_lock, self.lock:
+    def resume_admission_publication(self, *, expected_token=None,
+            expected_sample_sequence=None, require_disabled=False):
+        """Resume only the still-bound POLICY publication context atomically."""
+        with self.lock:
             if (self.pending_ack is None
                     or self.admission_state != LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN):
                 self._fail('cannot resume admission publication without a bound pending POLICY step')
+            if (expected_token is not None and bytes(
+                    self.pending_ack.response.pending_admission_token) != bytes(expected_token)):
+                raise RuntimeError('pending admission token changed before stream resume')
+            if (expected_sample_sequence is not None and
+                    self.last_published_sample_sequence != expected_sample_sequence):
+                raise RuntimeError('last published admission sample changed before stream resume')
+            if require_disabled and self.admission_publication_enabled:
+                raise RuntimeError('admission publication was already resumed')
+            self._admission_context_revision += 1
+            self.admission_publication_enabled = True
+            return self.pending_ack
+
+    def resume_fixture_inhibited_admission(self):
+        """Enable measurement refresh only for an unchanged inhibited fixture."""
+        with self.lock:
+            if (self.pending_ack is not None or
+                    self.admission_state != LocalTrainingSafetyInput.ADMISSION_INHIBITED):
+                raise RuntimeError(
+                    'R09b fixture requires inhibited admission without a pending token')
+            self._freeze_after_first_policy_admission = False
+            self._admission_context_revision += 1
             self.admission_publication_enabled = True
 
     def on_ground_truth(self, msg, *, received_steady_ns=None):
@@ -539,6 +577,26 @@ class LocalTrainingIngress:
             return sample
 
     def _publish_safety(self, sample, deferred_events=None, deferred_publications=None):
+        # Runner call sites may submit an already collected sample outside the
+        # GroundTruth callback. Capture the complete admission context and
+        # revision under the same state lock used by revoke/reset.
+        own_events = deferred_events is None
+        event_buffer = [] if own_events else deferred_events
+        prepared = [] if deferred_publications is None else deferred_publications
+        flush_after_release = deferred_publications is None
+        with self.lock:
+            result = self._prepare_admission_publication(
+                sample, deferred_events=event_buffer,
+                deferred_publications=prepared)
+        if own_events:
+            for event, facts in event_buffer:
+                self.emit(event, facts)
+        if flush_after_release:
+            self._flush_safety_publications(prepared)
+        return result
+
+    def _prepare_admission_publication(self, sample, deferred_events=None,
+            deferred_publications=None):
         emit_event = (self.emit if deferred_events is None else
             lambda event, facts: deferred_events.append((event, facts)))
         if self.fault or self.lifecycle is None:
@@ -606,29 +664,50 @@ class LocalTrainingIngress:
             msg.observation0_final_publish_sequence = proof.selected_zero_final_publish_sequence
         if deferred_publications is not None:
             deferred_publications.append((msg, lifecycle_identity(sample.lifecycle),
-                sample.received_steady_ns, pending is not None))
-            return
-        LocalTrainingIngress._publish_safety_message(self, msg, sample, pending, emit_event)
+                sample.received_steady_ns, pending is not None,
+                self._admission_context_revision))
 
     def _flush_safety_publications(self, publications):
-        for msg, lifecycle, received_ns, had_pending in publications:
-            # Serialize and publish outside the shared physics-ingress lock.
-            # Revoke/reset methods take the same publication lock, so when
-            # they return no older context can still be published afterward.
+        for msg, lifecycle, received_ns, had_pending, prepared_revision in publications:
+            # Serialize and write producer evidence without holding the state
+            # lock. A slow evidence sink therefore cannot hold revocation.
+            # Revalidate after the sink returns and linearize the final publish
+            # under the same lock used by fault/inhibit/lifecycle/reset writers.
+            pending_at_build = None
+            with self.lock:
+                if had_pending:
+                    pending_at_build = self.pending_ack
+            attempt_id = f"{lifecycle}:{prepared_revision}:{msg.sample_sequence}"
+            self.emit('ADMISSION_BUILT', {
+                'publication_attempt_id':attempt_id,
+                'sample_sequence':msg.sample_sequence,
+                'source_ros_ns':stamp_ns(msg.header.stamp),
+                'sample_received_ns':received_ns,
+                'ack_observed_ns':pending_at_build.observed_steady_ns
+                    if pending_at_build else None,
+                'steady_ns':self.now(),
+                'message_cdr_hex':serialize_message(msg).hex()})
             stale_facts = None
-            with self._safety_publication_lock:
-                with self.lock:
-                    if (self.fault or self.lifecycle is None
-                            or lifecycle_identity(self.lifecycle) != lifecycle
-                            or not self.admission_publication_enabled
-                            or msg.admission_state != self.admission_state
-                            or (had_pending and (self.pending_ack is None
-                                or bytes(self.pending_ack.response.pending_admission_token)
-                                    != bytes(msg.admission_token)
-                                or self.observation0_ack is None
-                                or self.observation0_ack.request.selected_zero_final_publish_sequence
-                                    != msg.observation0_final_publish_sequence))):
-                        continue
+            suppressed_facts = None
+            frozen_facts = None
+            with self.lock:
+                context_valid = not (self.fault or self.lifecycle is None
+                    or lifecycle_identity(self.lifecycle) != lifecycle
+                    or self._admission_context_revision != prepared_revision
+                    or not self.admission_publication_enabled
+                    or msg.admission_state != self.admission_state
+                    or (had_pending and (self.pending_ack is None
+                        or bytes(self.pending_ack.response.pending_admission_token)
+                            != bytes(msg.admission_token)
+                        or self.observation0_ack is None
+                        or self.observation0_ack.request.selected_zero_final_publish_sequence
+                            != msg.observation0_final_publish_sequence)))
+                if not context_valid:
+                    suppressed_facts = {
+                        'publication_attempt_id':attempt_id,
+                        'sample_sequence':msg.sample_sequence,
+                        'reason':'admission context changed before publication'}
+                else:
                     pending = self.pending_ack if had_pending else None
                     now_ros_ns, now_steady_ns = self.ros_now(), self.now()
                     max_age_ns = self.profile['odometry_max_age_ms'] * 1_000_000
@@ -643,6 +722,7 @@ class LocalTrainingIngress:
                         if str(error) != 'input exceeds ROS or local steady receive age':
                             raise
                         stale_facts = {
+                            'publication_attempt_id':attempt_id,
                             'reason':'sample became stale while waiting for Safety publication',
                             'admission_state':self.admission_state,
                             'source_ros_ns':stamp_ns(msg.header.stamp),
@@ -652,44 +732,41 @@ class LocalTrainingIngress:
                             'now_steady_ns':now_steady_ns,
                             'steady_age_ns':now_steady_ns-received_ns,
                             'max_age_ns':max_age_ns}
-                    sample = type('_PendingSafetySample', (), {
-                        'received_steady_ns':received_ns,
-                        'lifecycle':copy.deepcopy(self.lifecycle),
-                        'output':type('_PendingSafetyOutput', (), {
-                            'snapshot':type('_PendingSafetySnapshot', (), {
-                                'timestamp_ns':stamp_ns(msg.header.stamp)})()})()})()
-                if stale_facts is None:
-                    self._publish_safety_message(msg, sample, pending, self.emit)
+                    if stale_facts is None:
+                        # Publication begins here while holding the same lock
+                        # as revoke/reset. A completed revoke cannot be followed
+                        # by an older message escaping this linearization point.
+                        self.publish(msg)
+                        self.last_published_admission_state = msg.admission_state
+                        self.last_published_sample_sequence = msg.sample_sequence
+                        if (msg.admission_state ==
+                                LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
+                                and self._freeze_after_first_policy_admission):
+                            self.admission_publication_enabled = False
+                            self._freeze_after_first_policy_admission = False
+                            self.frozen_policy_admission_sequence = msg.sample_sequence
+                            frozen_facts = {
+                                'sample_sequence':msg.sample_sequence,
+                                'source_ros_ns':stamp_ns(msg.header.stamp),
+                                'ack_observed_ns':pending.observed_steady_ns,
+                                'steady_ns':self.now(),
+                                'lifecycle':lifecycle}
+            if suppressed_facts is not None:
+                self.emit('ADMISSION_PUBLICATION_SUPPRESSED', suppressed_facts)
             if stale_facts is not None:
                 self.emit('ADMISSION_SAMPLE_REJECTED', stale_facts)
+            if suppressed_facts is None and stale_facts is None:
+                self.emit('ADMISSION_PUBLISHED', {
+                    'publication_attempt_id':attempt_id,
+                    'sample_sequence':msg.sample_sequence,
+                    'steady_ns':self.now()})
+                if frozen_facts is not None:
+                    self.emit('ADMISSION_PUBLICATION_FROZEN', frozen_facts)
 
     def _publish_safety_message(self, msg, sample, pending, emit_event):
-        emit_event('ADMISSION_BUILT', {'sample_sequence': msg.sample_sequence,
-            'source_ros_ns': stamp_ns(msg.header.stamp),
-            'sample_received_ns': sample.received_steady_ns,
-            'ack_observed_ns': pending.observed_steady_ns if pending else None,
-            'steady_ns': self.now(), 'message_cdr_hex': serialize_message(msg).hex()})
-        self.publish(msg)
-        self.last_published_admission_state = msg.admission_state
-        self.last_published_sample_sequence = msg.sample_sequence
-        emit_event('ADMISSION_PUBLISHED', {'sample_sequence': msg.sample_sequence, 'steady_ns': self.now()})
-        if (msg.admission_state == LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
-                and getattr(self, '_freeze_after_first_policy_admission', False)):
-            # Freeze under the ingress lock on the exact first eligible sample.
-            # A worker-side poll can otherwise observe a later sample after the
-            # producer has already advanced the watermark, delaying its Safety
-            # callback inside the unchanged native receipt watchdog window.
-            with self.lock:
-                self.admission_publication_enabled = False
-                self._freeze_after_first_policy_admission = False
-                self.frozen_policy_admission_sequence = msg.sample_sequence
-            emit_event('ADMISSION_PUBLICATION_FROZEN', {
-                'sample_sequence': msg.sample_sequence,
-                'source_ros_ns': stamp_ns(msg.header.stamp),
-                'ack_observed_ns': pending.observed_steady_ns,
-                'steady_ns': self.now(),
-                'lifecycle': lifecycle_identity(sample.lifecycle),
-            })
+        self._flush_safety_publications([(
+            msg, lifecycle_identity(sample.lifecycle), sample.received_steady_ns,
+            pending is not None, self._admission_context_revision)])
 
     def on_backend(self, msg, *, received_steady_ns=None):
         pair_evidence = []

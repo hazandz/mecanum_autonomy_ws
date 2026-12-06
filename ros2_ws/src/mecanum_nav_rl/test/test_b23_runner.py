@@ -3751,16 +3751,21 @@ def test_r09b_waits_for_post_restore_clear_scan_and_applied_zero_before_pending_
 def test_r09b_fixture_refreshes_only_inhibited_admission():
     from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput
     io, _clock = worker()
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import LocalTrainingIngress
     calls = []
     io.ingress = NS(lock=threading.RLock(), pending_ack=None,
         admission_state=LocalTrainingSafetyInput.ADMISSION_INHIBITED,
-        inhibit=lambda: calls.append('refresh_inhibited'))
+        admission_publication_enabled=False, _freeze_after_first_policy_admission=False,
+        _admission_context_revision=0)
+    io.ingress.resume_fixture_inhibited_admission = (
+        LocalTrainingIngress.resume_fixture_inhibited_admission.__get__(io.ingress))
     io.resume_r09b_fixture_inhibited_admission()
-    assert calls == ['refresh_inhibited']
+    assert io.ingress.admission_publication_enabled
+    assert io.ingress._admission_context_revision == 1
     io.ingress.pending_ack = object()
     with pytest.raises(RuntimeError, match='inhibited'):
         io.resume_r09b_fixture_inhibited_admission()
-    assert calls == ['refresh_inhibited']
+    assert io.ingress._admission_context_revision == 1
 
 
 def test_r09b_fixture_pose_waits_for_current_receipt_keyed_zero_application():
@@ -5250,6 +5255,8 @@ def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingres
     stale._last_join_iteration = 36
     stale.physics_pairs = deque()
     stale.now, stale.emit = lambda: 14, lambda *_args: None
+    stale.lock = threading.RLock()
+    stale._admission_context_revision = 0
     stale._pose_mutation = stale._pause_transition = stale.pending_ack = None
     stale.admission_state = 1
     with pytest.raises(ValueError, match='physics iteration missing or gap at exact oracle/status join'):
@@ -8386,6 +8393,15 @@ def test_r02e_resumes_fresh_admission_only_after_exact_native_acceptance():
     token = bytes([0x52]) * 16
     resumed = []
     events = []
+    def resume_admission_publication(*, expected_token=None,
+            expected_sample_sequence=None, require_disabled=False):
+        if bytes(expected_token) != bytes(ingress.pending_ack.response.pending_admission_token):
+            raise RuntimeError('pending admission token changed before stream resume')
+        assert expected_sample_sequence == 44 and require_disabled
+        resumed.append(True)
+        ingress.admission_publication_enabled = True
+        return ingress.pending_ack
+
     ingress = SimpleNamespace(
         lock=threading.RLock(),
         pending_ack=NS(response=NS(pending_admission_token=token),
@@ -8393,8 +8409,7 @@ def test_r02e_resumes_fresh_admission_only_after_exact_native_acceptance():
         admission_state=LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN,
         admission_publication_enabled=False,
         last_published_sample_sequence=44,
-        resume_admission_publication=lambda: (resumed.append(True),
-            setattr(ingress, 'admission_publication_enabled', True)),
+        resume_admission_publication=resume_admission_publication,
     )
     io = SimpleNamespace(ingress=ingress, now=lambda: 1234,
         emit=lambda event, facts: events.append((event, facts)))
@@ -8420,7 +8435,7 @@ def test_r02e_resumes_fresh_admission_only_after_exact_native_acceptance():
             TrainingWorkerIO.resume_r02e_admission_after_acceptance(io,
                 acceptance=changed, fresh_sample_sequence=44,
                 pending_token=token, step_index=2, transition_id='step-two')
-    with pytest.raises(RuntimeError, match='pending admission changed'):
+    with pytest.raises(RuntimeError, match='pending admission token changed'):
         TrainingWorkerIO.resume_r02e_admission_after_acceptance(io,
             acceptance=acceptance, fresh_sample_sequence=44,
             pending_token=bytes([0x53])*16, step_index=2,
@@ -10787,10 +10802,10 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
             value.ingress.last_published_admission_state = LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
     value.ingress.arm_pending = arm
     admission_resumed = [False]
-    def resume_admission_publication():
+    def resume_admission_publication(**kwargs):
         admission_resumed[0] = True
         history.append(('admission_resume', clock.ns,
-            value.ingress.last_published_sample_sequence))
+            value.ingress.last_published_sample_sequence, kwargs))
     value.ingress.resume_admission_publication = resume_admission_publication
     admission_delivery_phase = [0]
     def publish(envelope):
@@ -11166,6 +11181,10 @@ def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
     io.ingress.identity = NS(session_id='session-1', config_hash='a'*64,
         coordinator_ingress_instance_id=9)
     io.ingress.profile = {'odometry_max_age_ms':500}
+    io.ingress.fault = None
+    io.ingress._admission_context_revision = 0
+    io.ingress._freeze_after_first_policy_admission = False
+    io.ingress.frozen_policy_admission_sequence = None
     io.ingress.now = clock.now
     io.ingress.ros_now = clock.now
     io.ingress._sample_sequence = 30
@@ -11176,6 +11195,10 @@ def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
         selected_zero_final_publish_sequence=11))
     io.ingress.publish = io._publish_safety_input
     io.ingress.emit = io.emit
+    io.ingress._prepare_admission_publication = (
+        LocalTrainingIngress._prepare_admission_publication.__get__(io.ingress))
+    io.ingress._flush_safety_publications = (
+        LocalTrainingIngress._flush_safety_publications.__get__(io.ingress))
     io.ingress._publish_safety = LocalTrainingIngress._publish_safety.__get__(io.ingress)
 
     async def freeze_closing_old_slot(*, deadline_ns):
@@ -11185,6 +11208,7 @@ def test_r02e_old_token_sample_is_built_after_close_before_new_bind():
         io.ingress.pending_ack = None
         io.ingress.admission_state = LocalTrainingSafetyInput.ADMISSION_INHIBITED
         io.ingress.admission_publication_enabled = False
+        io.ingress._admission_context_revision += 1
         io.ingress.last_published_sample_sequence = 30
         io.ingress.last_published_admission_state = LocalTrainingSafetyInput.ADMISSION_INHIBITED
 
@@ -11856,7 +11880,10 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
     from rclpy.serialization import serialize_message
 
     worker = object.__new__(TrainingWorkerIO)
-    worker.now = lambda:214_932_994_749_365
+    # This fixture translates real system-clock DDS receive stamps into the
+    # callback's monotonic domain; keep the callback monotonic origin later
+    # than the synthetic queue age.
+    worker.now = lambda:10**18
     worker.ros_now = lambda:2_210_000_000
     worker.emit = lambda event, facts:events.append((event, facts))
     worker._last_dds_publication_sequences = {}

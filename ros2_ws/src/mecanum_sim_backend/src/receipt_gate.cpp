@@ -146,6 +146,16 @@ GateResult ReceiptGate::ConsumeNext(std::int64_t now_ros_ns,
   }
   if (now_steady_ns - item.receive_steady_ns > binding_.max_steady_age_ns)
     return Fault("stale_receipt");
+  // Once anchored, both global publication order and the SAFE_STOP source
+  // counter are part of the receipt contract. Check them before allowing a
+  // future-stamped SAFE_STOP to wait for /clock catch-up; otherwise a gap can
+  // remain pending and suppress the independent steady watchdog.
+  if (anchored_ && r.key.publish_sequence != watermark_ + 1)
+    return Fault("final_publication_sequence_gap");
+  if (anchored_ && r.source == 4 &&
+      r.source_instance_id == binding_.safe_stop_source_instance_id &&
+      r.sequence != binding_.next_safe_stop_sequence)
+    return Fault("safe_stop_source_sequence_gap");
   if (now_ros_ns < r.stamp_ns)
   {
     // The ROS clock bridge can publish the just-completed Gazebo step before
@@ -154,9 +164,8 @@ GateResult ReceiptGate::ConsumeNext(std::int64_t now_ros_ns,
     // Other future-dated receipts still fault closed.
     const bool safe_stop_sequence_valid =
         r.sequence == binding_.next_safe_stop_sequence;
-    const bool final_sequence_valid = r.key.publish_sequence > watermark_ &&
-        (anchored_ || !require_contiguous_anchor_ ||
-         r.key.publish_sequence == watermark_ + 1);
+    const bool final_sequence_valid = anchored_ || !require_contiguous_anchor_ ||
+        r.key.publish_sequence == watermark_ + 1;
     const bool valid_future_safe_stop = r.source == 4 && IsZero(r) &&
         r.source_instance_id == binding_.safe_stop_source_instance_id &&
         safe_stop_sequence_valid &&
@@ -341,14 +350,12 @@ bool ReceiptGate::HasFreshQueuedSafeStop(
   {
     const auto &receipt = item.facts;
     std::string reason;
-    const bool publication_gap = receipt.key.publish_sequence > expected_publish_sequence;
     if (!ValidPayload(receipt, reason) || receipt.source != 4 ||
         receipt.source_instance_id != binding_.safe_stop_source_instance_id ||
-        receipt.sequence < expected_source_sequence ||
-        (receipt.sequence > expected_source_sequence && !publication_gap) ||
+        receipt.sequence != expected_source_sequence ||
         receipt.step_index != 0 ||
         !receipt.transition_id.empty() || !IsZero(receipt) ||
-        receipt.key.publish_sequence < expected_publish_sequence ||
+        receipt.key.publish_sequence != expected_publish_sequence ||
         (previous_stamp_ns && receipt.stamp_ns < *previous_stamp_ns) ||
         item.receive_steady_ns <= previous_receive_steady_ns ||
         item.receive_steady_ns > now_steady_ns)
