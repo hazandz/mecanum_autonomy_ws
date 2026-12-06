@@ -73,6 +73,58 @@ def test_r02b_one_shot_uses_real_paused_ingress_and_revoke(source):
     assert not f.sent
 
 
+@pytest.mark.parametrize('replace_ack', [False, True])
+def test_r02e_resume_checks_same_ack_after_real_enqueue_wait(source, replace_ack):
+    import asyncio
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    f = source
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
+    ack = f.ack(Control.Request.OP_BIND_PENDING_STEP, 2)
+    f.ingress.arm_pending(ack, publish_admission=False)
+    held = LocalTrainingSafetyInput()
+    held.sample_sequence = 11
+    held.episode_generation, held.reset_epoch, held.runtime_generation = 1, 2, 3
+    held.admission_token = [1] * 16
+    worker = object.__new__(TrainingWorkerIO)
+    worker.ingress = f.ingress
+    worker._held_safety_input = held
+    worker.safety_publisher = NS(publish=f.sent.append)
+    worker.now = lambda: f.clock.steady
+    worker.ros_now = lambda: f.clock.ros
+    worker.deadline_ns = f.clock.steady + 100_000_000
+    worker.last_clock_ns = f.clock.ros
+    worker.last_clock_advance_ns = f.clock.steady
+    worker.stop_requested = False
+    worker.abort_requested = None
+    worker.pump_error = None
+    worker.expected_paused = False
+    worker.emit = lambda *_: None
+    worker.descriptor = {'session_id':'b23-test', 'backend_instance_id':22,
+        'coordinator_ingress_instance_id':11}
+    rows = []
+    worker.read_native_r02e_rows = lambda: rows
+    async def pause(_seconds):
+        f.advance(1_000_000)
+        if replace_ack:
+            f.ingress.pending_ack = f.ack(Control.Request.OP_BIND_PENDING_STEP, 3)
+        rows.append({'kind':'B23_SAFETY_INPUT_ENQUEUED', 'fields':{
+            'session':'b23-test','backend':'22','ingress':'11',
+            'sample':'11','receive_ns':str(f.clock.steady)}})
+    worker.pause = pause
+    if replace_ack:
+        with pytest.raises(RuntimeError, match='pending context changed'):
+            asyncio.run(worker.release_r02e_prebind_input_before_admission(
+                held_sample=held, ack=ack, deadline_ns=worker.deadline_ns))
+        assert f.ingress.pending_ack is not ack
+        assert not f.ingress.admission_publication_enabled
+    else:
+        asyncio.run(worker.release_r02e_prebind_input_before_admission(
+            held_sample=held, ack=ack, deadline_ns=worker.deadline_ns))
+        assert f.ingress.admission_publication_enabled
+    assert f.sent[-1] is held
+
+
 @pytest.fixture
 def source():
     root = Path(__file__).resolve().parents[4]

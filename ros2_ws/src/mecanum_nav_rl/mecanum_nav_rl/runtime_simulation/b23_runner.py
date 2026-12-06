@@ -4909,7 +4909,7 @@ def r02c_safe_stop_receipt_view_from_ledgers(io, receipt, stop):
                 receipt.final_command.angular.z))):
         raise RuntimeError('R02c SAFE_STOP receipt identity is not pinned')
 
-    rows = _ledger_rows(io.descriptor['run_root'], 'final-events.jsonl')
+    rows = complete_jsonl_rows(Path(io.descriptor['run_root']) / 'final-events.jsonl')
     publications = []
     for row in rows:
         facts = row.get('facts', {})
@@ -4949,14 +4949,18 @@ def r02c_safe_stop_receipt_view_from_ledgers(io, receipt, stop):
             or raw_receipt.final_command.angular.z != receipt.final_command.angular.z):
         raise RuntimeError('R02c publisher SAFE_STOP bytes differ from selected receipt')
 
-    native_rows = _ledger_rows(io.descriptor['run_root'], 'native-events.jsonl')
+    native_path = Path(io.descriptor['run_root']) / 'native-events.jsonl'
+    if not native_path.exists():
+        return None
+    native_rows = complete_jsonl_rows(native_path)
     receives = [row for row in native_rows
         if row.get('kind') == 'B23_SAFE_STOP_RECEIPT_INGRESS'
         and row.get('run_id') == io.descriptor.get('run_id')
         and row.get('invocation_id') == io.descriptor.get('invocation_id')
         and row.get('fields', {}).get('publisher') == str(io.final.publisher_instance_id)
         and row.get('fields', {}).get('key') == str(receipt.final_publish_sequence)
-        and row.get('fields', {}).get('source_sequence') == str(receipt.sequence)]
+        and row.get('fields', {}).get('source_sequence') == str(receipt.sequence)
+        and row.get('fields', {}).get('stamp_ns') == str(stamp_ns(receipt.header.stamp))]
     if len(receives) != 1:
         return None
     received_ns = native_safe_stop_receive_ns(receives[0].get('fields'))
@@ -5340,7 +5344,7 @@ def r02g_published_safe_stop_from_ledger(io, stop):
             or type(stop.sequence) is not int or stop.sequence <= 0
             or type(stop.source_instance_id) is not int or stop.source_instance_id <= 0):
         raise RuntimeError('R02g ledger lookup requires a pinned SAFE_STOP output identity')
-    rows = _ledger_rows(io.descriptor['run_root'], 'final-events.jsonl')
+    rows = complete_jsonl_rows(Path(io.descriptor['run_root']) / 'final-events.jsonl')
     matches = []
     for row in rows:
         facts = row.get('facts', {})
@@ -5387,6 +5391,36 @@ def r02g_published_safe_stop_from_ledger(io, stop):
             or receipt.step_index != 0 or receipt.transition_id):
         raise RuntimeError('R02g publisher ledger receipt differs from the pinned SAFE_STOP identity')
     return receipt
+
+
+def r02c_published_safe_stop_for_policy(io, policy_receipt):
+    """Select the raw final publication immediately following the held POLICY."""
+    from rclpy.serialization import deserialize_message
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import lifecycle_identity
+    key = policy_receipt.final_publish_sequence + 1
+    if not (Path(io.descriptor['run_root']) / 'final-events.jsonl').exists():
+        return None
+    rows = [row for row in complete_jsonl_rows(Path(io.descriptor['run_root']) / 'final-events.jsonl')
+        if row.get('event') == 'FINAL_PUBLISHED'
+        and row.get('run_id') == io.descriptor.get('run_id')
+        and row.get('invocation_id') == io.descriptor.get('invocation_id')
+        and row.get('facts', {}).get('publisher_instance_id') == io.final.publisher_instance_id
+        and row.get('facts', {}).get('publish_sequence') == key]
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise RuntimeError('R02c duplicate final publication key')
+    try:
+        receipt = deserialize_message(bytes.fromhex(rows[0]['facts']['receipt_cdr_hex']),
+            FinalIssuedCommandReceipt)
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError('R02c invalid final publication receipt') from error
+    checked = r02g_published_safe_stop_from_ledger(io, receipt)
+    if (checked is None or checked.final_publish_sequence != key
+            or lifecycle_identity(checked) != lifecycle_identity(io.ingress.lifecycle)):
+        raise RuntimeError('R02c final publication identity mismatch')
+    return checked
 
 
 def r02g_resolve_safe_stop_publication(io, stop):
@@ -7573,13 +7607,17 @@ class TrainingWorkerIO:
     async def release_r02e_prebind_input_before_admission(self, *, held_sample,
             ack, deadline_ns):
         """Enqueue the old-token sample at native before allowing fresh samples."""
+        from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput
         held_sequence = held_sample.sample_sequence
+        bound_token = bytes(ack.response.pending_admission_token)
         if held_sample is not self._held_safety_input:
             raise RuntimeError('R02e release does not match the held sample')
-        if bytes(held_sample.admission_token) == bytes(ack.response.pending_admission_token):
+        if bytes(held_sample.admission_token) == bound_token:
             raise RuntimeError('R02e test sample unexpectedly has the current slot token')
         with self.ingress.lock:
             if (self.ingress.pending_ack is not ack or self.ingress.fault
+                    or bytes(ack.response.pending_admission_token) != bound_token
+                    or self.ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
                     or self.ingress.admission_publication_enabled
                     or self.now() >= deadline_ns):
                 raise RuntimeError('R02e pending bind changed before release')
@@ -7601,7 +7639,21 @@ class TrainingWorkerIO:
             'steady_ns': self.now()})
         native_row = await self.wait_r02e_native_input_enqueued(
             sample_sequence=held_sequence, deadline_ns=deadline_ns)
-        self.ingress.resume_admission_publication()
+        with self.ingress.lock:
+            lifecycle = self.ingress.lifecycle
+            if (self.ingress.pending_ack is not ack or self.ingress.fault
+                    or bytes(ack.response.pending_admission_token) != bound_token
+                    or self.ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_POLICY_OPEN
+                    or self.ingress.admission_publication_enabled
+                    or self.now() >= deadline_ns or lifecycle is None
+                    or (held_sample.episode_generation, held_sample.reset_epoch,
+                        held_sample.runtime_generation) !=
+                       (lifecycle.episode_generation, lifecycle.reset_epoch,
+                        lifecycle.runtime_generation)):
+                raise RuntimeError('R02e pending context changed before admission resume')
+            self.ingress.resume_admission_publication(
+                expected_token=bound_token,
+                require_disabled=True)
         self.emit('R02E_PREBIND_ENQUEUED_BEFORE_FRESH_PUBLICATION', {
             'sample_sequence': held_sequence,
             'native_receive_ns': int(native_row['fields']['receive_ns']),
@@ -12619,31 +12671,16 @@ class TrainingWorkerIO:
                 await self.until(released_row, deadline_ns=deadline,
                     phase='R02c held POLICY receipt released by SAFE_STOP',
                     expected_native_fault_flags=expected_gap_faults)
-                from mecanum_nav_rl_interfaces.msg import CommandEnvelope
-                stop = await self.until(lambda: self.safety.local_training.last_output
-                    if self.safety.local_training.last_output is not None
-                    and self.safety.local_training.last_output.source
-                        == CommandEnvelope.SOURCE_SAFE_STOP
-                    and self.safety.local_training.last_output.sequence
-                        > safe_stop_sequence_before_close else None,
-                    deadline_ns=deadline, phase='R02c SAFE_STOP output after POLICY close',
-                    expected_native_fault_flags=expected_gap_faults)
-                safe_stop_publication = await self.until(lambda:
-                    r02g_resolve_safe_stop_publication(self, stop),
+                safe_stop_receipt = await self.until(lambda:
+                    r02c_published_safe_stop_for_policy(self, policy_receipt),
                     deadline_ns=deadline, phase='R02c exact SAFE_STOP receipt',
                     expected_native_fault_flags=expected_gap_faults)
-                safe_stop_receipt = safe_stop_publication['receipt']
-                if safe_stop_publication['evidence_source'] == 'publisher_raw_ledger':
-                    self.emit('R02C_RECEIPT_BOUND_FROM_PUBLISHER_LEDGER', {
-                        'safe_stop_sequence':stop.sequence,
-                        'final_publish_sequence':safe_stop_receipt.final_publish_sequence,
-                        'steady_ns':self.now()})
                 safe_stop_receipt_view = await self.until(lambda:
-                    r02c_safe_stop_receipt_view_from_ledgers(self, safe_stop_receipt, stop),
+                    r02c_safe_stop_receipt_view_from_ledgers(self, safe_stop_receipt, safe_stop_receipt),
                     deadline_ns=deadline, phase='R02c native SAFE_STOP receipt binding',
                     expected_native_fault_flags=expected_gap_faults)
                 self.emit('R02C_SAFE_STOP_RECEIPT_BINDING_PINNED', {
-                    'safe_stop_sequence':stop.sequence,
+                    'safe_stop_sequence':safe_stop_receipt.sequence,
                     'final_publish_sequence':safe_stop_receipt_view.final_publish_sequence,
                     'native_received_ns':safe_stop_receipt_view.received_steady_ns,
                     'steady_ns':self.now()})

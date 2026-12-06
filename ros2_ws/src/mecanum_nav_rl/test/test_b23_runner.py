@@ -5846,7 +5846,7 @@ def test_r02c_recovers_safe_stop_application_when_worker_receipt_callback_is_coa
     (tmp_path/'native-events.jsonl').write_text(json.dumps({
         'run_id':'R02C-LEDGER','invocation_id':'inv-1',
         'kind':'B23_SAFE_STOP_RECEIPT_INGRESS',
-        'fields':{'publisher':'55','key':'54','source_sequence':'51','receive_ns':'950'}})+'\n')
+        'fields':{'publisher':'55','key':'54','source_sequence':'51','stamp_ns':'2000000000','receive_ns':'950'}})+'\n')
     stop=NS(SOURCE_SAFE_STOP=CommandEnvelope.SOURCE_SAFE_STOP,
         source=CommandEnvelope.SOURCE_SAFE_STOP,sequence=51,source_instance_id=801)
     seen=[]
@@ -5906,7 +5906,7 @@ def test_r02c_pins_file_evidence_once_then_joins_late_exact_native_status(tmp_pa
     (tmp_path/'native-events.jsonl').write_text(json.dumps({
         'run_id':'R02C-LATE-STATUS','invocation_id':'inv-late',
         'kind':'B23_SAFE_STOP_RECEIPT_INGRESS',
-        'fields':{'publisher':'55','key':'54','source_sequence':'51','receive_ns':'950'}})+'\n')
+        'fields':{'publisher':'55','key':'54','source_sequence':'51','stamp_ns':'2000000000','receive_ns':'950'}})+'\n')
     stop=NS(SOURCE_SAFE_STOP=CommandEnvelope.SOURCE_SAFE_STOP,
         source=CommandEnvelope.SOURCE_SAFE_STOP,sequence=51,source_instance_id=801)
 
@@ -8579,7 +8579,7 @@ def test_r02e_publishes_held_input_then_waits_for_bound_enqueue_before_resume(tm
     value.safety_publisher = NS(publish=lambda message: history.append(('publish', message.sample_sequence)))
     value.ingress = NS(fault=None, backend_state=None,
         backend_received_ns=clock.ns,
-        resume_admission_publication=lambda: history.append(('resume', clock.ns)))
+        resume_admission_publication=lambda **kwargs: history.append(('resume', clock.ns)))
     identity = {'session':'session-1','backend':'22','ingress':'11'}
     row = {'kind':'B23_SAFETY_INPUT_ENQUEUED','fields':{**identity,
         'sample':'10','receive_ns':'123456'}}
@@ -8595,6 +8595,7 @@ def test_r02e_publishes_held_input_then_waits_for_bound_enqueue_before_resume(tm
     value.ingress.lock = threading.RLock()
     value.ingress.pending_ack = ack
     value.ingress.admission_publication_enabled = False
+    value.ingress.admission_state = 2
     value.ingress.lifecycle = NS(episode_generation=1, reset_epoch=2, runtime_generation=3)
 
     result = asyncio.run(value.release_r02e_prebind_input_before_admission(
@@ -8604,6 +8605,38 @@ def test_r02e_publishes_held_input_then_waits_for_bound_enqueue_before_resume(tm
     assert [entry[0] for entry in history] == [
         'publish', 'R02E_PREBIND_SAFETY_INPUT_RELEASED_AFTER_BIND',
         'resume', 'R02E_PREBIND_ENQUEUED_BEFORE_FRESH_PUBLICATION']
+
+
+def test_r02c_selects_final_key_not_latest_safety_output(tmp_path):
+    from mecanum_nav_rl.runtime_simulation import b23_runner as module
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+    from rclpy.serialization import serialize_message
+    receipt = FinalIssuedCommandReceipt()
+    receipt.header.frame_id = 'base_link'
+    receipt.header.stamp.nanosec = 100
+    receipt.source = receipt.SOURCE_SAFE_STOP
+    receipt.source_instance_id, receipt.sequence = 44, 7
+    receipt.final_publisher_instance_id, receipt.final_publish_sequence = 55, 53
+    receipt.episode_generation, receipt.reset_epoch, receipt.runtime_generation = 1, 2, 3
+    facts = {'publisher_instance_id':55, 'publish_sequence':53,
+        'source_instance_id':44, 'source_sequence':7, 'identity':[1,2,3],
+        'steady_ns':90, 'receipt_cdr_hex':serialize_message(receipt).hex()}
+    path=tmp_path/'final-events.jsonl'
+    path.write_text(json.dumps({'event':'FINAL_PUBLISHED','run_id':'run',
+        'invocation_id':'inv','facts':facts})+'\n')
+    io=NS(descriptor={'run_root':str(tmp_path),'run_id':'run','invocation_id':'inv'},
+        final=NS(publisher_instance_id=55),
+        ingress=NS(lifecycle=NS(episode_generation=1,reset_epoch=2,runtime_generation=3)))
+    selected=module.r02c_published_safe_stop_for_policy(io, NS(final_publish_sequence=52))
+    assert selected.final_publish_sequence == 53 and selected.sequence == 7
+    io.ingress.lifecycle.runtime_generation = 4
+    with pytest.raises(RuntimeError, match='identity mismatch'):
+        module.r02c_published_safe_stop_for_policy(io, NS(final_publish_sequence=52))
+    io.ingress.lifecycle.runtime_generation = 3
+    facts['publish_sequence']=54
+    path.write_text(json.dumps({'event':'FINAL_PUBLISHED','run_id':'run',
+        'invocation_id':'inv','facts':facts})+'\n')
+    assert module.r02c_published_safe_stop_for_policy(io, NS(final_publish_sequence=52)) is None
 
 
 def test_r02c_wait_accepts_only_expected_fault_until_gap_evidence_arrives():
@@ -13676,6 +13709,59 @@ def test_r02c_expected_fault_before_gap_then_verdict(tmp_path):
     with pytest.raises(RuntimeError,match='B1 commit'):
         verify_r02c_safe_stop_close(io,step_index=1,policy_receipt=policy,
             safe_stop_receipt=stop,safe_stop_receipt_view=view)
+
+
+def test_r02c_wait_pins_k_plus_one_when_safety_already_advanced(tmp_path):
+    from mecanum_nav_rl.runtime_simulation import b23_runner as module
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+    from rclpy.serialization import serialize_message
+    io, policy, _, _, state = _r02c_gap_close_fixture(tmp_path)
+    native = tmp_path/'native-events.jsonl'
+    rows = native.read_text().splitlines()
+    native.write_text('\n'.join(rows[:2])+'\n')
+    receipt = FinalIssuedCommandReceipt()
+    receipt.header.frame_id = 'base_link'
+    receipt.header.stamp.sec = 2
+    receipt.source = receipt.SOURCE_SAFE_STOP
+    receipt.source_instance_id, receipt.sequence = 44, 4
+    receipt.final_publisher_instance_id, receipt.final_publish_sequence = 81, 53
+    receipt.episode_generation, receipt.reset_epoch, receipt.runtime_generation = 1, 2, 3
+    final_row = {'event':'FINAL_PUBLISHED','run_id':'R02C-TEST','invocation_id':'inv-1',
+        'facts':{'identity':[1,2,3], 'publisher_instance_id':81, 'publish_sequence':53,
+            'source_instance_id':44,'source_sequence':4,'steady_ns':200,
+            'receipt_cdr_hex':serialize_message(receipt).hex()}}
+    ingress_row = {'kind':'B23_SAFE_STOP_RECEIPT_INGRESS','run_id':'R02C-TEST',
+        'invocation_id':'inv-1','fields':{'publisher':'81','key':'53',
+        'source_sequence':'4','stamp_ns':'2000000000','receive_ns':'250'}}
+    io.descriptor['run_root'] = str(tmp_path)
+    io.final = NS(publisher_instance_id=81)
+    io.ingress.lifecycle = NS(episode_generation=1,reset_epoch=2,runtime_generation=3)
+    io.ingress.identity = NS(session_id='session',config_hash='a'*64)
+    io.safety = NS(local_training=NS(last_output=NS(sequence=5)))
+    worker_io, clock = worker()
+    worker_io.ros_now = clock.now
+    worker_io.deadline_ns = clock.ns + 100_000_000
+    worker_io.last_clock_ns = clock.ns
+    worker_io.last_clock_advance_ns = clock.ns
+    worker_io.expected_paused = False
+    worker_io.ingress = NS(fault=None, backend_state=state)
+    async def deliver(seconds):
+        await clock.pause(seconds)
+        (tmp_path/'final-events.jsonl').write_text(json.dumps(final_row)+'\n')
+        native.write_text('\n'.join(rows[:2]+[json.dumps(ingress_row),rows[2]])+'\n')
+    worker_io.pause = deliver
+    async def exercise():
+        selected = await worker_io.until(lambda: module.r02c_published_safe_stop_for_policy(io, policy),
+            deadline_ns=clock.ns+10_000_000, phase='R02c publication', expected_native_fault_flags=6)
+        view = await worker_io.until(lambda: module.r02c_safe_stop_receipt_view_from_ledgers(io, selected, selected),
+            deadline_ns=clock.ns+10_000_000, phase='R02c ingress', expected_native_fault_flags=6)
+        return selected, module.verify_r02c_safe_stop_close(io, step_index=1,
+            policy_receipt=policy, safe_stop_receipt=selected, safe_stop_receipt_view=view,
+            safe_stop_fault={'state':state,'received_ns':301})
+    selected, result = asyncio.run(exercise())
+    assert io.safety.local_training.last_output.sequence == 5
+    assert selected.final_publish_sequence == 53 and selected.sequence == 4
+    assert result['native_gap_reason'] == 'final_publication_sequence_gap'
 
 
 def test_r02c_gap_close_uses_captured_fault_status_without_relookup(tmp_path):
