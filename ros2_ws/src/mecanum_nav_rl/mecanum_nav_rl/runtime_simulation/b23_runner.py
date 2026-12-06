@@ -7409,17 +7409,45 @@ class TrainingWorkerIO:
                 or not math.isfinite(poll_interval_s)):
             raise ValueError('worker polling interval must be finite and positive')
         deadline_ns = min(deadline_ns, self.deadline_ns)
+        profile_reset = phase == 'fresh reset physics pair'
+        if profile_reset:
+            import time
+            profile_start = self.now()
+            cpu_start = time.thread_time_ns()
+            check_ns = predicate_ns = pause_ns = polls = 0
         while self.now() < deadline_ns:
+            if profile_reset:
+                stage_start = self.now()
             self.check(expected_native_fault_flags=expected_native_fault_flags)
+            if profile_reset:
+                stage_end = self.now()
+                check_ns += stage_end - stage_start
+                stage_start = stage_end
             value = predicate()
+            if profile_reset:
+                stage_end = self.now()
+                predicate_ns += stage_end - stage_start
+                polls += 1
             if value:
                 if self.now() >= deadline_ns:
                     raise TimeoutError(phase + ': observation completed late')
+                if profile_reset:
+                    self.emit('RESET_PHYSICS_JOIN_PROFILE', {
+                        'started_ns':profile_start, 'completed_ns':self.now(),
+                        'thread_cpu_ns':time.thread_time_ns()-cpu_start,
+                        'check_ns':check_ns, 'predicate_ns':predicate_ns,
+                        'pause_ns':pause_ns, 'polls':polls,
+                        'iteration':value.iteration,
+                    })
                 return value
             before = self.now()
             duration = min(poll_interval_s, max(0., (deadline_ns - before) / 1e9))
             if duration > 0:
+                if profile_reset:
+                    pause_start = self.now()
                 await self.pause(duration)
+                if profile_reset:
+                    pause_ns += self.now() - pause_start
                 if self.now() <= before:
                     raise RuntimeError('worker pause did not advance monotonic clock')
         raise TimeoutError(phase + ': deadline expired')

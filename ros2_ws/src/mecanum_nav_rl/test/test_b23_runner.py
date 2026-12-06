@@ -12746,6 +12746,10 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
     for row in timing:
         assert (row['join_started_ns']<=row['join_completed_ns']
             <=row['decode_completed_ns']<=row['clearance_completed_ns']<=row['steady_ns'])
+    profiles=[facts for name,facts in value.events if name=='RESET_PHYSICS_JOIN_PROFILE']
+    assert [row['iteration'] for row in profiles]==list(range(11,33))
+    assert all(row['polls']>=1 and row['check_ns']>=0 and row['predicate_ns']>=0
+        and row['pause_ns']>=0 and row['thread_cpu_ns']>=0 for row in profiles)
 
 
 def test_reset_measurements_do_not_fall_back_to_stale_pairs_if_fresh_pair_absent():
