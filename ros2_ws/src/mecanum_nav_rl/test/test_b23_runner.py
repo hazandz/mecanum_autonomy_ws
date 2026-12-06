@@ -570,39 +570,46 @@ def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
     original=sys.getswitchinterval()
     async def exercise():
         observed=[]
+        owner=NS(_reset_emit_trace_state='prior')
         class Adapter:
             async def execute_async(self, **kwargs):
                 observed.append((kwargs,sys.getswitchinterval()))
+                assert owner._reset_emit_trace_state['remaining']==32
                 await asyncio.sleep(0)
                 return 'facts'
         assert await runner_module.execute_reset_with_bounded_thread_handoff(
-            Adapter(), target='exact')=='facts'
+            Adapter(), trace_owner=owner, target='exact')=='facts'
         assert observed==[({'target':'exact'},0.001)]
         assert sys.getswitchinterval()==original
+        assert owner._reset_emit_trace_state=='prior'
 
         class Broken:
             async def execute_async(self, **_kwargs):
                 assert sys.getswitchinterval()==0.001
                 raise RuntimeError('reset failed')
         with pytest.raises(RuntimeError,match='reset failed'):
-            await runner_module.execute_reset_with_bounded_thread_handoff(Broken())
+            await runner_module.execute_reset_with_bounded_thread_handoff(Broken(),trace_owner=owner)
         assert sys.getswitchinterval()==original
+        assert owner._reset_emit_trace_state=='prior'
 
         entered=asyncio.Event()
         class Blocked:
             async def execute_async(self, **_kwargs):
                 entered.set()
                 await asyncio.Event().wait()
-        task=asyncio.create_task(runner_module.execute_reset_with_bounded_thread_handoff(Blocked()))
+        task=asyncio.create_task(runner_module.execute_reset_with_bounded_thread_handoff(Blocked(),trace_owner=owner))
         await entered.wait()
+        active_trace=owner._reset_emit_trace_state
         with pytest.raises(RuntimeError,match='concurrent reset handoff'):
-            await runner_module.execute_reset_with_bounded_thread_handoff(Adapter())
+            await runner_module.execute_reset_with_bounded_thread_handoff(Adapter(),trace_owner=owner)
+        assert owner._reset_emit_trace_state is active_trace
         assert sys.getswitchinterval()==0.001
         task.cancel()
         with pytest.raises(asyncio.CancelledError): await task
         assert sys.getswitchinterval()==original
+        assert owner._reset_emit_trace_state=='prior'
         with runner_module.bounded_worker_thread_handoff():
-            assert await runner_module.execute_reset_with_bounded_thread_handoff(Adapter())=='facts'
+            assert await runner_module.execute_reset_with_bounded_thread_handoff(Adapter(),trace_owner=owner)=='facts'
             assert sys.getswitchinterval()==0.001
         assert sys.getswitchinterval()==original
     asyncio.run(exercise())
@@ -1372,6 +1379,26 @@ def test_worker_emit_profiles_slow_presink_lock_work_after_release():
     assert diagnostic['event_name']=='SAFETY_REJECTED'
     assert diagnostic['lock_work_ns']>20_000_000
     assert diagnostic['sink_wall_ns']<diagnostic['lock_work_ns']
+
+
+def test_reset_emit_diagnostic_budget_is_bounded_across_threads():
+    calls=[]
+    worker=object.__new__(TrainingWorkerIO)
+    worker._emit_lock=threading.RLock()
+    worker.events=[]; worker._accepted_policy_event_keys=set()
+    worker._reset_emit_trace_state={'lock':threading.Lock(),'remaining':2}
+    def sink(name,facts):
+        if name=='ORIGINAL': threading.Event().wait(.003)
+        calls.append((name,facts))
+    worker._event_sink=sink
+    threads=[threading.Thread(target=worker._emit,args=('ORIGINAL',{'index':i})) for i in range(4)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(1)
+    assert not any(thread.is_alive() for thread in threads)
+    assert sorted(f['index'] for name,f in calls if name=='ORIGINAL')==list(range(4))
+    diagnostics=[f for name,f in calls if name=='B23_WORKER_EVENT_BLOCK']
+    assert len(diagnostics)==2 and all(f['threshold_ns']==2_000_000 for f in diagnostics)
+    assert worker._reset_emit_trace_state['remaining']==0
 
 
 def test_queued_run_evidence_preserves_order_and_does_not_wait_for_blocked_sink():

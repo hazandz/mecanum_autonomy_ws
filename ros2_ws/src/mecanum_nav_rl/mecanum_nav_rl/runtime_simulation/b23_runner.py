@@ -1368,15 +1368,27 @@ def bounded_worker_thread_handoff(interval_s=0.001):
 _RESET_HANDOFF_LOCK = threading.Lock()
 
 
-async def execute_reset_with_bounded_thread_handoff(adapter, **kwargs):
+async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None, **kwargs):
     """Bound worker thread handoff during the unchanged reset transaction."""
     if not _RESET_HANDOFF_LOCK.acquire(blocking=False):
         raise RuntimeError('concurrent reset handoff is not permitted')
+    missing = object()
+    prior_trace = missing
     try:
+        if trace_owner is not None:
+            prior_trace = getattr(trace_owner, '_reset_emit_trace_state', missing)
+            trace_owner._reset_emit_trace_state = {'lock':threading.Lock(), 'remaining':32}
         with bounded_worker_thread_handoff():
             return await adapter.execute_async(**kwargs)
     finally:
-        _RESET_HANDOFF_LOCK.release()
+        try:
+            if trace_owner is not None:
+                if prior_trace is missing:
+                    trace_owner.__dict__.pop('_reset_emit_trace_state', None)
+                else:
+                    trace_owner._reset_emit_trace_state = prior_trace
+        finally:
+            _RESET_HANDOFF_LOCK.release()
 
 
 def ingress_physics_pair_snapshot(ingress):
@@ -6229,7 +6241,15 @@ class TrainingWorkerIO:
                 sink_wall_ns = sink_completed_ns - sink_started_ns
                 lock_wait_ns = lock_acquired_ns - lock_started_ns
                 lock_work_ns = sink_completed_ns - lock_acquired_ns
-                if max(sink_wall_ns, lock_wait_ns, lock_work_ns) > 20_000_000:
+                maximum = max(sink_wall_ns, lock_wait_ns, lock_work_ns)
+                threshold_ns = 20_000_000
+                trace_state = getattr(self, '_reset_emit_trace_state', None)
+                if maximum > 2_000_000 and maximum <= threshold_ns and trace_state is not None:
+                    with trace_state['lock']:
+                        if trace_state['remaining'] > 0:
+                            trace_state['remaining'] -= 1
+                            threshold_ns = 2_000_000
+                if maximum > threshold_ns:
                     # Write outside _emit_lock so the diagnostic does not extend
                     # the same critical section it is measuring.
                     try:
@@ -6244,7 +6264,7 @@ class TrainingWorkerIO:
                             'sink_thread_cpu_ns':sink_cpu_completed_ns-sink_cpu_started_ns,
                             'sink_non_cpu_wait_lower_bound_ns':max(0, sink_wall_ns-
                                 (sink_cpu_completed_ns-sink_cpu_started_ns)),
-                            'threshold_ns':20_000_000,
+                            'threshold_ns':threshold_ns,
                             'observed_ns':time.monotonic_ns()})
                     except BaseException:
                         # A diagnostic write must not replace the event's
@@ -9512,7 +9532,7 @@ class TrainingWorkerIO:
                 self.emit('B23_R06B_FAULT_ARMED', {'after_reset_buffer_clear':True,
                     'reset_scan_stamp_ns':self.ingress.scan_reset_stamp_ns,'steady_ns':self.now()})
         try:
-            facts = await execute_reset_with_bounded_thread_handoff(adapter, target=target,
+            facts = await execute_reset_with_bounded_thread_handoff(adapter, trace_owner=self, target=target,
             measured_standstill=self.measurements(deadline_ns=deadline, after_iteration=before),
             applied_zero_receipt=w1, reset_emulator_and_buffers=reset_buffers,
             reset_deadline=deadline / 1e9, paused_hold_s=paused_hold_s,
