@@ -4938,7 +4938,11 @@ def r02c_safe_stop_receipt_view_from_ledgers(io, receipt, stop):
     except (TypeError, ValueError) as error:
         raise RuntimeError('R02c publisher SAFE_STOP bytes are invalid') from error
     receipt_identity = lifecycle_identity(receipt)
-    if (bytes.fromhex(raw_hex) != serialize_message(receipt)
+    # CDR alignment padding can be non-deterministic on reserialization.
+    # Compare every decoded ROS field while retaining the original raw record;
+    # publisher and native ingress are joined separately by their pinned keys.
+    if (len(bytes.fromhex(raw_hex)) != len(serialize_message(receipt))
+            or raw_receipt != receipt
             or raw_receipt.source != receipt.source
             or raw_receipt.sequence != receipt.sequence
             or raw_receipt.source_instance_id != receipt.source_instance_id
@@ -9228,9 +9232,12 @@ class TrainingWorkerIO:
             'discarded_pair_count': len(pre_window_pairs),
             'steady_ns': self.now(),
         })
+        previous_yield_ns = None
         while self.now() < deadline_ns:
+            join_started_ns = self.now()
             pair = await self.until(lambda: next((value for value in ingress_physics_pair_snapshot(self.ingress)
                 if value.iteration > last), None), deadline_ns=deadline_ns, phase='fresh reset physics pair')
+            join_completed_ns = self.now()
             # A physics pair may be completed after this scan even though its
             # oracle half was received before the scan. This occurs when the
             # backend status callback is the later half of the join. Such a
@@ -9256,7 +9263,9 @@ class TrainingWorkerIO:
             status = deserialize_message(pair.backend_bytes, SimulationContactState)
             pose, twist = oracle.pose.pose, oracle.twist.twist
             roll, pitch, yaw = quaternion_rpy(pose.orientation)
+            decode_completed_ns = self.now()
             clearance = self.scan_clearance(now_ros_ns=self.ros_now(), now_steady_ns=self.now())
+            clearance_completed_ns = self.now()
             sample = ResetMeasurement(pair.iteration, pair.stamp_ns, pose.position.x, pose.position.y,
                 pose.position.z, roll, pitch, yaw, (twist.linear.x, twist.linear.y, twist.linear.z),
                 (twist.angular.x, twist.angular.y, twist.angular.z),
@@ -9276,14 +9285,19 @@ class TrainingWorkerIO:
                     'after_iteration':int(after_iteration), 'steady_ns':self.now(),
                     'reason':'packet-pinned fault omits one exact post-reset measurement'})
                 continue
+            emitted_ns = self.now()
             self.emit('RESET_MEASUREMENT', {'iteration': sample.iteration, 'stamp_ns': sample.stamp_ns,
                 'position_xyz': [sample.x_m, sample.y_m, sample.z_m], 'rpy': [roll, pitch, yaw],
                 'linear_xyz': list(sample.linear_xyz_mps), 'angular_xyz': list(sample.angular_xyz_radps),
                 'clearance_m': clearance, 'contact_healthy': sample.contact_healthy,
                 'contact_active': sample.contact_active, 'backend_received_ns': sample.receive_steady_ns,
-                'oracle_received_ns': sample.oracle_receive_steady_ns, 'steady_ns': self.now()})
+                'oracle_received_ns': sample.oracle_receive_steady_ns, 'steady_ns': emitted_ns,
+                'previous_yield_ns':previous_yield_ns, 'join_started_ns':join_started_ns,
+                'join_completed_ns':join_completed_ns, 'decode_completed_ns':decode_completed_ns,
+                'clearance_completed_ns':clearance_completed_ns})
             if 'omit_one_settle_physics_iteration' in getattr(self, 'fault_hooks', ()) and fault['active']:
                 fault['yielded'] = True
+            previous_yield_ns = self.now()
             yield sample
         raise TimeoutError('reset measurement stream deadline expired')
 

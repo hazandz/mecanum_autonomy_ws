@@ -630,7 +630,7 @@ def test_backend_safe_stop_ingress_log_flows_through_collector_to_r08_join(
         native_reader, tmp_path):
     from mecanum_nav_rl.runtime_simulation.b23_runner import RunEvidence
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
-    from rclpy.serialization import serialize_message
+    from rclpy.serialization import serialize_message, deserialize_message
     value, path, _record = native_reader
     log_line = (
         'B23_SAFE_STOP_RECEIPT_INGRESS publisher=55 key=12 source_sequence=7 '
@@ -670,10 +670,17 @@ def test_backend_safe_stop_ingress_log_flows_through_collector_to_r08_join(
         receipt.episode_generation = 1
         receipt.reset_epoch = 2
         receipt.runtime_generation = 3
+        raw_cdr=bytearray(serialize_message(receipt))
+        # CDR alignment padding is not part of the ROS message. Retain the
+        # publisher's exact bytes while proving that reserialization need not
+        # reproduce the same padding bytes.
+        raw_cdr[58]^=0xA5
+        raw_cdr[59]^=0x5A
+        assert deserialize_message(bytes(raw_cdr),FinalIssuedCommandReceipt)==receipt
         (tmp_path/'final-events.jsonl').write_text(json.dumps({
             'run_id':'B23_TEST','invocation_id':'inv-1','event':'FINAL_PUBLISHED',
             'facts':{'identity':[1,2,3],'publisher_instance_id':55,
-                'publish_sequence':12,'receipt_cdr_hex':serialize_message(receipt).hex(),
+                'publish_sequence':12,'receipt_cdr_hex':bytes(raw_cdr).hex(),
                 'source_instance_id':801,'source_sequence':7,'steady_ns':399000000,
                 'receipt_publish_started_steady_ns':398999999}})+'\n')
         stop = NS(source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=7,
@@ -687,6 +694,21 @@ def test_backend_safe_stop_ingress_log_flows_through_collector_to_r08_join(
         assert view.final_publish_sequence == 12
         assert view.source_sequence == 7
         assert view.received_steady_ns == 400000000
+        import copy
+        altered=copy.deepcopy(receipt)
+        altered.final_command.angular.x=0.25
+        with pytest.raises(RuntimeError,match='bytes differ'):
+            runner_module.r02c_safe_stop_receipt_view_from_ledgers(io,altered,stop)
+        altered=copy.deepcopy(receipt)
+        altered.header.stamp.nanosec+=1
+        with pytest.raises(RuntimeError,match='bytes differ'):
+            runner_module.r02c_safe_stop_receipt_view_from_ledgers(io,altered,stop)
+        record=json.loads((tmp_path/'final-events.jsonl').read_text())
+        for malformed in (bytes(raw_cdr)+b'\x00', bytes(raw_cdr)[:-1]):
+            record['facts']['receipt_cdr_hex']=malformed.hex()
+            (tmp_path/'final-events.jsonl').write_text(json.dumps(record)+'\n')
+            with pytest.raises((RuntimeError,ValueError)):
+                runner_module.r02c_safe_stop_receipt_view_from_ledgers(io,receipt,stop)
     finally:
         sink.close()
 
@@ -12644,7 +12666,14 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
         profile={'scan_max_age_ms':250,'reset_footprint_clearance_expansion_m':0.0},scans={})
     value.events=[]
     value.emit=lambda event,facts:value.events.append((event,facts))
-    value.scan_clearance=lambda **_kwargs:2.0  # TF/scan geometry is an I/O boundary here.
+    clearance_delays=[]
+    def scan_clearance(**_kwargs):
+        # Exercise the production diagnostic without changing the sample.
+        if not clearance_delays:
+            clearance_delays.append(clock.steady)
+            clock.steady+=12_000_000
+        return 2.0
+    value.scan_clearance=scan_clearance
 
     def pair(iteration, stamp_ns, received_ns, *, oracle_received_ns=None):
         oracle=Odometry(); oracle.header.frame_id='world'; oracle.child_frame_id='base_link'
@@ -12685,6 +12714,8 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
         async for sample in value.measurements(
                 deadline_ns=value.deadline_ns,after_iteration=0):
             samples.append(sample)
+            if len(samples)==1:
+                clock.steady+=3_000_000
             if len(samples)==21: break
         return samples
 
@@ -12706,6 +12737,15 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
     assert discarded[0]['backend_received_steady_ns']>scan.received_steady_ns
     assert discarded[0]['scan_received_steady_ns']==scan.received_steady_ns
     assert discarded[0]['steady_ns']==discarded[0]['backend_received_steady_ns']
+    timing=[facts for name,facts in value.events if name=='RESET_MEASUREMENT']
+    assert len(timing)==21
+    assert timing[0]['iteration']==12
+    assert timing[0]['clearance_completed_ns']-timing[0]['decode_completed_ns']==12_000_000
+    assert timing[0]['previous_yield_ns'] is None
+    assert timing[1]['join_started_ns']-timing[1]['previous_yield_ns']==3_000_000
+    for row in timing:
+        assert (row['join_started_ns']<=row['join_completed_ns']
+            <=row['decode_completed_ns']<=row['clearance_completed_ns']<=row['steady_ns'])
 
 
 def test_reset_measurements_do_not_fall_back_to_stale_pairs_if_fresh_pair_absent():
