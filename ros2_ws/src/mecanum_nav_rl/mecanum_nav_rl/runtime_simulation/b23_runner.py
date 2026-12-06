@@ -1387,6 +1387,30 @@ def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile):
     return pairs
 
 
+def first_post_scan_physics_pair(pairs, *, last, scan_received_ns, now_ns, emit,
+                                 check, deadline_ns):
+    """Advance only over already-ineligible pre-scan pairs in this snapshot."""
+    for pair in pairs:
+        if pair.iteration <= last:
+            continue
+        check()
+        if now_ns() >= deadline_ns:
+            raise TimeoutError('fresh reset physics pair: observation completed late')
+        received = pair.oracle_received_steady_ns
+        if type(received) is int and received < scan_received_ns:
+            last = pair.iteration
+            emit('RESET_PRE_SCAN_ORACLE_PAIR_DISCARDED', {
+                'iteration':int(pair.iteration), 'stamp_ns':int(pair.stamp_ns),
+                'oracle_received_steady_ns':int(received),
+                'backend_received_steady_ns':int(pair.backend_received_steady_ns),
+                'scan_received_steady_ns':int(scan_received_ns),
+                'steady_ns':int(now_ns()),
+            })
+            continue
+        return pair, last
+    return None, last
+
+
 def ingress_receipt_state_snapshot(ingress):
     """Copy receipt views and their raw CDR map under one callback lock."""
     lock = getattr(ingress, 'lock', None)
@@ -9293,11 +9317,17 @@ class TrainingWorkerIO:
         })
         previous_yield_ns = None
         snapshot_profile = {}
+        def next_pair():
+            nonlocal last
+            pairs = reset_physics_pair_snapshot(
+                self.ingress, now_ns=self.now, emit=self.emit, profile=snapshot_profile)
+            pair, last = first_post_scan_physics_pair(pairs, last=last,
+                scan_received_ns=reset_scan.received_steady_ns, now_ns=self.now, emit=self.emit,
+                check=self.check, deadline_ns=min(deadline_ns, self.deadline_ns))
+            return pair
         while self.now() < deadline_ns:
             join_started_ns = self.now()
-            pair = await self.until(lambda: next((value for value in reset_physics_pair_snapshot(
-                self.ingress, now_ns=self.now, emit=self.emit, profile=snapshot_profile)
-                if value.iteration > last), None), deadline_ns=deadline_ns, phase='fresh reset physics pair')
+            pair = await self.until(next_pair, deadline_ns=deadline_ns, phase='fresh reset physics pair')
             join_completed_ns = self.now()
             # A physics pair may be completed after this scan even though its
             # oracle half was received before the scan. This occurs when the
@@ -9307,19 +9337,6 @@ class TrainingWorkerIO:
             # sample). Keep the reset deadline, exact timestamp join and all
             # freshness limits unchanged; advance only past this identified
             # pre-window pair and wait for the next pair.
-            oracle_received_ns = pair.oracle_received_steady_ns
-            if (type(oracle_received_ns) is int
-                    and oracle_received_ns < reset_scan.received_steady_ns):
-                last = pair.iteration
-                self.emit('RESET_PRE_SCAN_ORACLE_PAIR_DISCARDED', {
-                    'iteration': int(pair.iteration),
-                    'stamp_ns': int(pair.stamp_ns),
-                    'oracle_received_steady_ns': int(oracle_received_ns),
-                    'backend_received_steady_ns': int(pair.backend_received_steady_ns),
-                    'scan_received_steady_ns': int(reset_scan.received_steady_ns),
-                    'steady_ns': int(self.now()),
-                })
-                continue
             oracle = deserialize_message(pair.oracle_bytes, Odometry)
             status = deserialize_message(pair.backend_bytes, SimulationContactState)
             pose, twist = oracle.pose.pose, oracle.twist.twist

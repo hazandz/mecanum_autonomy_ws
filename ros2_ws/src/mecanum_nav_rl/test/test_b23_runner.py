@@ -12695,6 +12695,41 @@ def test_reset_physics_snapshot_profiles_busy_lock_and_releases_on_error(monkeyp
     assert not ingress.lock.held
 
 
+def test_reset_prescan_batch_never_skips_first_eligible_or_invalid_pair():
+    from collections import deque
+    pairs=deque(NS(iteration=i,stamp_ns=i*10,oracle_received_steady_ns=99,
+        backend_received_steady_ns=98) for i in range(1,8))
+    events=[]
+    snapshot=tuple(pairs)
+    # A pair received after the snapshot remains visible to the next poll.
+    first=NS(iteration=8,stamp_ns=80,oracle_received_steady_ns=100,
+        backend_received_steady_ns=100)
+    pairs.append(first)
+    find=lambda data,last:runner_module.first_post_scan_physics_pair(data,last=last,
+        scan_received_ns=100,now_ns=lambda:101,emit=lambda name,facts:events.append((name,facts)),
+        check=lambda:None,deadline_ns=200)
+    selected,last=find(snapshot,0)
+    assert selected is None and last==7
+    assert [facts['iteration'] for _,facts in events]==list(range(1,8))
+    later=NS(iteration=9,stamp_ns=90,oracle_received_steady_ns=101,
+        backend_received_steady_ns=101)
+    pairs.append(later)
+    selected,last=find(tuple(pairs),last)
+    assert selected is first and last==7
+    # Invalid receive metadata is passed to the validator, never discarded.
+    invalid=NS(iteration=8,stamp_ns=80,oracle_received_steady_ns=None,
+        backend_received_steady_ns=100)
+    selected,last=find((invalid,later),7)
+    assert selected is invalid and last==7
+    with pytest.raises(TimeoutError,match='observation completed late'):
+        runner_module.first_post_scan_physics_pair((first,),last=7,scan_received_ns=100,
+            now_ns=lambda:200,emit=lambda *_:None,check=lambda:None,deadline_ns=200)
+    with pytest.raises(RuntimeError,match='stop requested'):
+        runner_module.first_post_scan_physics_pair((first,),last=7,scan_received_ns=100,
+            now_ns=lambda:101,emit=lambda *_:None,
+            check=lambda:(_ for _ in ()).throw(RuntimeError('stop requested')),deadline_ns=200)
+
+
 def test_reset_measurements_wait_for_scan_with_original_deadline():
     value, clock=worker()
     value.ingress.scans={}
@@ -12711,7 +12746,8 @@ def test_reset_measurements_wait_for_scan_with_original_deadline():
     assert clock.ns==1_005_000_000
 
 
-def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog():
+@pytest.mark.parametrize('pre_scan_count', [1, 7])
+def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog(pre_scan_count):
     from nav_msgs.msg import Odometry
     from mecanum_nav_rl_interfaces.msg import SimulationContactState
     from rclpy.serialization import serialize_message
@@ -12768,11 +12804,13 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
     async def pause(seconds):
         clock.steady+=round(seconds*1_000_000_000)
         clock.ros+=round(seconds*1_000_000_000)
-        if len(produced)<22:
-            index=len(produced)
+        count = pre_scan_count + 1 if not produced else 1
+        for _ in range(count):
+            if len(produced)>=pre_scan_count+21: break
+            index = len(produced)
             iteration=11+index
             produced.append(pair(iteration,1_100_000_000+index*10_000_000,clock.steady,
-                oracle_received_ns=(scan.received_steady_ns-1 if index==0 else None)))
+                oracle_received_ns=(scan.received_steady_ns-1 if index<pre_scan_count else None)))
             value.ingress.physics_pairs.append(produced[-1])
     value.pause=pause
 
@@ -12787,17 +12825,18 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
         return samples
 
     samples=asyncio.run(collect())
-    assert [sample.iteration for sample in samples]==list(range(12,33))
+    assert [sample.iteration for sample in samples]==list(range(11+pre_scan_count,32+pre_scan_count))
     assert samples[0].oracle_receive_steady_ns==samples[0].receive_steady_ns
     assert all(clock.steady-s.oracle_receive_steady_ns<=250_000_000 for s in samples)
-    assert [s.stamp_ns for s in samples]==list(range(1_110_000_000,1_320_000_000,10_000_000))
+    assert [s.stamp_ns for s in samples]==list(range(1_100_000_000+pre_scan_count*10_000_000,
+        1_310_000_000+pre_scan_count*10_000_000,10_000_000))
     event=dict(value.events)['RESET_PHYSICS_BASELINE_AFTER_SCAN']
     assert event['scan_stamp_ns']==1_050_000_000
     assert event['latest_pre_window_iteration']==10
     assert event['discarded_pair_count']==10
     discarded=[facts for name,facts in value.events
         if name=='RESET_PRE_SCAN_ORACLE_PAIR_DISCARDED']
-    assert len(discarded)==1
+    assert len(discarded)==pre_scan_count
     assert discarded[0]['iteration']==11
     assert discarded[0]['stamp_ns']==1_100_000_000
     assert discarded[0]['oracle_received_steady_ns']==scan.received_steady_ns-1
@@ -12806,7 +12845,7 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
     assert discarded[0]['steady_ns']==discarded[0]['backend_received_steady_ns']
     timing=[facts for name,facts in value.events if name=='RESET_MEASUREMENT']
     assert len(timing)==21
-    assert timing[0]['iteration']==12
+    assert timing[0]['iteration']==11+pre_scan_count
     assert timing[0]['clearance_completed_ns']-timing[0]['decode_completed_ns']==12_000_000
     assert timing[0]['previous_yield_ns'] is None
     assert timing[1]['join_started_ns']-timing[1]['previous_yield_ns']==3_000_000
@@ -12814,7 +12853,7 @@ def test_reset_measurements_start_after_fresh_scan_watermark_not_stale_backlog()
         assert (row['join_started_ns']<=row['join_completed_ns']
             <=row['decode_completed_ns']<=row['clearance_completed_ns']<=row['steady_ns'])
     profiles=[facts for name,facts in value.events if name=='RESET_PHYSICS_JOIN_PROFILE']
-    assert [row['iteration'] for row in profiles]==list(range(11,33))
+    assert [row['iteration'] for row in profiles]==list(range(11+pre_scan_count,32+pre_scan_count))
     assert all(row['polls']>=1 and row['check_ns']>=0 and row['predicate_ns']>=0
         and row['pause_ns']>=0 and row['thread_cpu_ns']>=0 for row in profiles)
 
