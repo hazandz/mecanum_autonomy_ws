@@ -1328,28 +1328,55 @@ def r08_closed_output_matches_zero_witness(output, *, expected_lifecycle,
 
 def commit_b1_with_bounded_thread_handoff(b1, cutoff):
     """Giới hạn thời gian nhường thread chỉ trong B1 commit, rồi khôi phục."""
-    import sys
-    previous = sys.getswitchinterval()
-    try:
-        sys.setswitchinterval(0.001)
+    with bounded_worker_thread_handoff():
         return b1.commit_step(cutoff)
-    finally:
-        sys.setswitchinterval(previous)
+
+
+_HANDOFF_STATE_LOCK = threading.Lock()
+_HANDOFF_USERS = 0
+_HANDOFF_PREVIOUS_INTERVAL = None
+_HANDOFF_ACTIVE_INTERVAL = None
 
 
 @contextlib.contextmanager
 def bounded_worker_thread_handoff(interval_s=0.001):
-    """Bound Python GIL handoff while the R08 worker shares its process with ROS executors."""
+    """Bound process-wide handoff until all overlapping users have exited."""
     import sys
+    global _HANDOFF_USERS, _HANDOFF_PREVIOUS_INTERVAL, _HANDOFF_ACTIVE_INTERVAL
     if (type(interval_s) not in (int, float) or not math.isfinite(interval_s)
             or interval_s <= 0):
         raise ValueError('worker thread handoff interval must be finite and positive')
-    previous = sys.getswitchinterval()
+    with _HANDOFF_STATE_LOCK:
+        previous = sys.getswitchinterval()
+        if _HANDOFF_USERS == 0:
+            sys.setswitchinterval(float(interval_s))
+            _HANDOFF_PREVIOUS_INTERVAL = previous
+            _HANDOFF_ACTIVE_INTERVAL = float(interval_s)
+        elif float(interval_s) != _HANDOFF_ACTIVE_INTERVAL:
+            raise RuntimeError('overlapping handoff intervals differ')
+        _HANDOFF_USERS += 1
     try:
-        sys.setswitchinterval(float(interval_s))
         yield previous
     finally:
-        sys.setswitchinterval(previous)
+        with _HANDOFF_STATE_LOCK:
+            _HANDOFF_USERS -= 1
+            if _HANDOFF_USERS == 0:
+                sys.setswitchinterval(_HANDOFF_PREVIOUS_INTERVAL)
+                _HANDOFF_PREVIOUS_INTERVAL = _HANDOFF_ACTIVE_INTERVAL = None
+
+
+_RESET_HANDOFF_LOCK = threading.Lock()
+
+
+async def execute_reset_with_bounded_thread_handoff(adapter, **kwargs):
+    """Bound worker thread handoff during the unchanged reset transaction."""
+    if not _RESET_HANDOFF_LOCK.acquire(blocking=False):
+        raise RuntimeError('concurrent reset handoff is not permitted')
+    try:
+        with bounded_worker_thread_handoff():
+            return await adapter.execute_async(**kwargs)
+    finally:
+        _RESET_HANDOFF_LOCK.release()
 
 
 def ingress_physics_pair_snapshot(ingress):
@@ -9485,7 +9512,7 @@ class TrainingWorkerIO:
                 self.emit('B23_R06B_FAULT_ARMED', {'after_reset_buffer_clear':True,
                     'reset_scan_stamp_ns':self.ingress.scan_reset_stamp_ns,'steady_ns':self.now()})
         try:
-            facts = await adapter.execute_async(target=target,
+            facts = await execute_reset_with_bounded_thread_handoff(adapter, target=target,
             measured_standstill=self.measurements(deadline_ns=deadline, after_iteration=before),
             applied_zero_receipt=w1, reset_emulator_and_buffers=reset_buffers,
             reset_deadline=deadline / 1e9, paused_hold_s=paused_hold_s,

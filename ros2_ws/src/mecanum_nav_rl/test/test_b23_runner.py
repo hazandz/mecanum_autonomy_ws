@@ -565,6 +565,90 @@ def test_r08_worker_thread_handoff_is_bounded_and_restored():
     assert sys.getswitchinterval() == original
 
 
+def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
+    import sys
+    original=sys.getswitchinterval()
+    async def exercise():
+        observed=[]
+        class Adapter:
+            async def execute_async(self, **kwargs):
+                observed.append((kwargs,sys.getswitchinterval()))
+                await asyncio.sleep(0)
+                return 'facts'
+        assert await runner_module.execute_reset_with_bounded_thread_handoff(
+            Adapter(), target='exact')=='facts'
+        assert observed==[({'target':'exact'},0.001)]
+        assert sys.getswitchinterval()==original
+
+        class Broken:
+            async def execute_async(self, **_kwargs):
+                assert sys.getswitchinterval()==0.001
+                raise RuntimeError('reset failed')
+        with pytest.raises(RuntimeError,match='reset failed'):
+            await runner_module.execute_reset_with_bounded_thread_handoff(Broken())
+        assert sys.getswitchinterval()==original
+
+        entered=asyncio.Event()
+        class Blocked:
+            async def execute_async(self, **_kwargs):
+                entered.set()
+                await asyncio.Event().wait()
+        task=asyncio.create_task(runner_module.execute_reset_with_bounded_thread_handoff(Blocked()))
+        await entered.wait()
+        with pytest.raises(RuntimeError,match='concurrent reset handoff'):
+            await runner_module.execute_reset_with_bounded_thread_handoff(Adapter())
+        assert sys.getswitchinterval()==0.001
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError): await task
+        assert sys.getswitchinterval()==original
+        with runner_module.bounded_worker_thread_handoff():
+            assert await runner_module.execute_reset_with_bounded_thread_handoff(Adapter())=='facts'
+            assert sys.getswitchinterval()==0.001
+        assert sys.getswitchinterval()==original
+    asyncio.run(exercise())
+
+
+def test_reset_policy_handoff_overlap_restores_after_last_exit_in_both_orders():
+    import sys
+    original=sys.getswitchinterval()
+    async def exercise(reset_first):
+        reset_entered=asyncio.Event(); reset_release=asyncio.Event()
+        policy_entered=asyncio.Event(); policy_release=asyncio.Event()
+        class Adapter:
+            async def execute_async(self, **_kwargs):
+                reset_entered.set()
+                await reset_release.wait()
+                return 'reset'
+        async def reset():
+            return await runner_module.execute_reset_with_bounded_thread_handoff(Adapter())
+        async def policy():
+            with runner_module.bounded_worker_thread_handoff():
+                policy_entered.set()
+                await policy_release.wait()
+        if reset_first:
+            reset_task=asyncio.create_task(reset()); await reset_entered.wait()
+            policy_task=asyncio.create_task(policy()); await policy_entered.wait()
+            reset_release.set(); assert await reset_task=='reset'
+            assert sys.getswitchinterval()==.001
+            policy_release.set(); await policy_task
+        else:
+            policy_task=asyncio.create_task(policy()); await policy_entered.wait()
+            reset_task=asyncio.create_task(reset()); await reset_entered.wait()
+            policy_release.set(); await policy_task
+            assert sys.getswitchinterval()==.001
+            reset_task.cancel()
+            with pytest.raises(asyncio.CancelledError): await reset_task
+        assert sys.getswitchinterval()==original
+    asyncio.run(exercise(True))
+    asyncio.run(exercise(False))
+    with runner_module.bounded_worker_thread_handoff():
+        with pytest.raises(RuntimeError,match='intervals differ'):
+            with runner_module.bounded_worker_thread_handoff(.002):
+                pytest.fail('different overlapping intervals must fail closed')
+        assert sys.getswitchinterval()==.001
+    assert sys.getswitchinterval()==original
+
+
 def test_scan_history_snapshot_takes_producer_lock():
     lock = threading.RLock()
     class GuardedScans(dict):

@@ -757,6 +757,27 @@ def test_async_reset_runs_same_d03_validators_and_only_native_pauses():
     assert services.calls[-1][1]['pause'] is False
 
 
+def test_production_reset_handoff_runs_real_adapter_and_restores_interval():
+    import asyncio
+    import sys
+    from mecanum_nav_rl.runtime_simulation.b23_runner import execute_reset_with_bounded_thread_handoff
+    clock, services, pauses = ResetStreamClock(), Services(), []
+    adapter, samples = async_reset_fixture(clock, services, pauses)
+    original = sys.getswitchinterval()
+    observed = []
+    async def measured():
+        async for sample in samples(1, 300_000_000):
+            observed.append(sys.getswitchinterval())
+            yield sample
+    result = asyncio.run(execute_reset_with_bounded_thread_handoff(adapter,
+        target=ResetTarget(0, 0, 0.1, 0), measured_standstill=measured(),
+        applied_zero_receipt=clock.zero, reset_emulator_and_buffers=lambda:None,
+        reset_deadline=clock.now()+15, paused_hold_s=.25))
+    assert observed and all(value == .001 for value in observed)
+    assert result.measurement.iteration == 70 and len(pauses) == 1
+    assert sys.getswitchinterval() == original
+
+
 def test_async_reset_keeps_standstill_tail_fresh_during_delayed_w1():
     import asyncio
     clock, services, pauses = ResetStreamClock(), Services(), []
