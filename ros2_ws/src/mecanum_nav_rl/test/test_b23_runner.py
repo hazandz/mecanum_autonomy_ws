@@ -1257,10 +1257,37 @@ def test_worker_emit_reports_lock_wait_and_sink_delay_without_changing_event():
         assert calls[1][0] == 'B23_WORKER_EVENT_BLOCK'
         assert calls[1][1]['event_name'] == 'SLOW_EVENT'
         assert calls[1][1]['threshold_ns'] == 20_000_000
+        assert calls[1][1]['lock_started_ns'] <= calls[1][1]['lock_acquired_ns']
+        assert calls[1][1]['lock_acquired_ns'] <= calls[1][1]['lock_work_done_ns']
         if delay_sink:
             assert calls[1][1]['sink_wall_ns'] > 20_000_000
         else:
             assert calls[1][1]['lock_wait_ns'] > 20_000_000
+
+
+def test_worker_emit_profiles_slow_presink_lock_work_after_release():
+    class SlowCopy:
+        def __deepcopy__(self, _memo):
+            threading.Event().wait(.03)
+            return 'copied'
+
+    calls=[]
+    worker=object.__new__(TrainingWorkerIO)
+    worker._emit_lock=threading.RLock()
+    worker.events=[]
+    worker._accepted_policy_event_keys=set()
+    def sink(name,facts):
+        if name=='B23_WORKER_EVENT_BLOCK':
+            assert not worker._emit_lock._is_owned()
+        calls.append((name,facts))
+    worker._event_sink=sink
+    worker._emit('SAFETY_REJECTED', {'payload':SlowCopy()})
+    assert worker.events==[('SAFETY_REJECTED', {'payload':'copied'})]
+    diagnostic=calls[-1][1]
+    assert calls[-1][0]=='B23_WORKER_EVENT_BLOCK'
+    assert diagnostic['event_name']=='SAFETY_REJECTED'
+    assert diagnostic['lock_work_ns']>20_000_000
+    assert diagnostic['sink_wall_ns']<diagnostic['lock_work_ns']
 
 
 def test_queued_run_evidence_preserves_order_and_does_not_wait_for_blocked_sink():

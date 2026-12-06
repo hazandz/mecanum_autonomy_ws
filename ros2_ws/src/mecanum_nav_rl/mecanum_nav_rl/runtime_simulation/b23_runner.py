@@ -6175,12 +6175,17 @@ class TrainingWorkerIO:
             if sink_succeeded:
                 sink_wall_ns = sink_completed_ns - sink_started_ns
                 lock_wait_ns = lock_acquired_ns - lock_started_ns
-                if max(sink_wall_ns, lock_wait_ns) > 20_000_000:
+                lock_work_ns = sink_completed_ns - lock_acquired_ns
+                if max(sink_wall_ns, lock_wait_ns, lock_work_ns) > 20_000_000:
                     # Write outside _emit_lock so the diagnostic does not extend
                     # the same critical section it is measuring.
                     try:
                         self._event_sink('B23_WORKER_EVENT_BLOCK', {
                             'event_name':name, 'lock_wait_ns':lock_wait_ns,
+                            'lock_started_ns':lock_started_ns,
+                            'lock_acquired_ns':lock_acquired_ns,
+                            'lock_work_done_ns':sink_completed_ns,
+                            'lock_work_ns':lock_work_ns,
                             'lock_wait_thread_cpu_ns':lock_cpu_acquired_ns-lock_cpu_started_ns,
                             'sink_wall_ns':sink_wall_ns,
                             'sink_thread_cpu_ns':sink_cpu_completed_ns-sink_cpu_started_ns,
