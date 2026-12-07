@@ -12916,7 +12916,7 @@ def test_reset_physics_wait_rechecks_clear_race_thread_wakeup_deadline_and_cance
         io._physics_pair_event=asyncio.Event()
         def produce():
             retained.append(expected)
-            io._notify_physics_pair_waiter()
+            io._notify_physics_pair_waiter(3, 100)
         task=asyncio.create_task(io.until(predicate,deadline_ns=io.deadline_ns,
             phase='fresh reset physics pair'))
         await asyncio.sleep(0)
@@ -12928,6 +12928,7 @@ def test_reset_physics_wait_rechecks_clear_race_thread_wakeup_deadline_and_cance
         assert len(wakes)==1 and wakes[0]['remaining']==0
         assert wakes[0]['records'][0]['wake_id']==1
         wake=wakes[0]['records'][0]
+        assert wake['iteration']==3 and wake['stamp_ns']==100
         assert wake['enqueue_ns'] <= wake['loop_set_ns'] <= wakes[0]['wait_completed_ns']
 
         retained.clear()
@@ -16056,3 +16057,15 @@ def test_freeze_step_keeps_policy_live_until_output_drain(monkeypatch):
         asyncio.run(value.freeze_step_streams(deadline_ns=clock.ns + 1_000_000_000))
     assert calls == [('stream', False), {'step_index':7, 'identity':(1,2,3),
         'last_boundary_ns':0, 'resume_quiesced_selector':True}]
+
+
+def test_reset_validation_trace_is_bounded_and_preserves_pair_identity():
+    io = object.__new__(TrainingWorkerIO)
+    events = []
+    io.emit = lambda event, facts: events.append((event, facts))
+    io._reset_wake_trace_state = {'lock': threading.Lock(), 'validator_remaining': 1}
+    io._trace_reset_validation(NS(iteration=7, stamp_ns=90), 100, 120, False)
+    io._trace_reset_validation(NS(iteration=8, stamp_ns=100), 130, 140, True)
+    assert events == [('RESET_MEASUREMENT_VALIDATION', {
+        'iteration': 7, 'stamp_ns': 90, 'started_ns': 100, 'completed_ns': 120, 'success': False})]
+    assert io._reset_wake_trace_state['validator_remaining'] == 0

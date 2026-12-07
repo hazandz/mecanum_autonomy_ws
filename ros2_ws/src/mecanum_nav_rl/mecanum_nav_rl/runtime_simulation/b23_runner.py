@@ -1385,7 +1385,7 @@ async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None
             trace_owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':32}
             prior_wake_trace = getattr(trace_owner, '_reset_wake_trace_state', missing)
             trace_owner._reset_wake_trace_state = {'lock':threading.Lock(), 'remaining':128,
-                'wait_remaining':128, 'next_id':0, 'records':[]}
+                'wait_remaining':128, 'validator_remaining':128, 'next_id':0, 'records':[]}
             ingress = getattr(trace_owner, 'ingress', None)
             if ingress is not None:
                 prior_pair_trace = getattr(ingress, '_reset_pair_trace_state', missing)
@@ -7662,7 +7662,7 @@ class TrainingWorkerIO:
         self._backend_application_loop.call_soon_threadsafe(
             self._backend_application_event.set)
 
-    def _notify_physics_pair_waiter(self):
+    def _notify_physics_pair_waiter(self, iteration, stamp_ns):
         """Wake the reset waiter only after a real physics pair was retained."""
         trace = getattr(self, '_reset_wake_trace_state', None)
         wake_id = None
@@ -7681,8 +7681,22 @@ class TrainingWorkerIO:
             self._physics_pair_event.set()
             with trace['lock']:
                 trace['records'].append({'wake_id':wake_id, 'enqueue_ns':enqueue_ns,
-                    'loop_set_ns':set_ns})
+                    'loop_set_ns':set_ns, 'iteration':iteration, 'stamp_ns':stamp_ns})
         self._policy_input_loop.call_soon_threadsafe(set_with_trace)
+
+    def _trace_reset_validation(self, sample, started_ns, completed_ns, success):
+        trace = getattr(self, '_reset_wake_trace_state', None)
+        if trace is None:
+            return
+        with trace['lock']:
+            remaining = trace.get('validator_remaining', 0)
+            if remaining <= 0:
+                return
+            trace['validator_remaining'] = remaining - 1
+        self.emit('RESET_MEASUREMENT_VALIDATION', {
+            'iteration':getattr(sample, 'iteration', None),
+            'stamp_ns':getattr(sample, 'stamp_ns', None),
+            'started_ns':started_ns, 'completed_ns':completed_ns, 'success':success})
 
     async def until_backend_application(self, predicate, *, deadline_ns, phase,
             expected_native_fault_flags=None):
@@ -9618,7 +9632,8 @@ class TrainingWorkerIO:
             expected_barrier_stamp_ns=stamp_ns(l1.barrier_stamp),
             monotonic=lambda: self.now() / 1e9, sleep=self.pause,
             oracle_max_age_ns=self.ingress.profile['oracle_max_age_ms'] * 1_000_000,
-            now_ros_ns=self.ros_now, native_pause=native_pause)
+            now_ros_ns=self.ros_now, native_pause=native_pause,
+            validation_trace=self._trace_reset_validation)
         original_set_entity_pose = self.set_entity_pose
         if 'set_pose_ack_with_wrong_target' in getattr(self, 'fault_hooks', ()):
             async def wrong_target_pose(**kwargs):

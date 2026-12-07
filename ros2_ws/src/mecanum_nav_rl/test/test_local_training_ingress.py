@@ -343,7 +343,8 @@ def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source,
     pair_records = []
     notifications = []
 
-    def notify():
+    def notify(iteration, stamp_ns):
+        assert (iteration, stamp_ns) == (1, f.clock.ros)
         assert not ingress.lock._is_owned()
         assert ingress.physics_pairs[-1].iteration == 1
         assert not pair_records
@@ -400,7 +401,7 @@ def test_physics_pair_evidence_is_emitted_after_ingress_lock_is_released(source,
 def test_physics_pair_notify_failure_keeps_evidence_and_inhibits(source, complete_on):
     f=source
     f.ingress._reset_pair_trace_state={'remaining':1, 'remaining_oracle_locks':1}
-    def failed_notify():
+    def failed_notify(iteration, stamp_ns):
         assert not f.ingress.lock._is_owned()
         raise RuntimeError('loop closed')
     f.ingress.physics_pair_ready_callback=failed_notify
@@ -421,7 +422,7 @@ def test_physics_pair_notify_failure_keeps_evidence_and_inhibits(source, complet
 def test_physics_pair_notify_does_not_mask_original_backend_error(source):
     f=source
     f.ingress.on_ground_truth(f.gt())
-    f.ingress.physics_pair_ready_callback=lambda:pytest.fail('must not replace original error')
+    f.ingress.physics_pair_ready_callback=lambda *_:pytest.fail('must not replace original error')
     def fail_original(_message): raise RuntimeError('original callback failed')
     f.ingress.r08_selected_application_callback=fail_original
     with pytest.raises(RuntimeError,match='original callback failed'):

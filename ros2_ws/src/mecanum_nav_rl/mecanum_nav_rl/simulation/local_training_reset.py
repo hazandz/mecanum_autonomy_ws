@@ -218,6 +218,7 @@ class LocalTrainingResetAdapter:
         oracle_max_age_ns: int | None = None,
         now_ros_ns: Callable[[], int] | None = None,
         native_pause: Callable[[AppliedZeroReceiptFact, float], bool] | None = None,
+        validation_trace: Callable | None = None,
     ) -> None:
         """Inject reset services, confirmed state, measurement and clocks."""
         self._services = services
@@ -266,6 +267,7 @@ class LocalTrainingResetAdapter:
         self._oracle_max_age_ns = oracle_max_age_ns
         self._now_ros_ns = now_ros_ns
         self._native_pause = native_pause
+        self._validation_trace = validation_trace
 
     @staticmethod
     def validate_standstill_window(
@@ -715,6 +717,22 @@ class LocalTrainingResetAdapter:
                (sample.contact_healthy, sample.contact_active, sample.footprint_clear)):
             raise ValueError('reset measurement health flags must be bool')
 
+    def _validate_async_sample_traced(self, sample, *, after_steady_s, after_stamp_ns=None):
+        trace = self._validation_trace
+        started_ns = time.monotonic_ns() if trace is not None else None
+        success = False
+        try:
+            self._validate_async_measurement_fields(sample)
+            self._validate_identity_and_freshness((sample,), after_steady_s=after_steady_s,
+                                                  after_stamp_ns=after_stamp_ns)
+            success = True
+        finally:
+            if trace is not None:
+                try:
+                    trace(sample, started_ns, time.monotonic_ns(), success)
+                except Exception:
+                    pass  # Diagnostics must not replace a validation result or error.
+
     async def _collect_window_async(self, source, *, deadline, after_steady_s,
                                     after_stamp_ns=None, braking_start_stamp_ns=None, enforce_braking=False):
         """Kiểm từng cặp khi đến, chờ 21 mẫu đứng yên trong budget đã chốt.
@@ -732,9 +750,8 @@ class LocalTrainingResetAdapter:
                     cap_s=self.TOTAL_DEADLINE_S, phase='measurement join')
             except StopAsyncIteration as error:
                 raise ValueError('standstill requires at least 21 measured 100 Hz samples') from error
-            self._validate_async_measurement_fields(sample)
-            self._validate_identity_and_freshness((sample,), after_steady_s=after_steady_s,
-                                                  after_stamp_ns=after_stamp_ns)
+            self._validate_async_sample_traced(sample, after_steady_s=after_steady_s,
+                                               after_stamp_ns=after_stamp_ns)
             if previous is not None:
                 if sample.iteration != previous.iteration + 1:
                     raise ValueError('standstill measurement has a missing physics iteration')
@@ -800,9 +817,7 @@ class LocalTrainingResetAdapter:
                     sample = await self._await_bounded(
                         lambda: anext(measurement_iterator), deadline=stop_end,
                         cap_s=self.TOTAL_DEADLINE_S, phase='standstill freshness monitor')
-                    self._validate_async_measurement_fields(sample)
-                    self._validate_identity_and_freshness(
-                        (sample,), after_steady_s=start - 5.)
+                    self._validate_async_sample_traced(sample, after_steady_s=start - 5.)
                     if sample.iteration != previous.iteration + 1:
                         raise ValueError('standstill measurement has a missing physics iteration')
                     if sample.stamp_ns - previous.stamp_ns != 10_000_000:

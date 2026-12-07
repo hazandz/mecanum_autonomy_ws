@@ -4344,6 +4344,11 @@ private:
       TimedGateResult &timed_decision)
   {
     GateResult decision;
+    bool log_result = false, log_watchdog = false;
+    std::uint64_t key = 0, source_sequence = 0, watermark = 0, next_safe_stop = 0;
+    unsigned source = 0;
+    std::int64_t last_accepted_ns = 0;
+    std::string gate_fault_reason;
     {
       std::lock_guard<std::mutex> lock(callback_mutex_);
       if (!gate_)
@@ -4352,63 +4357,57 @@ private:
       timed_decision = gate_->ConsumeNextAtCurrentTime(
           sim_now_ns, [this]() { return steady_clock_now_(); });
       decision = timed_decision.result;
-      if (decision.disposition == GateDisposition::Pending ||
+      log_result = decision.disposition == GateDisposition::Pending ||
           decision.disposition == GateDisposition::Faulted ||
           decision.disposition == GateDisposition::Rejected ||
           decision.disposition == GateDisposition::Anchored ||
-          decision.disposition == GateDisposition::Applied)
-      {
-        const auto key = decision.accepted ?
-            decision.accepted->key.publish_sequence :
-            (attempted_receipt ? attempted_receipt->key.publish_sequence : 0);
-        const auto source = decision.accepted ?
-            static_cast<unsigned>(decision.accepted->source) :
-            (attempted_receipt ? static_cast<unsigned>(attempted_receipt->source) : 0);
-        const auto source_sequence = decision.accepted ?
-            decision.accepted->sequence :
-            (attempted_receipt ? attempted_receipt->source_sequence : 0);
-        EmitStructuredDiagnostic([&]() {
-          gzmsg << "B23_RECEIPT_GATE_RESULT disposition="
-              << static_cast<unsigned>(decision.disposition)
-              << " reason=" << decision.reason
-              << " sim_ns=" << sim_now_ns
-              << " steady_ns=" << timed_decision.steady_now_ns
-              << " accepted_receive_steady_ns="
-              << (decision.accepted ? gate_->LastAcceptedSteadyNs() : 0)
-              << " watermark=" << gate_->Watermark()
-              << " next_safe_stop=" << gate_->ExpectedSafeStopSequence()
-              << " key=" << key << " source=" << source
-              << " source_sequence=" << source_sequence << std::endl;
-          std::fflush(stdout);
-        });
-      }
+          decision.disposition == GateDisposition::Applied;
+      key = decision.accepted ? decision.accepted->key.publish_sequence :
+          (attempted_receipt ? attempted_receipt->key.publish_sequence : 0);
+      source = decision.accepted ? static_cast<unsigned>(decision.accepted->source) :
+          (attempted_receipt ? static_cast<unsigned>(attempted_receipt->source) : 0);
+      source_sequence = decision.accepted ? decision.accepted->sequence :
+          (attempted_receipt ? attempted_receipt->source_sequence : 0);
+      last_accepted_ns = gate_->LastAcceptedSteadyNs();
+      watermark = gate_->Watermark();
+      next_safe_stop = gate_->ExpectedSafeStopSequence();
       if (gate_->WatchdogExpired(timed_decision.steady_now_ns))
       {
-        if (!gate_->Faulted())
-        {
-          EmitStructuredDiagnostic([&]() {
-            gzmsg << "B23_WATCHDOG_INVALIDATED"
-                << " sim_ns=" << sim_now_ns
-                << " iteration=" << iteration
-                << " steady_ns=" << timed_decision.steady_now_ns
-                << " last_accepted_ns=" << gate_->LastAcceptedSteadyNs()
-                << " watermark=" << gate_->Watermark()
-                << " front_key=" << (attempted_receipt ?
-                    attempted_receipt->key.publish_sequence : 0)
-                << " disposition=" << static_cast<unsigned>(decision.disposition)
-                << " reason=" << decision.reason << std::endl;
-            std::fflush(stdout);
-          });
-        }
+        log_watchdog = !gate_->Faulted();
         fault_flags_ |= BackendState::FAULT_COMMAND_STALE;
         gate_->Invalidate("actuator_watchdog_expired");
         policy_open_ = false;
         local_zero_override_ = true;
       }
+      gate_fault_reason = gate_->FaultReason();
     }
+    if (log_result)
+      EmitStructuredDiagnostic([&]() {
+        gzmsg << "B23_RECEIPT_GATE_RESULT disposition="
+            << static_cast<unsigned>(decision.disposition)
+            << " reason=" << decision.reason
+            << " sim_ns=" << sim_now_ns
+            << " steady_ns=" << timed_decision.steady_now_ns
+            << " accepted_receive_steady_ns=" << (decision.accepted ? last_accepted_ns : 0)
+            << " watermark=" << watermark << " next_safe_stop=" << next_safe_stop
+            << " key=" << key << " source=" << source
+            << " source_sequence=" << source_sequence << std::endl;
+        std::fflush(stdout);
+      });
+    if (log_watchdog)
+      EmitStructuredDiagnostic([&]() {
+        gzmsg << "B23_WATCHDOG_INVALIDATED"
+            << " sim_ns=" << sim_now_ns << " iteration=" << iteration
+            << " steady_ns=" << timed_decision.steady_now_ns
+            << " last_accepted_ns=" << last_accepted_ns << " watermark=" << watermark
+            << " front_key=" << (attempted_receipt ? attempted_receipt->key.publish_sequence : 0)
+            << " disposition=" << static_cast<unsigned>(decision.disposition)
+            << " reason=" << decision.reason << std::endl;
+        std::fflush(stdout);
+      });
     if (decision.disposition == GateDisposition::Faulted &&
         !backend_detail::IsRepeatedZeroWatchdogFault(
-            decision, fault_flags_, gate_->FaultReason()))
+            decision, fault_flags_, gate_fault_reason))
       SetFault(BackendState::FAULT_COMMAND_SEQUENCE, decision.reason);
     return decision;
   }

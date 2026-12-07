@@ -180,6 +180,9 @@ public:
       BackendSystem &system)
   { return std::unique_lock<std::mutex>(system.callback_mutex_); }
 
+  static std::unique_lock<std::mutex> TryLockReceiptCallbackMutex(BackendSystem &system)
+  { return std::unique_lock<std::mutex>(system.callback_mutex_, std::try_to_lock); }
+
   static std::uint64_t Watermark(BackendSystem &system)
   {
     std::lock_guard<std::mutex> lock(system.callback_mutex_);
@@ -2049,6 +2052,117 @@ TEST(BackendSystemLifecycle,
     EXPECT_EQ(BackendSystemTestPeer::GateWatermark(*system), 100u);
     EXPECT_EQ(BackendSystemTestPeer::ExpectedSafeStopSequence(*system), 2u);
   }
+}
+
+TEST(BackendSystemLifecycle, BlockedGateDiagnosticDoesNotHoldControlMutex)
+{
+  BackendSystem system;
+  BackendSystemTestPeer::CreateReceiptIngressRuntime(system);
+  auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+      reinterpret_cast<void *>(1), [&](void *) { BackendSystemTestPeer::Shutdown(system); });
+  BackendSystemTestPeer::SetSteadyClockNow(system, [] { return 2'000'000'000LL; });
+  Receipt receipt;
+  receipt.header.frame_id = "base_link";
+  SetStamp(receipt.header.stamp, 1'000'000'010);
+  receipt.episode_generation = receipt.reset_epoch = receipt.runtime_generation = 1;
+  receipt.source = Receipt::SOURCE_SAFE_STOP;
+  receipt.sequence = 1;
+  receipt.source_instance_id = 33;
+  receipt.final_publisher_instance_id = 11;
+  receipt.final_publish_sequence = 100;
+  BackendSystemTestPeer::ReceiveReceipt(system, receipt);
+  BackendSystemTestPeer::DrainReceiptIngress(system);
+
+  std::promise<void> writer_entered, release_writer, clock_read;
+  auto release = release_writer.get_future().share();
+  std::thread writer([&] {
+    BackendSystemTestPeer::EmitStructuredDiagnostic(system, [&] {
+      writer_entered.set_value();
+      release.wait();
+    });
+  });
+  writer_entered.get_future().wait();
+  BackendSystemTestPeer::SetSteadyClockNow(system, [&] {
+    clock_read.set_value();
+    return 2'000'000'000LL;
+  });
+  GateResult result;
+  std::thread tick([&] {
+    result = BackendSystemTestPeer::ProcessReceiptGateTick(system, 1'000'000'010, 1);
+  });
+  clock_read.get_future().wait();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+  bool available = false;
+  while (std::chrono::steady_clock::now() < deadline && !available)
+  {
+    available = BackendSystemTestPeer::CallbackMutexAvailable(system);
+    if (!available) std::this_thread::yield();
+  }
+  release_writer.set_value();
+  writer.join();
+  tick.join();
+  EXPECT_TRUE(available);
+  EXPECT_EQ(result.disposition, GateDisposition::Anchored);
+  EXPECT_EQ(BackendSystemTestPeer::GateWatermark(system), 100u);
+  EXPECT_FALSE(BackendSystemTestPeer::ReceiptGateFaulted(system));
+}
+
+TEST(BackendSystemLifecycle, WatchdogLatchesBeforeBlockedDiagnostic)
+{
+  BackendSystem system;
+  BackendSystemTestPeer::CreateReceiptIngressRuntime(system);
+  auto cleanup = std::unique_ptr<void, std::function<void(void *)>>(
+      reinterpret_cast<void *>(1), [&](void *) { BackendSystemTestPeer::Shutdown(system); });
+  BackendSystemTestPeer::SetSteadyClockNow(system, [] { return 2'000'000'000LL; });
+  Receipt receipt;
+  receipt.header.frame_id = "base_link";
+  SetStamp(receipt.header.stamp, 1'000'000'010);
+  receipt.episode_generation = receipt.reset_epoch = receipt.runtime_generation = 1;
+  receipt.source = Receipt::SOURCE_SAFE_STOP;
+  receipt.sequence = 1;
+  receipt.source_instance_id = 33;
+  receipt.final_publisher_instance_id = 11;
+  receipt.final_publish_sequence = 100;
+  BackendSystemTestPeer::ReceiveReceipt(system, receipt);
+  BackendSystemTestPeer::DrainReceiptIngress(system);
+  ASSERT_EQ(BackendSystemTestPeer::ProcessReceiptGateTick(system, 1'000'000'010, 1).disposition,
+            GateDisposition::Anchored);
+
+  std::promise<void> writer_entered, release_writer, clock_read;
+  auto release = release_writer.get_future().share();
+  std::thread writer([&] {
+    BackendSystemTestPeer::EmitStructuredDiagnostic(system, [&] {
+      writer_entered.set_value();
+      release.wait();
+    });
+  });
+  writer_entered.get_future().wait();
+  BackendSystemTestPeer::SetSteadyClockNow(system, [&] {
+    clock_read.set_value();
+    return 2'100'000'001LL;
+  });
+  std::thread tick([&] { BackendSystemTestPeer::ProcessReceiptGateTick(system, 1'000'000'020, 2); });
+  clock_read.get_future().wait();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+  bool available = false, faulted = false;
+  while (std::chrono::steady_clock::now() < deadline && !available)
+  {
+    auto lock = BackendSystemTestPeer::TryLockReceiptCallbackMutex(system);
+    if (lock.owns_lock())
+    {
+      available = true;
+      faulted = BackendSystemTestPeer::ReceiptGateFaulted(system);
+    }
+    else std::this_thread::yield();
+  }
+  release_writer.set_value();
+  writer.join();
+  tick.join();
+  EXPECT_TRUE(available);
+  EXPECT_TRUE(faulted);
+  EXPECT_EQ(BackendSystemTestPeer::ReceiptGateFaultReason(system), "actuator_watchdog_expired");
+  EXPECT_TRUE(BackendSystemTestPeer::LocalOverride(system));
+  EXPECT_FALSE(BackendSystemTestPeer::PolicyOpen(system));
 }
 
 TEST(BackendSystemLifecycle, ReceiptDiagnosticsSeparateIngressQueueAndMutexTiming)

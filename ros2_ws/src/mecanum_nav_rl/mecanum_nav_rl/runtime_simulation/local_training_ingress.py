@@ -497,7 +497,8 @@ class LocalTrainingIngress:
             if (pair_evidence and completed
                     and callable(self.physics_pair_ready_callback)):
                 try:
-                    self.physics_pair_ready_callback()
+                    self.physics_pair_ready_callback(pair_evidence[-1][1]['iteration'],
+                        pair_evidence[-1][1]['stamp_ns'])
                 except Exception as error:
                     notify_error = repr(error)
             if traced:
@@ -842,7 +843,8 @@ class LocalTrainingIngress:
             if (pair_evidence and completed
                     and callable(self.physics_pair_ready_callback)):
                 try:
-                    self.physics_pair_ready_callback()
+                    self.physics_pair_ready_callback(pair_evidence[-1][1]['iteration'],
+                        pair_evidence[-1][1]['stamp_ns'])
                 except Exception as error:
                     notify_error = repr(error)
             for event, facts in deferred_events:

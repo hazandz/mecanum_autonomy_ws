@@ -918,3 +918,21 @@ def test_async_braking_origin_uses_original_w0_source_time():
             reset_emulator_and_buffers=lambda:None,reset_deadline=clock.now()+15,
             braking_start_stamp_ns=300_000_000))
     assert not pauses and not services.calls
+
+
+def test_measurement_validator_trace_records_success_and_preserves_failure():
+    adapter = object.__new__(LocalTrainingResetAdapter)
+    records = []
+    adapter._validation_trace = lambda sample, start, end, ok: records.append(
+        (sample.iteration, sample.stamp_ns, start, end, ok))
+    adapter._validate_identity_and_freshness = lambda *_args, **_kwargs: None
+    sample = _measurement(7, 90)
+    adapter._validate_async_sample_traced(sample, after_steady_s=0)
+    bad = replace(sample, linear_xyz_mps=(0,))
+    with pytest.raises(ValueError, match='shape/iteration'):
+        adapter._validate_async_sample_traced(bad, after_steady_s=0)
+    assert [(r[0], r[1], r[4]) for r in records] == [(7, 90, True), (7, 90, False)]
+    assert all(r[2] <= r[3] for r in records)
+    adapter._validation_trace = lambda *_args: (_ for _ in ()).throw(RuntimeError('trace failed'))
+    with pytest.raises(ValueError, match='shape/iteration'):
+        adapter._validate_async_sample_traced(bad, after_steady_s=0)
