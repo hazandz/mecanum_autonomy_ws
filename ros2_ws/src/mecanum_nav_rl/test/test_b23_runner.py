@@ -12965,6 +12965,7 @@ def test_reset_physics_event_wakeup_does_not_hide_measurement_gap():
         adapter._expected_backend_instance_id=9; adapter._expected_episode_generation=1
         adapter._expected_reset_epoch=1; adapter._expected_runtime_generation=1
         adapter._oracle_max_age_ns=None; adapter._monotonic=time.monotonic
+        adapter._validation_trace=None
 
         def pair(iteration):
             now=io.now(); stamp=1_000_000_000+iteration*10_000_000
@@ -12979,8 +12980,9 @@ def test_reset_physics_event_wakeup_does_not_hide_measurement_gap():
         async def producer():
             await asyncio.sleep(.005)
             for iteration in (1,3):
-                io.ingress.physics_pairs.append(pair(iteration))
-                io._notify_physics_pair_waiter()
+                actual=pair(iteration)
+                io.ingress.physics_pairs.append(actual)
+                io._notify_physics_pair_waiter(actual.iteration, actual.stamp_ns)
                 await asyncio.sleep(.005)
         task=asyncio.create_task(producer())
         try:
