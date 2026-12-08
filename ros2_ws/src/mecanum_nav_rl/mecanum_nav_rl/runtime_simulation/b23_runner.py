@@ -6424,6 +6424,13 @@ class TrainingWorkerIO:
             raise
 
     def _emit(self, name, facts):
+        # Các dòng chỉ thuộc sổ oracle giữ FIFO producer qua evidence queue.
+        if (getattr(self, '_lock_attribution', False)
+                and threading.current_thread() is getattr(self, 'oracle_executor_thread', None)
+                and (name in ('SAMPLE_RECEIVED', 'ADMISSION_BUILT', 'ADMISSION_PUBLISHED')
+                    or (name == 'INGRESS_WIRE_RECEIVED'
+                        and facts.get('topic') == '/mecanum/internal/ground_truth/odom'))):
+            return self._event_sink(name, facts)
         # These four timing-only records have no live or acceptance consumer.
         # Queue them without blocking the Safety timer on unrelated _emit work.
         # Their order relative to other producers is the queue's enqueue order.

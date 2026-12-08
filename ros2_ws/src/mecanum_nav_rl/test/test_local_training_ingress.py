@@ -2485,3 +2485,101 @@ def test_oracle_producer_trace_exposes_stale_rejection_without_publication(sourc
         if previous is not None:
             owner.end_producer_timing(previous)
         owner.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+
+
+def test_oracle_ledger_events_progress_under_unrelated_emit_lock(source):
+    """Oracle giữ đúng thứ tự producer; PHYSICS_PAIR vẫn qua khóa chung."""
+    import threading
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import QueuedRunEvidence, TrainingWorkerIO
+
+    events = []
+    published = threading.Event()
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None):
+            events.append((event, facts))
+            if event == 'ADMISSION_PUBLISHED':
+                published.set()
+        def sync(self): pass
+        def close(self): pass
+    sink = QueuedRunEvidence(Sink(), capacity=128)
+    worker = object.__new__(TrainingWorkerIO)
+    worker._lock_attribution = True
+    worker._event_sink_owner = sink
+    worker._event_sink = sink.record
+    worker._emit_lock = threading.RLock()
+    worker._oracle_lock_probe = threading.local()
+    worker.events = []
+    worker._accepted_policy_event_keys = set()
+    f = source
+    f.ingress.inhibit()
+    f.ingress.on_backend(f.backend())
+    f.ingress.emit = worker._emit
+    failures = []
+    def oracle():
+        try:
+            f.ingress.on_ground_truth(f.gt())
+        except BaseException as error:
+            failures.append(error)
+    thread = threading.Thread(target=oracle, daemon=True)
+    worker.oracle_executor_thread = thread
+    worker._emit_lock.acquire()
+    try:
+        thread.start()
+        assert published.wait(0.2), 'admission ledger bị chặn bởi khóa emit'
+        assert f.sent and thread.is_alive()
+    finally:
+        worker._emit_lock.release()
+        thread.join(2.0)
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert not thread.is_alive() and not failures
+    names = [name for name, _ in events]
+    assert names.index('SAMPLE_RECEIVED') < names.index('ADMISSION_BUILT')
+    assert names.index('ADMISSION_BUILT') < names.index('ADMISSION_PUBLISHED') < names.index('PHYSICS_PAIR')
+    assert not worker.events
+
+
+def test_oracle_wire_direct_route_is_scoped_and_fails_closed():
+    import threading
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    worker = object.__new__(TrainingWorkerIO)
+    worker._lock_attribution = True
+    worker._event_sink_owner = None
+    worker._emit_lock = threading.RLock()
+    worker._oracle_lock_probe = threading.local()
+    worker.events = []
+    captured = []
+    worker._event_sink = lambda name, facts: captured.append((name, facts))
+    worker.oracle_executor_thread = threading.current_thread()
+    oracle = {'topic':'/mecanum/internal/ground_truth/odom', 'wire_sha256':'a'*64}
+    worker._emit('INGRESS_WIRE_RECEIVED', oracle)
+    assert captured == [('INGRESS_WIRE_RECEIVED', oracle)]
+    def fail(name, facts):
+        raise RuntimeError('evidence queue failed')
+    worker._event_sink = fail
+    with pytest.raises(RuntimeError, match='evidence queue failed'):
+        worker._emit('SAMPLE_RECEIVED', {'sample_sequence':1})
+    worker._event_sink = lambda name, facts: captured.append((name, facts))
+    acquired = threading.Event()
+    release = threading.Event()
+    def hold_lock():
+        with worker._emit_lock:
+            acquired.set()
+            release.wait(1.0)
+    holder = threading.Thread(target=hold_lock, daemon=True)
+    holder.start()
+    assert acquired.wait(1.0)
+    complete = threading.Event()
+    worker._lock_attribution = False
+    def emit_disabled():
+        worker._emit('INGRESS_WIRE_RECEIVED', oracle)
+        complete.set()
+    other = threading.Thread(target=emit_disabled, daemon=True)
+    try:
+        other.start()
+        assert not complete.wait(0.05)
+    finally:
+        release.set()
+        holder.join(1.0)
+        other.join(1.0)
+    assert complete.is_set()
