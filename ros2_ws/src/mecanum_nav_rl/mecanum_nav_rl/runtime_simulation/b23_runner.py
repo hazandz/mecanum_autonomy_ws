@@ -5880,6 +5880,34 @@ WORKER_EXECUTOR_WAIT_S = 0.002
 _B23_EXECUTOR_DISPATCH = threading.local()
 
 
+def install_oracle_take_timing(executor):
+    """Time Jazzy's existing take call without changing its result or scheduling."""
+    from rclpy.executors import Executor
+    original = getattr(executor, '_take_subscription', None)
+    if getattr(original, '__func__', None) is not Executor._take_subscription:
+        return False
+    def timed_take(subscription):
+        dispatch = getattr(_B23_EXECUTOR_DISPATCH, 'current', None)
+        try:
+            started_ns = time.monotonic_ns() if isinstance(dispatch, dict) else None
+        except BaseException:
+            started_ns = None
+        try:
+            return original(subscription)
+        finally:
+            if started_ns is not None:
+                try:
+                    dispatch['take_started_ns'] = started_ns
+                    dispatch['take_returned_ns'] = time.monotonic_ns()
+                    dispatch['take_clock_before_ns'] = time.monotonic_ns()
+                    dispatch['take_returned_system_ns'] = time.time_ns()
+                    dispatch['take_clock_after_ns'] = time.monotonic_ns()
+                except BaseException:
+                    pass
+    executor._take_subscription = timed_take
+    return True
+
+
 def spin_receipt_executor_until_stopped(executor, stop_event, *, timeout_s=0.01):
     """Pump the receipt-only executor independently of high-rate sensor ingress."""
     if not callable(getattr(executor, 'spin_once', None)):
@@ -6294,6 +6322,22 @@ class TrainingWorkerIO:
                     Odometry, ground_truth_topic, ground_truth_observed,
                     backend_qos, raw=True)
             self.oracle_executor = SingleThreadedExecutor(context=self.context)
+            try:
+                import importlib.metadata
+                import rclpy.executors
+                executor_path = Path(rclpy.executors.__file__).resolve(strict=True)
+                self._oracle_take_provenance = {
+                    'status':'installed' if install_oracle_take_timing(self.oracle_executor) else 'unsupported_executor',
+                    'rclpy_version':importlib.metadata.version('rclpy'),
+                    'executors_path':str(executor_path),
+                    'executors_sha256':hashlib.sha256(executor_path.read_bytes()).hexdigest(),
+                    'python_version':sys.version}
+            except BaseException as error:
+                self._oracle_take_provenance = {'status':'unavailable', 'error_type':type(error).__name__}
+            try:
+                self.emit('ORACLE_TAKE_PROVENANCE', self._oracle_take_provenance)
+            except BaseException:
+                pass
             self.oracle_executor.add_node(self.oracle_executor_node)
             self.oracle_executor_thread = threading.Thread(
                 target=self._spin_oracle_executor,
@@ -6964,12 +7008,36 @@ class TrainingWorkerIO:
             # For status rows that carry an applied final receipt, retain the
             # wire hash and DDS clocks in the focused join event instead.
             if topic != backend_status_topic:
-                self.emit('INGRESS_WIRE_RECEIVED', {'topic':topic,
+                wire_facts = {'topic':topic,
                     'received_ns':received_ns, 'wire_bytes':len(wire),
                     'wire_sha256':hashlib.sha256(wire).hexdigest(),
                     'message_info':message_info,
                     'callback_system_ns':callback_system_ns,
-                    'dds_to_callback_system_ns':dds_to_callback_ns})
+                    'dds_to_callback_system_ns':dds_to_callback_ns}
+                if topic == '/mecanum/internal/ground_truth/odom':
+                    callback_stages['oracle_wire_sha256'] = wire_facts['wire_sha256']
+                if topic == '/mecanum/internal/ground_truth/odom' and executor_dispatch is not None:
+                    wire_facts['executor_take_started_ns'] = executor_dispatch.get('take_started_ns')
+                    wire_facts['executor_take_returned_ns'] = executor_dispatch.get('take_returned_ns')
+                    wire_facts['executor_take_clock_before_ns'] = executor_dispatch.get('take_clock_before_ns')
+                    wire_facts['executor_take_returned_system_ns'] = executor_dispatch.get('take_returned_system_ns')
+                    wire_facts['executor_take_clock_after_ns'] = executor_dispatch.get('take_clock_after_ns')
+                    wire_facts['executor_take_status'] = getattr(self, '_oracle_take_provenance', {}).get('status','unavailable')
+                    wire_facts['executor_previous_callback'] = getattr(_B23_EXECUTOR_DISPATCH, 'previous_oracle', None)
+                    before = executor_dispatch.get('take_clock_before_ns')
+                    after = executor_dispatch.get('take_clock_after_ns')
+                    wall = executor_dispatch.get('take_returned_system_ns')
+                    if all(type(value) is int for value in (before, after, wall, received_system_ns)):
+                        wire_facts['executor_take_clock_status'] = (
+                            'ordered' if before <= after <= received_ns and
+                            received_system_ns <= wall <= callback_system_ns else 'clock_or_order_mismatch')
+                        wire_facts['executor_take_clock_bracket_ns'] = max(0, after-before)
+                    else:
+                        wire_facts['executor_take_clock_status'] = 'unavailable'
+                elif topic == '/mecanum/internal/ground_truth/odom':
+                    wire_facts['executor_take_status'] = 'no_dispatch'
+                    wire_facts['executor_take_clock_status'] = 'unavailable'
+                self.emit('INGRESS_WIRE_RECEIVED', wire_facts)
             stage_started_ns = time.monotonic_ns()
             try:
                 message = deserialize_message(wire,message_type)
@@ -7384,6 +7452,13 @@ class TrainingWorkerIO:
                         'message_identity':callback_stages.get('message_identity'),
                         'callback_stages':callback_stages,
                         'observed_ns':self.now()})
+                if topic == '/mecanum/internal/ground_truth/odom':
+                    try:
+                        _B23_EXECUTOR_DISPATCH.previous_oracle = {
+                            'wire_sha256':callback_stages.get('oracle_wire_sha256'),
+                            'callback_finished_ns':time.monotonic_ns()}
+                    except BaseException:
+                        pass
         return receive
 
     def _deliver_future_receipts_after_clock(self):

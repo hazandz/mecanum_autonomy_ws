@@ -12334,6 +12334,8 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
 
     class Handler:
         def __call__(self):
+            runner_module._B23_EXECUTOR_DISPATCH.current.update(
+                take_started_ns=11, take_returned_ns=12, take_returned_system_ns=13)
             receive(wire, {'publication_sequence_number':219,
                 'source_timestamp':1_796_314_820_074_120_036,
                 'received_timestamp':1_796_314_820_074_200_595})
@@ -12342,9 +12344,15 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
     entity = NS(topic_name='/mecanum/internal/ground_truth/odom')
     executor = NS(wait_for_ready_callbacks=lambda **_kwargs: (Handler(), entity, NS(get_name=lambda:'oracle')))
     assert runner_module.spin_ready_callback_batch(executor, max_callbacks=1) == 1
-    receive(wire, {'publication_sequence_number':221,
-        'source_timestamp':1_796_314_820_094_462_839,
-        'received_timestamp':1_796_314_820_094_590_473})
+    runner_module._B23_EXECUTOR_DISPATCH.current={'take_clock_before_ns':11,
+        'take_clock_after_ns':12,'take_returned_system_ns':1,
+        'ready_selected_ns':1,'wait_started_ns':1}
+    try:
+        receive(wire, {'publication_sequence_number':221,
+            'source_timestamp':1_796_314_820_094_462_839,
+            'received_timestamp':1_796_314_820_094_590_473})
+    finally:
+        runner_module._B23_EXECUTOR_DISPATCH.current=None
 
     traces = [facts for event, facts in events if event == 'RESET_ORACLE_CALLBACK_TIMING']
     assert len(traces) == 1
@@ -12353,6 +12361,14 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
     dispatch = traces[0]['callback_stages']['executor_dispatch']
     assert dispatch['entity_topic'] == '/mecanum/internal/ground_truth/odom'
     assert dispatch['wait_started_ns'] <= dispatch['ready_selected_ns'] <= dispatch['callback_entry_ns']
+    wire_fact=next(facts for event,facts in events if event=='INGRESS_WIRE_RECEIVED')
+    assert (wire_fact['executor_take_started_ns'],wire_fact['executor_take_returned_ns'],
+        wire_fact['executor_take_returned_system_ns'])==(11,12,13)
+    assert wire_fact['executor_take_clock_status']=='unavailable'
+    wire_facts=[facts for event,facts in events if event=='INGRESS_WIRE_RECEIVED']
+    assert wire_facts[1]['executor_previous_callback']['wire_sha256']==hashlib.sha256(wire).hexdigest()
+    assert wire_facts[1]['executor_take_clock_status']=='clock_or_order_mismatch'
+    assert runner_module._B23_EXECUTOR_DISPATCH.current is None
     assert worker._reset_oracle_trace_state['remaining'] == 0
 
     gap = next(facts for event, facts in events
@@ -16565,3 +16581,81 @@ def test_emit_lock_repr_is_bounded():
     probe={}
     with observed_emit_lock(LongReprLock(),probe,'PHYSICS_PAIR'): pass
     assert len(probe['emit_lock_attempts'][0]['lock_repr_after_failed_try'])==256
+
+
+def test_oracle_take_timing_wraps_jazzy_take_without_changing_delivery():
+    import asyncio
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.subscription import Subscription
+    from mecanum_nav_rl.runtime_simulation.b23_runner import install_oracle_take_timing, _B23_EXECUTOR_DISPATCH
+    class Handle:
+        def __init__(self,result): self.result=result; self.calls=0
+        def __enter__(self): return self
+        def __exit__(self,*args): return False
+        def take_message(self,typ,raw): self.calls+=1; return self.result
+    class Sub:
+        msg_type=bytes; raw=True; _callback_type=Subscription.CallbackType.WithMessageInfo
+        def __init__(self,result): self.handle=Handle(result);self.received=[]
+        def callback(self,*args): self.received.append(args)
+    executor=object.__new__(SingleThreadedExecutor)
+    executor._sigint_gc=None
+    assert install_oracle_take_timing(executor)
+    info={'publication_sequence_number':7,'source_timestamp':11,'received_timestamp':22}
+    sub=Sub((b'synthetic-cdr',info)); _B23_EXECUTOR_DISPATCH.current={}
+    try:
+        result=executor._take_subscription(sub); marks=dict(_B23_EXECUTOR_DISPATCH.current)
+        asyncio.run(result())
+        assert sub.handle.calls==1 and sub.received==[(b'synthetic-cdr',info)]
+        assert marks['take_started_ns']<=marks['take_returned_ns']
+        assert type(marks['take_returned_system_ns']) is int
+        assert marks['take_returned_ns']<=marks['take_clock_before_ns']<=marks['take_clock_after_ns']
+        empty=Sub(None); assert executor._take_subscription(empty) is None and empty.handle.calls==1
+        class Broken(Handle):
+            def take_message(self,*args): raise ValueError('original take failure')
+        sub.handle=Broken(None)
+        with pytest.raises(ValueError,match='original take failure'): executor._take_subscription(sub)
+    finally:
+        _B23_EXECUTOR_DISPATCH.current=None
+
+
+def test_oracle_take_timing_refuses_unknown_executor_implementation():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import install_oracle_take_timing
+    class Other:
+        def _take_subscription(self,sub): return 'unchanged'
+    executor=Other()
+    assert not install_oracle_take_timing(executor)
+    assert executor._take_subscription(None)=='unchanged'
+
+
+def test_jazzy_handler_take_timing_preserves_callback_group_and_dispatch_cleanup():
+    from rclpy.executors import SingleThreadedExecutor, Executor
+    from rclpy.subscription import Subscription
+    from mecanum_nav_rl.runtime_simulation.b23_runner import install_oracle_take_timing, _B23_EXECUTOR_DISPATCH
+    seen=[]
+    class Group:
+        def beginning_execution(self,entity): seen.append('begin'); return True
+        def ending_execution(self,entity): seen.append('end')
+    class Handle:
+        def __enter__(self):return self
+        def __exit__(self,*args):return False
+        def take_message(self,typ,raw):seen.append('take');return b'wire',{'publication_sequence_number':9}
+    class Entity:
+        msg_type=bytes;raw=True;_callback_type=Subscription.CallbackType.WithMessageInfo
+        topic_name='/mecanum/internal/ground_truth/odom'
+        def __init__(self):self.handle=Handle();self.callback_group=Group();self._executor_event=False
+        def callback(self,raw,info):
+            seen.append(('callback',raw,info,dict(_B23_EXECUTOR_DISPATCH.current)))
+    class Tracker:
+        def __enter__(self):return self
+        def __exit__(self,*args):return False
+    executor=object.__new__(SingleThreadedExecutor);executor._sigint_gc=None
+    executor._guard=NS(trigger=lambda:seen.append('trigger'));executor._is_shutdown=False
+    executor._work_tracker=Tracker();executor._tasks_lock=threading.Lock();executor._pending_tasks={}
+    assert install_oracle_take_timing(executor)
+    entity=Entity(); task=Executor._make_handler(executor,entity,None,executor._take_subscription)
+    batch=NS(wait_for_ready_callbacks=lambda **_:(task,entity,NS(get_name=lambda:'oracle')))
+    assert runner_module.spin_ready_callback_batch(batch,max_callbacks=1)==1
+    assert seen[0]=='begin' and seen[1]=='take' and seen[2]=='trigger'
+    callback=seen[3];assert callback[0:3]==('callback',b'wire',{'publication_sequence_number':9})
+    assert callback[3]['take_started_ns']<=callback[3]['take_returned_ns']
+    assert seen[4:]==['end','trigger'] and _B23_EXECUTOR_DISPATCH.current is None
