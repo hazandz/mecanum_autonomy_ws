@@ -270,6 +270,13 @@ def physics_join_gap_with_ingress_window(facts, recent_ingress):
     return {**facts, 'recent_physics_source_ingress':[dict(row) for row in recent_ingress]}
 
 
+def emit_ingress_with_join_context(emit, event, facts, recent_ingress):
+    """Chụp deque có giới hạn trước khi gắn evidence cho join gap."""
+    if event == 'PHYSICS_ITERATION_JOIN_GAP':
+        facts = physics_join_gap_with_ingress_window(facts, tuple(recent_ingress))
+    emit(event, facts)
+
+
 def ros_service_event_evidence(event, received_steady_ns):
     """Record ROS client introspection metadata without changing service behavior."""
     info = event.info
@@ -6221,9 +6228,10 @@ class TrainingWorkerIO:
             self.policy_publisher = self.node.create_publisher(CommandEnvelope, '/mecanum/cmd_policy', reliable)
             def emit_ingress_evidence(event, facts):
                 if event == 'PHYSICS_ITERATION_JOIN_GAP':
-                    facts = physics_join_gap_with_ingress_window(facts,
+                    emit_ingress_with_join_context(self.emit, event, facts,
                         getattr(self, '_physics_source_ingress_recent', ()))
-                self.emit(event, facts)
+                else:
+                    self.emit(event, facts)
             self.ingress = LocalTrainingIngress(identity, document['training']['local_training'],
                 final_publisher_id=self.final.publisher_instance_id, policy_source_id=self.policy_source_id,
                 safe_stop_source_id=self.safe_stop_source_id, safety_publish=self._publish_safety_input,
@@ -9497,12 +9505,33 @@ class TrainingWorkerIO:
                 pass
             except BaseException as error:
                 errors.append('pump_join:' + repr(error))
-        if not self._stop_worker_executor_thread(deadline_ns=deadline_ns):
+        final_worker_joined = self._stop_worker_executor_thread(deadline_ns=deadline_ns)
+        if not final_worker_joined:
             errors.append('worker_executor_thread_not_joined')
-        errors.extend(self.close_context())
+        if getattr(self, '_lock_attribution', False):
+            stop_timer = getattr(self.safety, '_stop_local_training_periodic_timer', None)
+            if stop_timer is not None:
+                try:
+                    stop_timer()
+                except BaseException as error:
+                    errors.append('safety_periodic_timer_stop:' + repr(error))
+        context_errors = self.close_context()
+        errors.extend(context_errors)
         if getattr(self, '_lock_attribution', False):
             probe = getattr(getattr(self, 'ingress', None), 'lock', None)
-            if errors:
+            safety = getattr(self, 'safety', None)
+            timer = getattr(safety, '_local_training_timer_thread', None)
+            retries = tuple(getattr(safety, '_local_training_cutoff_retry_threads', ()))
+            owned_names = ('worker_executor_thread', 'receipt_executor_thread',
+                'control_executor_thread', 'backend_status_executor_thread',
+                'oracle_executor_thread', 'safety_thread')
+            owned = [getattr(self, name, None) for name in owned_names]
+            writers_joined = (final_worker_joined
+                and (self.pump_task is None or self.pump_task.done())
+                and all(thread is None or not thread.is_alive() for thread in [*owned, timer, *retries])
+                and not any('executor_shutdown' in error or 'executor_thread_not_joined' in error
+                    or error == 'nodes_retained_until_owned_process_reap' for error in context_errors))
+            if not writers_joined:
                 errors.append('ingress_lock_probe_not_drained_after_unclean_join')
             else:
                 try:
@@ -9628,7 +9657,7 @@ class TrainingWorkerIO:
             try:
                 if not self.executor.shutdown(timeout_sec=0.):
                     errors.append('executor_shutdown_not_joined')
-            except BaseException as error: errors.append(repr(error))
+            except BaseException as error: errors.append('executor_shutdown:' + repr(error))
         try:
             if self.context.ok(): self.context.shutdown()
         except BaseException as error:

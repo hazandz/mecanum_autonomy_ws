@@ -1130,6 +1130,8 @@ def test_dds_receive_steady_timestamp_fails_closed_for_unusable_clocks(
 
 
 def test_physics_join_gap_carries_only_bounded_source_ingress_context():
+    from collections import deque
+    from mecanum_nav_rl.runtime_simulation.b23_runner import emit_ingress_with_join_context
     base = {'expected_iteration':205, 'received_iteration':220}
     recent = [{'topic':'/mecanum/internal/ground_truth/odom',
         'physics_iteration':None, 'source_stamp_ns':2_040_000_000,
@@ -1138,6 +1140,17 @@ def test_physics_join_gap_carries_only_bounded_source_ingress_context():
     assert result == {**base, 'recent_physics_source_ingress':recent}
     with pytest.raises(ValueError, match='bounded record contract'):
         physics_join_gap_with_ingress_window(base, [{}] * 65)
+    emitted = []
+    bounded = deque(recent, maxlen=64)
+    emit_ingress_with_join_context(lambda event, facts: emitted.append((event, facts)),
+        'PHYSICS_ITERATION_JOIN_GAP', base, bounded)
+    assert emitted == [('PHYSICS_ITERATION_JOIN_GAP', result)]
+    bounded.append({'topic': 'later'})
+    assert emitted[0][1]['recent_physics_source_ingress'] == recent
+    def reject(event, facts):
+        raise RuntimeError('original evidence failure')
+    with pytest.raises(RuntimeError, match='original evidence failure'):
+        emit_ingress_with_join_context(reject, 'PHYSICS_ITERATION_JOIN_GAP', base, bounded)
 
 
 def test_oracle_clock_catchup_queue_preserves_order_and_original_receive_age():
@@ -7184,7 +7197,7 @@ def test_r04a_next_policy_slot_requires_safety_rejection_and_no_commit_or_receip
     assert isinstance(emitter_arg, ast.Name) and emitter_arg.id == 'emit_ingress_evidence'
     assert any(isinstance(node, ast.FunctionDef) and node.name == 'emit_ingress_evidence'
         for node in ast.walk(constructor))
-    assert 'physics_join_gap_with_ingress_window' in inspect.getsource(TrainingWorkerIO.__init__)
+    assert 'emit_ingress_with_join_context' in inspect.getsource(TrainingWorkerIO.__init__)
     receipt = FinalIssuedCommandReceipt()
     receipt.source = FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
     receipt.source_instance_id = 70
@@ -16823,3 +16836,56 @@ def test_r01a_ingress_lock_capture_is_opt_in_and_closes_on_failure():
         with r01a_ingress_lock_capture(io):
             raise ValueError('reset failed')
     assert probe.report()['window']['end_ns'] is not None
+
+
+def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path):
+    """Pump lỗi vẫn được báo; chỉ xuất probe khi mọi writer thật đã dừng."""
+    import asyncio
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+
+    async def exercise(writer_alive):
+        class Gate:
+            def set_policy_hold(self, value): pass
+            def set_stream_enabled(self, value): pass
+        class Ingress:
+            lock = BoundedIngressLock()
+            def inhibit(self): pass
+            def pause_admission_publication(self): pass
+        class Control:
+            owned_calls = []
+            async def inhibit(self, *, deadline_ns): await asyncio.sleep(0)
+            def cancel_pending_calls(self): pass
+        class Thread:
+            def is_alive(self): return writer_alive
+        async def broken_pump():
+            raise RuntimeError('oracle executor failed')
+        io = TrainingWorkerIO.__new__(TrainingWorkerIO)
+        io._lock_attribution = True
+        io.safety = NS(local_training=Gate(), _local_training_timer_thread=Thread(),
+            _local_training_cutoff_retry_threads=set(),
+            _stop_local_training_periodic_timer=lambda: None)
+        io.ingress = Ingress()
+        io.subscriptions = []
+        io.pump_task = asyncio.create_task(broken_pump())
+        io.calls = []
+        io.control = Control()
+        io._r07b_cleanup_control = None
+        io.now = lambda: 100
+        io.close_context = lambda: []
+        io._stop_worker_executor_thread = lambda **kwargs: True
+        io.emit = lambda *args: None
+        io.descriptor = {'run_id':'run', 'invocation_id':'inv', 'run_root':str(tmp_path)}
+        result = await io.stop(deadline_ns=1_000_000_000)
+        assert not result
+        assert any('pump_join:' in error and 'oracle executor failed' in error for error in io.cleanup_errors)
+        return io.cleanup_errors
+
+    errors = asyncio.run(exercise(False))
+    report = tmp_path / 'ingress-lock-probe.json'
+    assert report.exists()
+    assert json.loads(report.read_text())['run_id'] == 'run'
+    report.unlink()
+    errors = asyncio.run(exercise(True))
+    assert not report.exists()
+    assert 'ingress_lock_probe_not_drained_after_unclean_join' in errors
