@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import math
+import sys
 from collections import deque
 from pathlib import Path
 import tempfile
@@ -1481,12 +1482,22 @@ def observed_emit_lock(lock, probe, event, owner=None):
     try:
         try_returned_ns = time.monotonic_ns()
         holder_after, holder_after_ns = None, None
+        lock_repr, repr_error, repr_started_ns, repr_completed_ns = None, None, None, None
         if not immediate:
             try:
                 holder_after = getattr(owner, '_emit_trace_holder', None)
                 holder_after_ns = time.monotonic_ns()
             except BaseException:
                 pass
+            # CPython's representation is diagnostic only; the owner can
+            # change between the failed try and this observation.
+            try:
+                repr_started_ns = time.monotonic_ns()
+                lock_repr = repr(lock)[:256]
+            except BaseException as error:
+                repr_error = type(error).__name__
+            finally:
+                repr_completed_ns = time.monotonic_ns()
             lock.acquire()
             acquired = True
         try:
@@ -1498,6 +1509,10 @@ def observed_emit_lock(lock, probe, event, owner=None):
                     'holder_before_try_observed_ns':holder_before_ns if not immediate else None,
                     'holder_after_failed_try':holder_after,
                     'holder_after_failed_try_observed_ns':holder_after_ns,
+                    'lock_repr_after_failed_try':lock_repr,
+                    'lock_repr_error':repr_error,
+                    'lock_repr_started_ns':repr_started_ns,
+                    'lock_repr_completed_ns':repr_completed_ns,
                     'acquired_ns':time.monotonic_ns(),
                     'thread_cpu_started_ns':cpu_started_ns,
                     'thread_cpu_acquired_ns':time.thread_time_ns()})
@@ -6909,6 +6924,7 @@ class TrainingWorkerIO:
                         reader = getattr(self, '_oracle_schedstat_reader', read_current_thread_schedstat)
                         callback_stages['schedstat_probe'] = {
                             'before':capture_oracle_schedstat(reader),
+                            'python_version':sys.version,
                             'wire_sha256':hashlib.sha256(wire).hexdigest(),
                             'publication_sequence_number':publication_sequence,
                             'dds_to_callback_system_ns':dds_to_callback_ns}

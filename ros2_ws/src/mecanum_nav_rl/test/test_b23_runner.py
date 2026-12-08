@@ -16250,6 +16250,8 @@ def test_oracle_schedstat_probe_is_bounded_and_preserves_wire_and_delivery(tmp_p
     wires=[f for e,f in events if e=='INGRESS_WIRE_RECEIVED']
     assert len(delivered)==len(wires)==5 and len(probes)==4
     assert [p['publication_sequence_number'] for p in probes]==[1,2,3,4]
+    import sys
+    assert all(p['python_version']==sys.version for p in probes)
     assert all(p['wire_sha256']==digest and p['dds_to_callback_system_ns']>=100_000_000
         and p['source_stamp_ns']==2_210_000_000 for p in probes)
     assert all(p['before']['status']==p['after']['status']=='ok' for p in probes)
@@ -16318,6 +16320,8 @@ def test_observed_emit_lock_reports_true_contention_without_losing_order():
     row=probe['emit_lock_attempts'][0]
     assert row['event']=='PHYSICS_PAIR' and row['immediate'] is False
     assert row['holder_before_try'] is None and row['holder_after_failed_try'] is None
+    assert f'owner={a.ident}' in row['lock_repr_after_failed_try']
+    assert row['try_returned_ns'] <= row['lock_repr_started_ns'] <= row['lock_repr_completed_ns'] <= row['acquired_ns']
     assert row['started_ns']<=row['try_returned_ns']<=row['acquired_ns']
     assert [row for row in rows if row[0]=='PHYSICS_PAIR']==[('PHYSICS_PAIR',{'iteration':61})]
 
@@ -16331,6 +16335,7 @@ def test_observed_emit_lock_reentrant_and_exception_release():
         with pytest.raises(ValueError,match='sink failure'):
             worker._emit('PHYSICS_PAIR',{'iteration':61})
         assert worker._oracle_lock_probe.current['emit_lock_attempts'][0]['immediate'] is True
+        assert worker._oracle_lock_probe.current['emit_lock_attempts'][0]['lock_repr_after_failed_try'] is None
     acquired=[]
     def check():
         with worker._emit_lock:acquired.append(True)
@@ -16521,3 +16526,42 @@ def test_emit_holder_snapshot_nested_and_sink_exception_restore():
     worker._emit('OUTER',{})
     assert observed==['OUTER','INNER','OUTER']
     assert getattr(worker,'_emit_trace_holder',None) is None
+
+
+def test_emit_lock_repr_failure_is_diagnostic_only():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import observed_emit_lock
+    class ReprFailureLock:
+        def __init__(self): self.released=False
+        def acquire(self,blocking=True): return bool(blocking)
+        def release(self): self.released=True
+        def __repr__(self): raise ValueError('diagnostic failure')
+    lock=ReprFailureLock(); probe={}; delivered=[]
+    with observed_emit_lock(lock,probe,'PHYSICS_PAIR'):
+        delivered.append(1)
+    row=probe['emit_lock_attempts'][0]
+    assert row['lock_repr_after_failed_try'] is None and row['lock_repr_error']=='ValueError'
+    assert row['lock_repr_started_ns'] <= row['lock_repr_completed_ns']
+    assert delivered==[1] and lock.released
+
+
+def test_emit_lock_repr_after_failed_try_can_observe_new_owner_or_unlocked():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import observed_emit_lock
+    class ChangedLock:
+        def acquire(self,blocking=True): return bool(blocking)
+        def release(self): pass
+        def __repr__(self): return '<unlocked _thread.RLock object owner=0 count=0>'
+    probe={}
+    with observed_emit_lock(ChangedLock(),probe,'PHYSICS_PAIR'): pass
+    row=probe['emit_lock_attempts'][0]
+    assert row['immediate'] is False and 'owner=0' in row['lock_repr_after_failed_try']
+
+
+def test_emit_lock_repr_is_bounded():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import observed_emit_lock
+    class LongReprLock:
+        def acquire(self,blocking=True): return bool(blocking)
+        def release(self): pass
+        def __repr__(self): return 'x'*1000
+    probe={}
+    with observed_emit_lock(LongReprLock(),probe,'PHYSICS_PAIR'): pass
+    assert len(probe['emit_lock_attempts'][0]['lock_repr_after_failed_try'])==256
