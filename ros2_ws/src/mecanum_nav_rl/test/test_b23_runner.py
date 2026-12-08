@@ -17088,7 +17088,8 @@ def test_oracle_inflight_failure_during_cleanup_is_retained(monkeypatch):
         worker.oracle_executor_error = None
         worker.oracle_executor = object()
         worker._oracle_cleanup_started = True
-        def spin(executor, stop):
+        def spin(executor, stop, *, before_wait):
+            assert callable(before_wait)
             stop.set()
             raise error
         monkeypatch.setattr(runner_module, 'spin_worker_executor_until_stopped', spin)
