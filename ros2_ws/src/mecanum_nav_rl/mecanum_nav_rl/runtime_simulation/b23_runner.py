@@ -1526,106 +1526,6 @@ def observed_emit_lock(lock, probe, event, owner=None):
             lock.release()
 
 
-class OracleTracebackWatchdog:
-    """Four process-owned one-shot traces; failures surface only during cleanup."""
-    _global_timer_lock = threading.Lock()
-
-    def __init__(self, run_root, *, api=None):
-        import faulthandler
-        self.root = Path(run_root).resolve(strict=True)
-        self.api = faulthandler if api is None else api
-        self._lock = self._global_timer_lock
-        self._count = 0
-        self.errors = []
-        self._retained_streams = []
-        self._completed = []
-        self.records = []
-
-    def begin(self):
-        # The oracle executor is normally serial. A second caller must never
-        # replace an active process-global timer.
-        if not self._lock.acquire(blocking=False):
-            return None
-        if self.errors or self._count >= 4:
-            self._lock.release()
-            return None
-        self._count += 1
-        path = self.root / f'oracle-watchdog-{self._count:02d}.trace'
-        stream = None
-        try:
-            stream = path.open('xb', buffering=0)
-            self.api.dump_traceback_later(.020, repeat=False, file=stream, exit=False)
-            return {'path':path, 'stream':stream, 'armed_ns':time.monotonic_ns()}
-        except BaseException as error:
-            self.errors.append('oracle_watchdog_begin:' + repr(error))
-            cancelled = stream is None
-            try:
-                if stream is not None:
-                    self.api.cancel_dump_traceback_later()
-                    cancelled = True
-            except BaseException as cancel_error:
-                self.errors.append('oracle_watchdog_cancel_after_begin:' + repr(cancel_error))
-            finally:
-                if stream is not None:
-                    if cancelled:
-                        try: stream.close()
-                        except BaseException as close_error:
-                            self.errors.append('oracle_watchdog_close_after_begin:' + repr(close_error))
-                    else:
-                        # Do not allow a live timer to write to a reused fd.
-                        self._retained_streams.append(stream)
-                self._lock.release()
-            return None
-
-    def finish(self, ticket):
-        if ticket is None:
-            return None
-        stream = ticket['stream']
-        cancelled = False
-        try:
-            self.api.cancel_dump_traceback_later()
-            cancelled = True
-            stream.close()
-            ticket['finished_ns'] = time.monotonic_ns()
-            self._completed.append(ticket)
-            return {'file':str(ticket['path']), 'armed_ns':ticket['armed_ns'],
-                'finished_ns':ticket['finished_ns'], 'timeout_ns':20_000_000}
-        except BaseException as error:
-            self.errors.append('oracle_watchdog_finish:' + repr(error))
-            if not cancelled:
-                # A timer might still write: retain the fd until OS teardown.
-                self._retained_streams.append(stream)
-            else:
-                try:
-                    stream.close()
-                except BaseException as close_error:
-                    self.errors.append('oracle_watchdog_finish_close:' + repr(close_error))
-            return None
-        finally:
-            self._lock.release()
-
-    def cleanup_errors(self):
-        if not self._lock.acquire(blocking=False):
-            return [*self.errors, 'oracle_watchdog_callback_still_active']
-        try:
-            import os
-            for ticket in self._completed:
-                try:
-                    with ticket['path'].open('rb') as stream:
-                        os.fsync(stream.fileno())
-                        raw = stream.read()
-                    self.records.append({'file':str(ticket['path']), 'bytes':len(raw),
-                        'sha256':hashlib.sha256(raw).hexdigest(),
-                        'armed_ns':ticket['armed_ns'], 'finished_ns':ticket['finished_ns'],
-                        'timeout_ns':20_000_000})
-                except BaseException as error:
-                    self.errors.append('oracle_watchdog_cleanup:' + repr(error))
-            self._completed.clear()
-            return list(self.errors)
-        finally:
-            self._lock.release()
-
-
 def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile):
     """Diagnose contention on the same producer lock, without changing its scope."""
     lock = getattr(ingress, 'lock', None)
@@ -6138,7 +6038,6 @@ class TrainingWorkerIO:
         self._event_sink = emit
         self._event_sink_owner = getattr(emit, '__self__', None)
         self._oracle_lock_probe = threading.local()
-        self._oracle_watchdog = OracleTracebackWatchdog(descriptor['run_root'])
         self.emit = self._emit
         self.fault_hooks = set()
         self.now, self.pause = time.monotonic_ns, asyncio.sleep
@@ -6976,9 +6875,6 @@ class TrainingWorkerIO:
                         if probe_local is not None:
                             callback_stages['previous_lock_probe'] = getattr(probe_local, 'current', None)
                             probe_local.current = callback_stages['schedstat_probe']
-                        watchdog = getattr(self, '_oracle_watchdog', None)
-                        if watchdog is not None:
-                            callback_stages['oracle_watchdog_ticket'] = watchdog.begin()
                 except BaseException:
                     pass
             ingress_received_ns = received_ns
@@ -7408,15 +7304,6 @@ class TrainingWorkerIO:
                 if timing is not None:
                     callback_stages['producer_timing'] = timing
                 probe = callback_stages.pop('schedstat_probe', None)
-                watchdog_ticket = callback_stages.pop('oracle_watchdog_ticket', None)
-                if watchdog_ticket is not None:
-                    try:
-                        watchdog_result = self._oracle_watchdog.finish(watchdog_ticket)
-                        if probe is not None:
-                            probe['watchdog'] = watchdog_result
-                    except BaseException:
-                        # The watchdog latches its own failures for cleanup.
-                        pass
                 if probe is not None:
                     try:
                         probe_local = getattr(self, '_oracle_lock_probe', None)
@@ -9546,14 +9433,6 @@ class TrainingWorkerIO:
         if not self._stop_worker_executor_thread(deadline_ns=deadline_ns):
             errors.append('worker_executor_thread_not_joined')
         errors.extend(self.close_context())
-        watchdog = getattr(self, '_oracle_watchdog', None)
-        if watchdog is not None:
-            errors.extend(watchdog.cleanup_errors())
-            try:
-                self.emit('ORACLE_WATCHDOG_CLEANUP', {'records':watchdog.records,
-                    'errors':list(watchdog.errors), 'steady_ns':self.now()})
-            except BaseException as error:
-                errors.append('oracle_watchdog_cleanup_evidence:' + repr(error))
         if self.now() > deadline_ns:
             errors.append('worker_cleanup_deadline_exceeded')
         self.emit('WORKER_CLEANUP', {'errors': errors, 'owned_calls_pending': len(self.control.owned_calls),
@@ -15876,9 +15755,6 @@ async def training_child(path):
             except BaseException as exc:
                 cleanup_errors.append(repr(exc))
                 cleanup_errors.extend(io.close_context())
-                watchdog = getattr(io, '_oracle_watchdog', None)
-                if watchdog is not None:
-                    cleanup_errors.extend(watchdog.cleanup_errors())
         try:
             sink.close(deadline_ns=cleanup_deadline)
         except BaseException as exc:

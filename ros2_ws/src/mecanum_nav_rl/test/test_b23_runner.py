@@ -16230,7 +16230,7 @@ def test_oracle_producer_trace_caps_work_and_retains_late_pair_identity():
     sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
 
 
-def test_oracle_schedstat_probe_is_bounded_and_preserves_wire_and_delivery(tmp_path):
+def test_oracle_schedstat_probe_is_bounded_and_preserves_wire_and_delivery():
     import hashlib
     from nav_msgs.msg import Odometry
     from rclpy.serialization import serialize_message
@@ -16239,10 +16239,6 @@ def test_oracle_schedstat_probe_is_bounded_and_preserves_wire_and_delivery(tmp_p
     events=[]; delivered=[]
     worker.events=[]; worker._event_sink_owner=None
     worker._oracle_lock_probe=threading.local(); worker._emit_lock=threading.RLock()
-    class FakeWatchdogApi:
-        def dump_traceback_later(self,*_args,**_kwargs): pass
-        def cancel_dump_traceback_later(self): pass
-    worker._oracle_watchdog=runner_module.OracleTracebackWatchdog(tmp_path,api=FakeWatchdogApi())
     worker._event_sink=lambda event,facts:events.append((event,facts))
     worker.emit=worker._emit
     worker._last_dds_publication_sequences={}; worker._r07c_restart_started_ns=None
@@ -16276,9 +16272,6 @@ def test_oracle_schedstat_probe_is_bounded_and_preserves_wire_and_delivery(tmp_p
     assert all(f['wire_sha256']==digest for f in wires)
     assert all(value.header.stamp.nanosec==210_000_000 and stamp>0 for value,stamp in delivered)
     assert worker._reset_oracle_trace_state['schedstat_remaining']==0
-    assert worker._oracle_watchdog.cleanup_errors()==[]
-    assert len(worker._oracle_watchdog.records)==4
-    assert all('watchdog' in probe for probe in probes)
 
 
 def test_oracle_schedstat_unavailable_never_masks_original_callback_error():
@@ -16368,100 +16361,6 @@ def test_observed_emit_lock_caps_probes_without_losing_events():
     probe=worker._oracle_lock_probe.current
     assert len(probe['emit_lock_attempts'])==32 and probe['emit_lock_omitted']==3
     assert [facts['iteration'] for _,facts in events]==list(range(35))
-
-
-def test_oracle_watchdog_owns_timer_caps_and_hashes_after_cleanup(tmp_path):
-    class Api:
-        def __init__(self): self.active=None; self.calls=[]
-        def dump_traceback_later(self,timeout,*,repeat,file,exit):
-            assert self.active is None and timeout==.020 and repeat is False and exit is False
-            self.active=file;self.calls.append('arm')
-        def cancel_dump_traceback_later(self):
-            assert self.active is not None
-            self.active.write(b'synthetic trace\n');self.active=None;self.calls.append('cancel')
-    api=Api();watchdog=runner_module.OracleTracebackWatchdog(tmp_path,api=api)
-    for n in range(4):
-        ticket=watchdog.begin();assert ticket is not None
-        assert watchdog.begin() is None and watchdog.cleanup_errors()==['oracle_watchdog_callback_still_active']
-        summary=watchdog.finish(ticket)
-        assert summary['file'].endswith(f'oracle-watchdog-{n+1:02d}.trace')
-        assert ticket['stream'].closed and watchdog.records==[]
-    assert watchdog.begin() is None and api.calls==['arm','cancel']*4
-    assert watchdog.cleanup_errors()==[] and len(watchdog.records)==4
-    import hashlib
-    assert all(row['sha256']==hashlib.sha256(b'synthetic trace\n').hexdigest() for row in watchdog.records)
-    assert watchdog.cleanup_errors()==[] and len(watchdog.records)==4
-
-
-def test_oracle_watchdog_cancel_failure_retains_fd_and_fails_cleanup(tmp_path):
-    class Api:
-        def dump_traceback_later(self,*_args,**_kwargs): pass
-        def cancel_dump_traceback_later(self): raise OSError('cancel failed')
-    watchdog=runner_module.OracleTracebackWatchdog(tmp_path,api=Api())
-    ticket=watchdog.begin();assert ticket is not None
-    assert watchdog.finish(ticket) is None
-    assert not ticket['stream'].closed and watchdog.begin() is None
-    assert any('cancel failed' in error for error in watchdog.cleanup_errors())
-    # Fake API never armed a real timer; close only this test-owned fake fd.
-    ticket['stream'].close()
-
-
-def test_oracle_watchdog_refuses_existing_file_without_overwrite(tmp_path):
-    class Api:
-        def dump_traceback_later(self,*_args,**_kwargs): pytest.fail('must not arm')
-        def cancel_dump_traceback_later(self): pytest.fail('must not cancel unknown timer')
-    path=tmp_path/'oracle-watchdog-01.trace';path.write_bytes(b'owned evidence')
-    watchdog=runner_module.OracleTracebackWatchdog(tmp_path,api=Api())
-    assert watchdog.begin() is None
-    assert path.read_bytes()==b'owned evidence'
-    assert any('oracle_watchdog_begin' in error for error in watchdog.cleanup_errors())
-
-
-def test_oracle_watchdog_prevents_concurrent_timer_replacement(tmp_path):
-    class Api:
-        def __init__(self):self.arms=0;self.cancels=0
-        def dump_traceback_later(self,*_args,**_kwargs):self.arms+=1
-        def cancel_dump_traceback_later(self):self.cancels+=1
-    api=Api();other_root=tmp_path/'other';other_root.mkdir()
-    first=runner_module.OracleTracebackWatchdog(tmp_path,api=api)
-    second=runner_module.OracleTracebackWatchdog(other_root,api=api)
-    ticket=first.begin();assert ticket is not None
-    found=[]
-    thread=threading.Thread(target=lambda:found.append(second.begin()))
-    thread.start();thread.join(1.)
-    assert not thread.is_alive() and found==[None] and api.arms==1
-    first.finish(ticket);assert first.cleanup_errors()==[]
-    ticket2=second.begin();assert ticket2 is not None
-    second.finish(ticket2);assert second.cleanup_errors()==[]
-    assert (api.arms,api.cancels)==(2,2)
-
-
-def test_oracle_watchdog_real_process_dump_and_sigterm_cleanup(tmp_path):
-    import subprocess,sys
-    script='''import json,sys,time
-from mecanum_nav_rl.runtime_simulation.b23_runner import OracleTracebackWatchdog
-w=OracleTracebackWatchdog(sys.argv[1]); t=w.begin(); print("READY",flush=True)
-if sys.argv[2]=="kill": time.sleep(5)
-else:
- time.sleep(.04);w.finish(t);errors=w.cleanup_errors()
- print(json.dumps({"errors":errors,"records":w.records}),flush=True)
-'''
-    good=tmp_path/'good';good.mkdir()
-    proc=subprocess.run([sys.executable,'-B','-c',script,str(good),'ok'],capture_output=True,text=True,timeout=5)
-    assert proc.returncode==0 and proc.stdout.splitlines()[0]=='READY'
-    result=json.loads(proc.stdout.splitlines()[1]);assert result['errors']==[]
-    assert len(result['records'])==1 and result['records'][0]['bytes']>0
-    kill=tmp_path/'kill';kill.mkdir()
-    child=subprocess.Popen([sys.executable,'-B','-c',script,str(kill),'kill'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-    try:
-        assert child.stdout.readline().strip()=='READY'
-        child.terminate();child.communicate(timeout=5)
-        assert child.returncode is not None and child.returncode!=0
-        path=kill/'oracle-watchdog-01.trace'; size=path.stat().st_size
-        time.sleep(.05);assert path.stat().st_size==size
-    finally:
-        if child.poll() is None:
-            child.kill();child.communicate(timeout=5)
 
 
 def test_emit_holder_snapshot_reports_observations_during_real_contention():
