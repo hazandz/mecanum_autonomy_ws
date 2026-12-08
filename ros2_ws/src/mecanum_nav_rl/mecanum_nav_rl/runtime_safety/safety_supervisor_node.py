@@ -749,7 +749,6 @@ class SafetySupervisorNode(Node):
     def _start_local_training_liveness_monitor(self):
         """Capture executor stacks once if the steady timer stops progressing."""
         import sys
-        import traceback
         stop = threading.Event()
         self._local_training_liveness_stop = stop
 
@@ -760,19 +759,30 @@ class SafetySupervisorNode(Node):
                 gap_ns = observed_ns - last_ns
                 if gap_ns < 70_000_000:
                     continue
+                # Chỉ đọc metadata của tám frame gần nhất, không tải source.
+                capture_started_ns = time.monotonic_ns()
                 frames = sys._current_frames()
                 stacks = []
                 for thread in threading.enumerate():
                     frame = frames.get(thread.ident)
                     if frame is None:
                         continue
+                    stack = []
+                    while frame is not None and len(stack) < 8:
+                        stack.append({'file':frame.f_code.co_filename,
+                            'line':frame.f_lineno, 'function':frame.f_code.co_name})
+                        frame = frame.f_back
+                    stack.reverse()
                     stacks.append({'thread_name':thread.name,
-                        'native_id':thread.native_id,
-                        'stack':traceback.format_stack(frame)[-8:]})
+                        'native_id':thread.native_id, 'stack':stack})
+                capture_completed_ns = time.monotonic_ns()
                 try:
                     self.local_training.emit('SAFETY_TIMER_LIVENESS_GAP', {
                         'last_callback_entry_ns':last_ns,
                         'observed_ns':observed_ns, 'gap_ns':gap_ns,
+                        'capture_started_ns':capture_started_ns,
+                        'capture_completed_ns':capture_completed_ns,
+                        'stack_frame_limit':8,
                         'ros_ns':self.get_clock().now().nanoseconds,
                         'executor_threads':stacks})
                 except BaseException:

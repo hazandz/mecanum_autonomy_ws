@@ -1551,3 +1551,41 @@ def test_safety_input_invalid_identity_rejects_before_serialization(local_adapte
         lambda message: pytest.fail('invalid input must not be serialized'))
     local_adapter.adapter.on_safety_input(bad)
     assert local_adapter.adapter.fault == 'SAFETY_INPUT_IDENTITY'
+
+
+def test_liveness_monitor_stack_capture_does_not_read_source_lines(monkeypatch):
+    """Thu frame hữu hạn mà không đợi source reader trong monitor thật."""
+    import linecache
+    import threading
+    import time
+    from types import SimpleNamespace
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
+
+    calls = []
+    original = linecache.getlines
+    def tracked_getlines(*args, **kwargs):
+        if threading.current_thread().name == 'local-training-safety-liveness-monitor':
+            calls.append(args[0])
+        return original(*args, **kwargs)
+    monkeypatch.setattr(linecache, 'getlines', tracked_getlines)
+    node = object.__new__(SafetySupervisorNode)
+    events = []
+    node.local_training = SimpleNamespace(emit=lambda *item: events.append(item))
+    node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=123))
+    node._local_training_last_callback_entry_ns = time.monotonic_ns()-90_000_000
+    node._start_local_training_liveness_monitor()
+    try:
+        deadline = time.monotonic()+1.0
+        while not events and time.monotonic() < deadline:
+            time.sleep(0.005)
+    finally:
+        node._stop_local_training_liveness_monitor()
+    assert len(events) == 1
+    assert not calls, 'liveness monitor đã đọc source text trong lúc capture'
+    frames = [frame for thread in events[0][1]['executor_threads'] for frame in thread['stack']]
+    assert frames and all(set(frame) == {'file', 'line', 'function'} for frame in frames)
+    facts = events[0][1]
+    assert facts['stack_frame_limit'] == 8
+    assert facts['observed_ns'] <= facts['capture_started_ns'] <= facts['capture_completed_ns']
+    assert all(len(thread['stack']) <= 8 for thread in facts['executor_threads'])
+    assert not node._local_training_liveness_thread.is_alive()
