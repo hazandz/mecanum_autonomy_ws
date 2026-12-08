@@ -16806,3 +16806,20 @@ def test_safety_timing_whitelist_retains_queue_error(tmp_path):
     finally:
         with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
             sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+
+
+def test_r01a_ingress_lock_capture_is_opt_in_and_closes_on_failure():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import oracle_lock_attribution_enabled, r01a_ingress_lock_capture
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+    assert oracle_lock_attribution_enabled({'case':'R01a'}) is False
+    assert oracle_lock_attribution_enabled({'case':'R01a', 'oracle_lock_attribution':True}) is True
+    with pytest.raises(ValueError, match='R01a only'):
+        oracle_lock_attribution_enabled({'case':'R08', 'oracle_lock_attribution':True})
+    with pytest.raises(ValueError, match='R01a only'):
+        oracle_lock_attribution_enabled({'case':'R01a', 'oracle_lock_attribution':1})
+    probe = BoundedIngressLock()
+    io = NS(ingress=NS(lock=probe))
+    with pytest.raises(ValueError, match='reset failed'):
+        with r01a_ingress_lock_capture(io):
+            raise ValueError('reset failed')
+    assert probe.report()['window']['end_ns'] is not None

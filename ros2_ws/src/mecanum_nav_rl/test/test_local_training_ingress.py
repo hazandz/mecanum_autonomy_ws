@@ -2248,3 +2248,177 @@ def test_admission_built_is_suppressed_after_revoke_reset_or_lifecycle_change(so
     assert not revoker.is_alive() and not producer.is_alive() and not errors
     assert not f.sent
     assert any(event == 'ADMISSION_PUBLICATION_SUPPRESSED' for event, _ in f.events)
+
+
+def test_ingress_lock_probe_records_production_entrypoints_without_changing_output(source):
+    import hashlib
+    from rclpy.serialization import deserialize_message
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+    f = source
+    reference_events = []
+    reference_sent = []
+    reference = LocalTrainingIngress(f.ingress.identity, f.ingress.profile,
+        final_publisher_id=55, policy_source_id=33, safe_stop_source_id=44,
+        safety_publish=reference_sent.append,
+        emit=lambda name, facts:reference_events.append((name, facts)),
+        now_ns=lambda:f.clock.steady, now_ros_ns=lambda:f.clock.ros)
+    reference.bind_lifecycle(f.life)
+    reference.reset_noise(2026102900)
+    reference.inhibit()
+    reference_events.clear()
+    probe = BoundedIngressLock()
+    f.ingress.lock = probe
+    probe.open_window()
+    f.ingress.inhibit()
+    f.events.clear()
+    f.ingress.on_backend(f.backend())
+    sample = f.ingress.on_ground_truth(f.gt())
+    reference.on_backend(f.backend())
+    reference_sample = reference.on_ground_truth(f.gt())
+    probe.close_window()
+    report = probe.report()
+    rows = [row for slot in report['threads'] for row in slot['rows']]
+    sites = [row[4] for row in rows]
+    assert sample.output.snapshot.timestamp_ns == f.clock.ros
+    assert len(f.ingress.physics_pairs) == 1 and f.sent
+    assert sample == reference_sample
+    assert f.sent == reference_sent
+    def canonical_events(events, pair, sent):
+        result = []
+        for name, facts in events:
+            if name == 'INGRESS_LOCK_TIMING':
+                continue
+            facts = dict(facts)
+            if name == 'ADMISSION_BUILT':
+                assert deserialize_message(bytes.fromhex(facts.pop('message_cdr_hex')),
+                    LocalTrainingSafetyInput) == sent[0]
+            if name == 'PHYSICS_PAIR':
+                assert facts.pop('backend_sha256') == hashlib.sha256(pair.backend_bytes).hexdigest()
+                assert facts.pop('oracle_sha256') == hashlib.sha256(pair.oracle_bytes).hexdigest()
+            result.append((name, facts))
+        return result
+    actual_pair = f.ingress.physics_pairs[-1]
+    reference_pair = reference.physics_pairs[-1]
+    assert deserialize_message(actual_pair.backend_bytes, SimulationContactState) == deserialize_message(
+        reference_pair.backend_bytes, SimulationContactState)
+    assert deserialize_message(actual_pair.oracle_bytes, Odometry) == deserialize_message(
+        reference_pair.oracle_bytes, Odometry)
+    assert canonical_events(f.events, actual_pair, f.sent) == canonical_events(
+        reference_events, reference_pair, reference_sent)
+    assert any(site.get('function') == 'on_ground_truth' and
+        site.get('source_stamp_ns') == f.clock.ros for site in sites)
+    assert any(site.get('section') == 'backend_status' for site in sites)
+    assert any(site.get('section') == 'admission_publication' and
+        site.get('sample_sequence') == f.sent[-1].sample_sequence for site in sites)
+    assert not report['unregistered_acquisitions'] and not report['metadata_errors_possible']
+
+
+def test_ingress_lock_probe_preserves_nested_and_window_boundaries():
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+    probe = BoundedIngressLock(rows_per_slot=4)
+    with probe as value:
+        assert value is True
+        probe.open_window()
+        with probe:
+            pass  # Lấy trước window rồi reenter: không tạo outer hold giả.
+    assert not probe.report()['threads']
+    with probe:
+        with probe:
+            pass
+        probe.close_window()  # Outer release sau stop phải được đánh dấu qua biên.
+    report = probe.report()
+    row = report['threads'][0]['rows'][0]
+    assert row[5] == 1 and row[1] <= report['window']['end_ns'] <= row[6]
+    assert report['nested_unobserved'] == 1
+    assert report['boundary_crossing_or_unrecorded'] == 'UNKNOWN'
+
+
+def test_ingress_lock_probe_preserves_nonblocking_timeout_exception_and_capacity():
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+    probe = BoundedIngressLock(rows_per_slot=1)
+    probe.open_window()
+    held = threading.Event()
+    release = threading.Event()
+    def owner():
+        with probe:
+            held.set()
+            assert release.wait(2.)
+    thread = threading.Thread(target=owner)
+    thread.start()
+    try:
+        assert held.wait(1.)
+        assert probe.acquire(False) is False
+        assert probe.acquire(timeout=.01) is False
+    finally:
+        release.set()
+        thread.join(2.)
+    assert not thread.is_alive()
+    with pytest.raises(ValueError, match='original failure'):
+        with probe:
+            raise ValueError('original failure')
+    with probe:
+        pass
+    probe.close_window()
+    report = probe.report()
+    assert report['failed_nonblocking_acquisition'] == 'UNKNOWN'
+    assert sum(slot['dropped'] for slot in report['threads']) >= 1
+
+
+def test_ingress_lock_probe_unregistered_slots_are_reported():
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+    probe = BoundedIngressLock(slot_count=1)
+    probe.open_window()
+    def take():
+        with probe:
+            pass
+    first = threading.Thread(target=take)
+    second = threading.Thread(target=take)
+    first.start(); first.join(1.)
+    second.start(); second.join(1.)
+    probe.close_window()
+    report = probe.report()
+    assert not first.is_alive() and not second.is_alive()
+    assert len(report['threads']) == 1 and report['unregistered_acquisitions'] == 1
+
+
+def test_ingress_lock_probe_release_on_observer_interrupt(monkeypatch):
+    from mecanum_nav_rl.runtime_simulation import local_training_lock_probe as module
+    probe = module.BoundedIngressLock()
+    probe.open_window()
+    assert probe.acquire()
+    with monkeypatch.context() as patch:
+        def interrupt():
+            raise KeyboardInterrupt('observer clock interrupted')
+        patch.setattr(module.time, 'monotonic_ns', interrupt)
+        with pytest.raises(KeyboardInterrupt, match='observer clock interrupted'):
+            probe.release()
+    acquired = []
+    def try_acquire():
+        acquired.append(probe.acquire(False))
+        if acquired[-1]:
+            probe.release()
+    thread = threading.Thread(target=try_acquire)
+    thread.start(); thread.join(1.)
+    assert acquired == [True] and not thread.is_alive()
+    assert probe.report()['metadata_errors_possible']
+
+
+def test_ingress_lock_probe_does_not_read_clocks_outside_window(monkeypatch):
+    from mecanum_nav_rl.runtime_simulation import local_training_lock_probe as module
+    probe = module.BoundedIngressLock()
+    def unexpected():
+        raise AssertionError('clock read outside capture')
+    with monkeypatch.context() as patch:
+        patch.setattr(module.time, 'monotonic_ns', unexpected)
+        patch.setattr(module.time, 'thread_time_ns', unexpected)
+        with probe:
+            pass
+    assert not probe.report()['metadata_errors_possible']
+    probe.open_window()
+    probe.close_window()
+    with monkeypatch.context() as patch:
+        patch.setattr(module.time, 'monotonic_ns', unexpected)
+        patch.setattr(module.time, 'thread_time_ns', unexpected)
+        with probe:
+            pass
+    assert not probe.report()['metadata_errors_possible']

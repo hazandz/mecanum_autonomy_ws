@@ -1369,6 +1369,16 @@ def bounded_worker_thread_handoff(interval_s=0.001):
 _RESET_HANDOFF_LOCK = threading.Lock()
 
 
+@contextlib.contextmanager
+def r01a_ingress_lock_capture(io):
+    """Giới hạn probe trong reset đầu, kể cả khi reset thất bại."""
+    io.ingress.lock.open_window()
+    try:
+        yield
+    finally:
+        io.ingress.lock.close_window()
+
+
 async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None, **kwargs):
     """Bound worker thread handoff during the unchanged reset transaction."""
     if not _RESET_HANDOFF_LOCK.acquire(blocking=False):
@@ -6034,7 +6044,8 @@ def enqueue_ros_clock_catchup(queue, lock, *, source_stamp_ns, ros_now_ns,
 class TrainingWorkerIO:
     """ROS I/O của một worker sở hữu riêng context, nodes, executor và RPC."""
 
-    def __init__(self, descriptor, document, asset_manifest, emit):
+    def __init__(self, descriptor, document, asset_manifest, emit, *, lock_attribution=False):
+        self._lock_attribution = lock_attribution
         import rclpy
         from rclpy.context import Context
         from rclpy.node import Node
@@ -6216,7 +6227,7 @@ class TrainingWorkerIO:
             self.ingress = LocalTrainingIngress(identity, document['training']['local_training'],
                 final_publisher_id=self.final.publisher_instance_id, policy_source_id=self.policy_source_id,
                 safe_stop_source_id=self.safe_stop_source_id, safety_publish=self._publish_safety_input,
-                emit=emit_ingress_evidence, now_ros_ns=self.ros_now)
+                emit=emit_ingress_evidence, now_ros_ns=self.ros_now, lock_attribution=lock_attribution)
             self.ingress.application_ready_callback = self._notify_backend_application_waiter
             self.ingress.physics_pair_ready_callback = self._notify_physics_pair_waiter
             self.final.ingress = self.ingress
@@ -9489,6 +9500,22 @@ class TrainingWorkerIO:
         if not self._stop_worker_executor_thread(deadline_ns=deadline_ns):
             errors.append('worker_executor_thread_not_joined')
         errors.extend(self.close_context())
+        if getattr(self, '_lock_attribution', False):
+            probe = getattr(getattr(self, 'ingress', None), 'lock', None)
+            if errors:
+                errors.append('ingress_lock_probe_not_drained_after_unclean_join')
+            else:
+                try:
+                    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+                    if not isinstance(probe, BoundedIngressLock):
+                        raise RuntimeError('ingress lock probe missing')
+                    probe.close_window()
+                    report = probe.report()
+                    report.update(run_id=self.descriptor['run_id'],
+                        invocation_id=self.descriptor['invocation_id'])
+                    write_record_once(Path(self.descriptor['run_root'])/'ingress-lock-probe.json', report)
+                except Exception as error:
+                    errors.append('ingress_lock_probe_write:' + repr(error))
         if self.now() > deadline_ns:
             errors.append('worker_cleanup_deadline_exceeded')
         self.emit('WORKER_CLEANUP', {'errors': errors, 'owned_calls_pending': len(self.control.owned_calls),
@@ -14589,6 +14616,7 @@ async def training_child(path):
     from mecanum_nav_rl.runtime_simulation.local_training_coordinator import LocalTrainingB1Adapter
     from mecanum_nav_rl.simulation.local_training_reset import ResetTarget
     descriptor, packet = load_child_descriptor(path, 'worker')
+    lock_attribution = oracle_lock_attribution_enabled(packet)
     sink = QueuedRunEvidence(RunEvidence(descriptor['run_root'], 'worker',
         run_id=descriptor['run_id'], invocation_id=descriptor['invocation_id']))
     io = None
@@ -14601,7 +14629,10 @@ async def training_child(path):
         preparation_started_ns = time.monotonic_ns()
         artifact = ScenarioArtifactLoader(expected_gazebo_world_name=asset['world_id'],
             expected_world_file_sha256=asset['world_file_sha256']).load(Path(packet['scenario']).read_text())
-        io = TrainingWorkerIO(descriptor, document, asset, sink.record)
+        if lock_attribution:
+            io = TrainingWorkerIO(descriptor, document, asset, sink.record, lock_attribution=True)
+        else:
+            io = TrainingWorkerIO(descriptor, document, asset, sink.record)
         io.fault_hooks = set(packet['fault_hooks'])
         loop = asyncio.get_running_loop()
         import signal
@@ -15744,7 +15775,11 @@ async def training_child(path):
                             'policy_steps_committed':1, **checked, 'completed_ns':time.monotonic_ns()}
         elif packet['case'] == 'R01a':
             target = ResetTarget(**packet['reset_target'])
-            await io.reset_episode(b1, seed=packet['episode_seeds'][0], target=target, paused_hold_s=.250)
+            if packet.get('oracle_lock_attribution', False):
+                with r01a_ingress_lock_capture(io):
+                    await io.reset_episode(b1, seed=packet['episode_seeds'][0], target=target, paused_hold_s=.250)
+            else:
+                await io.reset_episode(b1, seed=packet['episode_seeds'][0], target=target, paused_hold_s=.250)
             transition = await io.policy_step(b1, (0.4, 0., 0.))
             if transition.termination.terminated or transition.termination.truncated:
                 raise RuntimeError('R01a first POLICY terminated before active reset')
@@ -15842,6 +15877,13 @@ def _resolve_b23_evidence_root(path, *, canonical_root='/home/hazan/mecanum_runt
     return selected
 
 
+def oracle_lock_attribution_enabled(packet):
+    enabled = packet.get('oracle_lock_attribution', False)
+    if type(enabled) is not bool or (enabled and packet.get('case') != 'R01a'):
+        raise ValueError('oracle lock attribution is opt-in for R01a only')
+    return enabled
+
+
 def verify_packet(path, expected_sha256):
     """Pin mọi input trước spawn; packet không tự cấp thêm phase/hook."""
     import os
@@ -15869,6 +15911,7 @@ def verify_packet(path, expected_sha256):
     expected_scenario = {'R09a':'B2_GOAL_SETTLE_V1', 'R09b':'B2_CONTACT_V1'}.get(
         packet.get('case'), 'B2_SOAK_V1')
     expected_runtime_parameters = case_runtime_parameters(packet.get('case'))
+    oracle_lock_attribution_enabled(packet)
     if packet.get('case_runtime_parameters') != expected_runtime_parameters:
         raise ValueError('case-specific runtime parameters differ from source-pinned authority')
     if packet.get('case') == 'R09b':
@@ -16822,6 +16865,9 @@ def prepare_packet(args):
     from dataclasses import replace
     from mecanum_nav_bringup.local_training_launch_contract import build_launch_plan, write_bound_world, load_bound_config
     from mecanum_nav_bringup.local_training_process_supervisor import _physics_engine_plugin_path
+    lock_attribution = getattr(args, 'oracle_lock_attribution', False)
+    if type(lock_attribution) is not bool or (lock_attribution and args.case != 'R01a'):
+        raise ValueError('oracle lock attribution is opt-in for R01a only')
     prefix, repo = Path(args.install).resolve(strict=True), Path(args.repo).resolve(strict=True)
     commit_record = command_record(['git', '-C', str(repo), 'rev-parse', 'HEAD'], timeout_s=5.)
     if commit_record['returncode'] != 0 or commit_record['stdout'].strip() != args.commit:
@@ -16947,6 +16993,8 @@ def prepare_packet(args):
             'excluded_actions':['B22 contact-only runtime','hardware/HIL','PPO training'],
             'quoted_approval':'B23_CAMPAIGN_APPROVED; case-scoped campaign hook.'},
         'source_preflight':[commit_record,branch,dirty]}
+    if lock_attribution:
+        packet['oracle_lock_attribution'] = True
     if args.case == 'R09b':
         packet['task_fixture'] = dict(R09B_TASK_FIXTURE)
     runtime_parameters = case_runtime_parameters(args.case)
@@ -17291,6 +17339,7 @@ def main(argv=None):
         prepare.add_argument('--'+key, required=True)
     prepare.add_argument('--evidence-root')
     prepare.add_argument('--case', choices=tuple(CASE_HOOKS), default='R01a')
+    prepare.add_argument('--oracle-lock-attribution', action='store_true')
     prepare.add_argument('--fault-hook', choices=tuple(sorted({hook for hooks in CASE_HOOKS.values() for hook in hooks})))
     prepare.add_argument('--junit', action='append', required=True)
     for role in ('launch','parent'):

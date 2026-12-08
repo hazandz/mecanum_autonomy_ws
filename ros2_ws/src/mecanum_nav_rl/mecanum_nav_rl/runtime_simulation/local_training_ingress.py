@@ -89,7 +89,7 @@ class LocalTrainingIngress:
 
     def __init__(self, identity: BackendSessionIdentity, profile: dict, *, final_publisher_id: int,
                  policy_source_id: int, safe_stop_source_id: int, safety_publish, emit,
-                 now_ns=time.monotonic_ns, now_ros_ns):
+                 now_ns=time.monotonic_ns, now_ros_ns, lock_attribution=False):
         if not isinstance(identity, BackendSessionIdentity):
             raise TypeError('verified backend session identity required')
         if any(type(v) is not int or not 0 < v < 2**64 for v in
@@ -104,7 +104,11 @@ class LocalTrainingIngress:
         # State mutation and Safety publication use one serialization lock.
         # Keeping a second publication mutex created an ingress->publication
         # / publication->ingress lock cycle in runner helpers and callbacks.
-        self.lock = threading.RLock()
+        if lock_attribution:
+            from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+            self.lock = BoundedIngressLock()
+        else:
+            self.lock = threading.RLock()
         # Independent serialization is retained only for SafetyState producer
         # receipt vs its DDS callback; it is never acquired by admission or
         # revocation paths that already hold self.lock.
