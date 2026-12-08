@@ -491,6 +491,15 @@ class LocalTrainingIngress:
             self.admission_publication_enabled = True
 
     def on_ground_truth(self, msg, *, received_steady_ns=None):
+        from nav_msgs.msg import Odometry
+        if not isinstance(msg, Odometry):
+            self._fail('oracle type mismatch')
+        stamp = stamp_ns(msg.header.stamp)
+        received = self.now() if received_steady_ns is None else received_steady_ns
+        if type(received) is not int or received < 0:
+            self._fail('oracle receive timestamp invalid')
+        # CDR chỉ dựa vào message đầu vào; không giữ khóa state khi serialize.
+        raw = serialize_message(msg)
         pair_evidence = []
         deferred_events = []
         deferred_publications = []
@@ -500,7 +509,7 @@ class LocalTrainingIngress:
         completed = False
         try:
             result = self._on_ground_truth(msg, pair_evidence, deferred_events,
-                received_steady_ns=received_steady_ns,
+                raw=raw, stamp=stamp, received=received,
                 deferred_publications=deferred_publications)
             completed = True
             return result
@@ -587,17 +596,9 @@ class LocalTrainingIngress:
                     'lock_log_cpu_done_ns':lock_log_cpu_done, 'deferred_cpu_done_ns':deferred_cpu_done,
                     'flush_cpu_done_ns':flush_cpu_done, 'pair_cpu_done_ns':pair_cpu_done})
 
-    def _on_ground_truth(self, msg, pair_evidence, deferred_events, *,
-            received_steady_ns=None, deferred_publications=None):
-        from nav_msgs.msg import Odometry
-        if not isinstance(msg, Odometry):
-            self._fail('oracle type mismatch')
+    def _on_ground_truth(self, msg, pair_evidence, deferred_events, *, raw,
+            stamp, received, deferred_publications=None):
         with self.lock:
-            stamp = stamp_ns(msg.header.stamp)
-            received = self.now() if received_steady_ns is None else received_steady_ns
-            if type(received) is not int or received < 0:
-                self._fail('oracle receive timestamp invalid')
-            raw = serialize_message(msg)
             # The DDS receive steady time may be backdated from MessageInfo
             # after executor queue delay. Pair it with the GroundTruth source
             # ROS stamp, not the later ROS clock sampled when its callback ran.

@@ -2638,3 +2638,123 @@ def test_safety_state_snapshot_does_not_hold_physics_ingress_lock(source, monkey
     assert f.ingress.safety_state == state
     assert f.ingress.safety_state is not state
     assert f.ingress.safety_states[-1][2] is not f.ingress.safety_state
+
+
+def test_oracle_serialization_does_not_hold_physics_ingress_lock(source, monkeypatch):
+    """Serializer oracle bị giữ không được chặn backend vào khóa shared."""
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    f = source
+    oracle = f.gt()
+    backend = f.backend(iteration=1, sequence=1)
+    received = f.clock.steady
+    serialized = []
+    entered, release, backend_done = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+    original = module.serialize_message
+    def blocked_serialize(value):
+        if value is oracle:
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError('oracle serializer release timed out')
+        raw = original(value)
+        if value is oracle:
+            serialized.append(raw)
+        return raw
+    def oracle_callback():
+        try:
+            f.ingress.on_ground_truth(oracle, received_steady_ns=received)
+        except BaseException as error:
+            errors.append(error)
+    def backend_callback():
+        try:
+            f.ingress.on_backend(backend)
+            backend_done.set()
+        except BaseException as error:
+            errors.append(error)
+    monkeypatch.setattr(module, 'serialize_message', blocked_serialize)
+    oracle_thread = threading.Thread(target=oracle_callback, daemon=True)
+    backend_thread = threading.Thread(target=backend_callback, daemon=True)
+    oracle_thread.start()
+    try:
+        assert entered.wait(1)
+        backend_thread.start()
+        assert backend_done.wait(0.1), 'serializer oracle giữ khóa physics'
+    finally:
+        release.set()
+        oracle_thread.join(1)
+        if backend_thread.ident is not None:
+            backend_thread.join(1)
+    assert not oracle_thread.is_alive() and not backend_thread.is_alive() and not errors
+    assert len(f.ingress.physics_pairs) == 1
+    assert len(serialized) == 1
+    assert f.ingress.physics_pairs[0].oracle_bytes == serialized[0]
+    assert f.ingress.physics_pairs[0].oracle_received_steady_ns == received
+
+
+def test_oracle_inhibit_during_serialization_revalidates_current_state(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    f = source
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.confirm_observation0(f.ack(Control.Request.OP_CONFIRM_OBSERVATION0))
+    f.ingress.arm_pending(f.ack(Control.Request.OP_BIND_PENDING_STEP, 2))
+    assert f.ingress.pending_ack is not None
+    assert f.ingress.admission_state != LocalTrainingSafetyInput.ADMISSION_INHIBITED
+    f.sent.clear()
+    f.advance()
+    oracle = f.gt()
+    entered, release = threading.Event(), threading.Event()
+    errors = []
+    original = module.serialize_message
+    def blocked_serialize(value):
+        if value is oracle:
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError('oracle serializer release timed out')
+        return original(value)
+    def produce():
+        try:
+            f.ingress.on_ground_truth(oracle)
+        except BaseException as error:
+            errors.append(error)
+    monkeypatch.setattr(module, 'serialize_message', blocked_serialize)
+    thread = threading.Thread(target=produce, daemon=True)
+    thread.start()
+    try:
+        assert entered.wait(1)
+        f.ingress.inhibit()
+    finally:
+        release.set()
+        thread.join(1)
+    assert not thread.is_alive() and not errors
+    assert f.sent and all(x.admission_state == x.ADMISSION_INHIBITED for x in f.sent)
+    assert f.ingress.pending_ack is None
+
+
+def test_oracle_invalid_received_fails_before_serializer(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    def unexpected_serialize(_value):
+        raise AssertionError('invalid receive timestamp phải bị từ chối trước serialize')
+    monkeypatch.setattr(module, 'serialize_message', unexpected_serialize)
+    with pytest.raises(ValueError, match='oracle receive timestamp invalid'):
+        source.ingress.on_ground_truth(source.gt(), received_steady_ns=-1)
+    assert source.ingress.fault == 'oracle receive timestamp invalid'
+    assert not source.sent
+
+
+def test_oracle_serializer_failure_does_not_mutate_ingress(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    oracle = source.gt()
+    def fail_serialize(value):
+        if value is oracle:
+            raise RuntimeError('oracle serialization failed')
+        raise AssertionError('unexpected serialization')
+    monkeypatch.setattr(module, 'serialize_message', fail_serialize)
+    with pytest.raises(RuntimeError, match='oracle serialization failed'):
+        source.ingress.on_ground_truth(oracle)
+    assert not source.ingress.physics_pairs
+    assert not source.ingress._oracles
+    assert not source.sent
