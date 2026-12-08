@@ -5858,7 +5858,7 @@ def spin_receipt_executor_until_stopped(executor, stop_event, *, timeout_s=0.01)
 def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
                               budget_ns=WORKER_CALLBACK_BATCH_BUDGET_NS,
                               max_callbacks=WORKER_CALLBACK_BATCH_MAX,
-                              diagnostics=None, wait_timeout_s=0.):
+                              diagnostics=None, wait_timeout_s=0., before_wait=None):
     """Run ready callbacks through rclpy's public custom-executor seam.
 
     The one-callback pump could not keep up with the concurrent 100 Hz backend
@@ -5877,6 +5877,8 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
     while count < max_callbacks:
         if count and now_ns() - started_ns >= budget_ns:
             break
+        if before_wait is not None:
+            before_wait()
         wait_started_ns = now_ns()
         # Giữ nguyên kwargs giữa các lượt: rclpy tạo lại ready iterator khi
         # timeout đổi, làm mất lượt của subscription phía sau trong wait set.
@@ -5932,7 +5934,7 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
 
 
 def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER_EXECUTOR_WAIT_S,
-                                       yield_fn=time.sleep):
+                                       yield_fn=time.sleep, before_wait=None):
     """Keep high-rate worker ingress moving independently of orchestration awaits."""
     if not callable(getattr(executor, 'wait_for_ready_callbacks', None)):
         raise TypeError('worker executor must provide wait_for_ready_callbacks')
@@ -5940,12 +5942,20 @@ def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER
         raise TypeError('worker executor stop event is invalid')
     if type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or timeout_s <= 0:
         raise ValueError('worker executor timeout must be finite and positive')
+    def drain_before_wait():
+        if not stop_event.is_set():
+            before_wait()
+
     while not stop_event.is_set():
         # Drain a bounded batch on the dedicated ingress thread. A one-callback
         # spin_once cycle fell behind the exact 100 Hz oracle/status join and
         # the worker's RMW reader reported message loss. Batch draining remains
         # bounded so orchestration, Safety and receipt executors can progress.
-        spin_ready_callback_batch(executor, wait_timeout_s=float(timeout_s))
+        if before_wait is None:
+            spin_ready_callback_batch(executor, wait_timeout_s=float(timeout_s))
+        else:
+            spin_ready_callback_batch(executor, wait_timeout_s=float(timeout_s),
+                before_wait=drain_before_wait)
         if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap_enabled', False):
             try:
                 yield_started_ns = time.monotonic_ns()
@@ -6096,6 +6106,7 @@ class TrainingWorkerIO:
         self._oracle_lock_probe = threading.local()
         self.emit = self._emit
         self.fault_hooks = set()
+        self._oracle_deferred_owner_enabled = False
         self.now, self.pause = time.monotonic_ns, asyncio.sleep
         self._policy_input_loop = asyncio.get_running_loop()
         self._policy_input_event = asyncio.Event()
@@ -7562,7 +7573,7 @@ class TrainingWorkerIO:
                 self._pending_future_receipts.popleft()
 
     def _deliver_future_ground_truth_after_clock(self):
-        """Xử lý tối đa một oracle đủ điều kiện mỗi pump turn, giữ tuổi DDS."""
+        """Xử lý tối đa một oracle đủ điều kiện mỗi lượt, giữ tuổi DDS."""
         if getattr(self, '_oracle_cleanup_started', False):
             return
         with self._pending_future_ground_truth_lock:
@@ -7847,7 +7858,8 @@ class TrainingWorkerIO:
                     raise RuntimeError(
                         'LOCAL_TRAINING oracle executor failed'
                     ) from self.oracle_executor_error
-                self._deliver_future_ground_truth_after_clock()
+                if not getattr(self, '_oracle_deferred_owner_enabled', False):
+                    self._deliver_future_ground_truth_after_clock()
                 self._deliver_future_receipts_after_clock()
                 self._deliver_r04d_ingress_lifecycle_if_due()
                 pause_started_ns = time.monotonic_ns()
@@ -9829,7 +9841,9 @@ class TrainingWorkerIO:
         _B23_EXECUTOR_DISPATCH.oracle_gap_enabled = True
         try:
             spin_worker_executor_until_stopped(
-                self.oracle_executor, self.oracle_executor_stop)
+                self.oracle_executor, self.oracle_executor_stop,
+                before_wait=lambda: self._deliver_future_ground_truth_after_clock()
+                if getattr(self, '_oracle_deferred_owner_enabled', False) else None)
         except BaseException as error:
             from rclpy.executors import ShutdownException, ExternalShutdownException
             expected_shutdown = (self.oracle_executor_stop.is_set()
@@ -14784,6 +14798,9 @@ async def training_child(path):
             scan_transform=lambda: io.safety._tf_buffer.lookup_transform('base_link', 'lidar_frame', Time()), emit=io.emit)
         io.emit('B1_ADAPTER_PREPARED', {
             'started_ns': preparation_started_ns, 'completed_ns': io.now()})
+        # Chỉ chuyển owner sau khi pin hook; R07b giữ quarantine trên pump.
+        io._oracle_deferred_owner_enabled = (
+            'time_only_rollback_after_contact_proof' not in io.fault_hooks)
         io.start_pump()
         await io.startup()
         if packet['case'] == 'R08':

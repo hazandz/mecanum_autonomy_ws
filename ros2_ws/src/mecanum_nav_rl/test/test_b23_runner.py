@@ -17188,3 +17188,108 @@ def test_reset_validation_success_never_reads_source_snapshot():
     io.emit = lambda name, facts: events.append((name, facts))
     io._trace_reset_validation(NS(iteration=1, stamp_ns=2), 3, 4, False)
     assert events[-1][1]['snapshot_status'] == 'UNKNOWN'
+
+
+def test_oracle_executor_drains_deferred_when_main_loop_busy():
+    """Oracle executor tiến FIFO dù asyncio pump không được chạy."""
+    from collections import deque
+    from rclpy.executors import TimeoutException
+
+    worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    worker.oracle_executor_stop = threading.Event()
+    worker.oracle_executor_error = None
+    worker._oracle_deferred_owner_enabled = True
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 200_000_000
+    worker.fault_hooks = set()
+    worker.now = lambda: 100_000_000
+    worker.ros_now = lambda: 1_000_000_000
+    worker.emit = lambda *args: None
+    delivered = []
+    done = threading.Event()
+    def process(message, raw, received_ns):
+        delivered.append((message, raw, received_ns, threading.get_native_id()))
+        if len(delivered) == 2:
+            worker.oracle_executor_stop.set()
+            done.set()
+    worker._pending_future_ground_truth = deque([
+        (100, 1, process, 'first', b'first'),
+        (200, 2, process, 'second', b'second')])
+    class Executor:
+        def wait_for_ready_callbacks(self, **kwargs):
+            worker.oracle_executor_stop.wait(0.002)
+            raise TimeoutException()
+    worker.oracle_executor = Executor()
+    thread = threading.Thread(target=worker._spin_oracle_executor, daemon=True)
+    thread.start()
+    try:
+        assert done.wait(0.2), 'deferred FIFO không tiến khi main pump bận'
+    finally:
+        worker.oracle_executor_stop.set()
+        thread.join(1.0)
+    assert not thread.is_alive() and worker.oracle_executor_error is None
+    assert [(v[0],v[1],v[2]) for v in delivered] == [
+        ('first', b'first', 1), ('second', b'second', 2)]
+    assert all(v[3] == thread.native_id for v in delivered)
+
+
+def test_oracle_owner_disabled_keeps_deferred_until_pump_and_r07b_quarantines():
+    """Trước pin và với hook rollback, executor không lấy quyền FIFO."""
+    from collections import deque
+    from rclpy.executors import TimeoutException
+
+    worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    worker.oracle_executor_stop = threading.Event()
+    worker.oracle_executor_error = None
+    worker._oracle_deferred_owner_enabled = False
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 200_000_000
+    worker.fault_hooks = {'time_only_rollback_after_contact_proof'}
+    worker._r07b_rollback_observed = {'observed_steady_ns': 90}
+    worker._r07b_rollback_pending_before_ns = 50
+    worker.now = lambda: 100
+    worker.ros_now = lambda: 1000
+    events = []
+    worker.emit = lambda name, facts: events.append(name)
+    delivered = []
+    worker._pending_future_ground_truth = deque([
+        (10, 1, lambda *args: delivered.append(args), 'first', b'first')])
+
+    class Executor:
+        def wait_for_ready_callbacks(self, **kwargs):
+            worker.oracle_executor_stop.set()
+            raise TimeoutException()
+
+    worker.oracle_executor = Executor()
+    worker._spin_oracle_executor()
+    assert not delivered and len(worker._pending_future_ground_truth) == 1
+    worker._deliver_future_ground_truth_after_clock()
+    assert not delivered and not worker._pending_future_ground_truth
+    assert events == ['B23_R07B_DEFERRED_ORACLE_QUARANTINED_ON_ROLLBACK']
+
+
+def test_oracle_owner_retains_expiry_as_executor_error_and_stops_at_cleanup():
+    from collections import deque
+
+    worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    worker.oracle_executor_stop = threading.Event()
+    worker.oracle_executor_error = None
+    worker._oracle_deferred_owner_enabled = True
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 200
+    worker.fault_hooks = set()
+    worker.now = lambda: 301
+    worker.ros_now = lambda: 1000
+    events = []
+    worker.emit = lambda name, facts: events.append(name)
+    delivered = []
+    worker._pending_future_ground_truth = deque([
+        (10, 100, lambda *args: delivered.append(args), 'first', b'first')])
+    worker.oracle_executor = NS(wait_for_ready_callbacks=lambda **kw: None)
+    worker._spin_oracle_executor()
+    assert isinstance(worker.oracle_executor_error, TimeoutError)
+    assert events == ['ORACLE_CLOCK_CATCHUP_EXPIRED']
+    assert not delivered and len(worker._pending_future_ground_truth) == 1
+    worker._oracle_cleanup_started = True
+    worker._deliver_future_ground_truth_after_clock()
+    assert not delivered and len(worker._pending_future_ground_truth) == 1
