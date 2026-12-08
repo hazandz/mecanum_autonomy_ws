@@ -574,10 +574,10 @@ def test_reset_handoff_restores_on_success_error_cancel_and_reentry():
         class Adapter:
             async def execute_async(self, **kwargs):
                 observed.append((kwargs,sys.getswitchinterval()))
-                assert owner._reset_emit_trace_state['remaining']==32
-                assert owner._reset_oracle_trace_state['remaining']==32
-                assert owner._reset_wake_trace_state['remaining']==128
-                assert owner.ingress._reset_pair_trace_state['remaining']==32
+                assert owner._reset_emit_trace_state['remaining']==0
+                assert owner._reset_oracle_trace_state['remaining']==0
+                assert owner._reset_wake_trace_state['remaining']==0
+                assert owner.ingress._reset_pair_trace_state['remaining']==0
                 await asyncio.sleep(0)
                 return 'facts'
         assert await runner_module.execute_reset_with_bounded_thread_handoff(
@@ -631,8 +631,8 @@ def test_reset_oracle_trace_replenishes_only_inside_reset_after_scan():
     ingress = NS(lock=threading.RLock(), _reset_pair_trace_state={'remaining':0, 'remaining_oracle_locks':0})
     owner = NS(ingress=ingress, _reset_oracle_trace_state={'lock':threading.Lock(), 'remaining':0})
     runner_module.refresh_reset_oracle_trace_after_scan(owner)
-    assert owner._reset_oracle_trace_state['remaining'] == 32
-    assert ingress._reset_pair_trace_state == {'remaining':32, 'remaining_oracle_locks':32}
+    assert owner._reset_oracle_trace_state['remaining'] == 4
+    assert ingress._reset_pair_trace_state == {'remaining':0, 'remaining_oracle_locks':0}
     del owner._reset_oracle_trace_state
     ingress._reset_pair_trace_state['remaining'] = 0
     runner_module.refresh_reset_oracle_trace_after_scan(owner)
@@ -12319,7 +12319,8 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
     worker._pending_future_ground_truth = []
     worker._pending_future_ground_truth_lock = threading.Lock()
     worker._ground_truth_max_age_ns = 200_000_000
-    worker._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':1}
+    worker._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':1, 'producer_detail':False}
+    worker._event_sink_owner = NS(begin_producer_timing=lambda:pytest.fail('detail must stay disabled'))
     events = []
     delivered = []
     message = Odometry()
@@ -12361,6 +12362,8 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
     assert gap['source_stamp_ns'] == 2_210_000_000
     assert gap['received_timestamp_system_ns'] == 1_796_314_820_094_590_473
     assert len(delivered) == 2
+    assert len([1 for name, _ in events if name == 'INGRESS_WIRE_RECEIVED']) == 2
+    assert 'producer_timing' not in traces[0]['callback_stages']
     service_event = NS(info=NS(event_type=3, sequence_number=42,
         client_gid=bytes(range(16)), stamp=NS(sec=17, nanosec=29)))
     assert runner_module.ros_service_event_evidence(service_event, 987654) == {

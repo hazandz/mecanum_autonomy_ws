@@ -1380,16 +1380,16 @@ async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None
     try:
         if trace_owner is not None:
             prior_trace = getattr(trace_owner, '_reset_emit_trace_state', missing)
-            trace_owner._reset_emit_trace_state = {'lock':threading.Lock(), 'remaining':32}
+            trace_owner._reset_emit_trace_state = {'lock':threading.Lock(), 'remaining':0, 'holder_detail':False}
             prior_oracle_trace = getattr(trace_owner, '_reset_oracle_trace_state', missing)
-            trace_owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':32}
+            trace_owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':0, 'producer_detail':False}
             prior_wake_trace = getattr(trace_owner, '_reset_wake_trace_state', missing)
-            trace_owner._reset_wake_trace_state = {'lock':threading.Lock(), 'remaining':128,
-                'wait_remaining':128, 'validator_remaining':128, 'next_id':0, 'records':[]}
+            trace_owner._reset_wake_trace_state = {'lock':threading.Lock(), 'remaining':0,
+                'wait_remaining':0, 'validator_remaining':128, 'next_id':0, 'records':[]}
             ingress = getattr(trace_owner, 'ingress', None)
             if ingress is not None:
                 prior_pair_trace = getattr(ingress, '_reset_pair_trace_state', missing)
-                ingress._reset_pair_trace_state = {'remaining':32, 'remaining_oracle_locks':32}
+                ingress._reset_pair_trace_state = {'remaining':0, 'remaining_oracle_locks':0}
         with bounded_worker_thread_handoff():
             return await adapter.execute_async(**kwargs)
     finally:
@@ -1430,11 +1430,11 @@ def refresh_reset_oracle_trace_after_scan(owner):
     """Reserve a bounded new trace window for the first post-scan pairs."""
     if getattr(owner, '_reset_oracle_trace_state', None) is None:
         return
-    owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':32}
+    owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':4, 'producer_detail':False}
     ingress = getattr(owner, 'ingress', None)
     if ingress is not None:
         with ingress.lock:
-            ingress._reset_pair_trace_state = {'remaining':32, 'remaining_oracle_locks':32}
+            ingress._reset_pair_trace_state = {'remaining':0, 'remaining_oracle_locks':0}
 
 
 def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile):
@@ -6263,7 +6263,8 @@ class TrainingWorkerIO:
         try:
             with lock:
                 lock_acquired_ns, lock_cpu_acquired_ns = time.monotonic_ns(), time.thread_time_ns()
-                trace_holders = getattr(self, '_reset_emit_trace_state', None) is not None
+                holder_state = getattr(self, '_reset_emit_trace_state', None)
+                trace_holders = holder_state is not None and holder_state.get('holder_detail', True)
                 prior_holder = getattr(self, '_emit_trace_holder', None) if trace_holders else None
                 if trace_holders:
                     self._emit_trace_holder = {'thread_id':threading.get_ident(),
@@ -7081,7 +7082,8 @@ class TrainingWorkerIO:
                         trace_reserved = True
             callback_stages['reset_oracle_trace_reserved'] = trace_reserved
             timing_owner = getattr(self, '_event_sink_owner', None)
-            producer_trace = trace_reserved and callable(getattr(timing_owner, 'begin_producer_timing', None))
+            producer_trace = (trace_reserved and trace.get('producer_detail', True)
+                and callable(getattr(timing_owner, 'begin_producer_timing', None)))
             previous_producer_trace = None
             if producer_trace:
                 try:
@@ -7692,7 +7694,7 @@ class TrainingWorkerIO:
                     except asyncio.TimeoutError:
                         timed_out = True
                     trace = getattr(self, '_reset_wake_trace_state', None)
-                    if trace is not None:
+                    if trace is not None and trace['wait_remaining'] > 0:
                         wake_completed_ns = self.now()
                         with trace['lock']:
                             wake_records = list(trace['records'])
