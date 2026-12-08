@@ -6399,6 +6399,13 @@ class TrainingWorkerIO:
             raise
 
     def _emit(self, name, facts):
+        # These four timing-only records have no live or acceptance consumer.
+        # Queue them without blocking the Safety timer on unrelated _emit work.
+        # Their order relative to other producers is the queue's enqueue order.
+        if name in ('SAFETY_CALLBACK_QUEUE_DELAY_SNAPSHOT',
+                    'SAFETY_TIMER_CALLBACK_SLOW', 'SAFETY_TIMER_OVERRUN',
+                    'SAFETY_STATE_PUBLICATION_SERIALIZATION_HOLD'):
+            return self._event_sink(name, facts)
         # A native SAFE_STOP receipt revokes the currently open POLICY
         # admission. Keep the local selector from re-issuing that cached
         # candidate on the next tick if the noisy input recovers before the

@@ -16685,3 +16685,124 @@ def test_oracle_gap_measurement_preserves_yield_exception():
             runner_module.spin_worker_executor_until_stopped(Executor(),threading.Event(),yield_fn=yielding)
     finally:
         _B23_EXECUTOR_DISPATCH.oracle_gap_enabled=False;_B23_EXECUTOR_DISPATCH.oracle_gap=None
+
+
+def test_safety_timer_overrun_diagnostic_does_not_block_tick_on_emit_lock(tmp_path):
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import SafetySupervisorNode
+    from mecanum_nav_rl.runtime_simulation.b23_runner import QueuedRunEvidence, RunEvidence
+
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    worker = object.__new__(TrainingWorkerIO)
+    worker._emit_lock = threading.RLock()
+    worker._event_sink_owner = sink
+    worker._event_sink = sink.record
+    worker.emit = worker._emit
+    worker.events = []
+    worker._accepted_policy_event_keys = set()
+    ticked = threading.Event()
+    done = threading.Event()
+    errors = []
+    # This is the production timer method with a stand-in tick, not a ROS graph.
+    adapter = NS(emit=worker.emit, tick=ticked.set, safety_period_ns=20_000_000,
+        last_tick_phase_timing=None)
+    node = NS(local_training=adapter, _local_training_steady_now_ns=lambda:100_000_000,
+        _local_training_last_timer_ns=0, _local_training_last_callback_wall_ns=1,
+        _local_training_last_callback_cpu_ns=1, _take_local_training_callback_stats=lambda:{})
+
+    def run():
+        try:
+            SafetySupervisorNode._tick_local_training_steady(node)
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=run)
+    try:
+        with worker._emit_lock:
+            thread.start()
+            tick_while_held = ticked.wait(.2)
+    finally:
+        thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert tick_while_held, 'overrun diagnostic held up the periodic Safety tick'
+    assert done.is_set() and not errors
+    import json
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    event = next(row for row in rows if row['event']=='SAFETY_TIMER_OVERRUN')
+    assert event['facts']['period_ns']==20_000_000 and event['facts']['gap_ns']==100_000_000
+
+
+def test_safety_timing_whitelist_retains_facts_and_critical_event_lock(tmp_path):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import QueuedRunEvidence, RunEvidence
+    import json
+
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    worker = object.__new__(TrainingWorkerIO)
+    worker._emit_lock = threading.RLock()
+    worker._event_sink_owner = sink
+    worker._event_sink = sink.record
+    worker.events = []
+    worker._accepted_policy_event_keys = set()
+    names = ('SAFETY_CALLBACK_QUEUE_DELAY_SNAPSHOT', 'SAFETY_TIMER_CALLBACK_SLOW',
+        'SAFETY_TIMER_OVERRUN', 'SAFETY_STATE_PUBLICATION_SERIALIZATION_HOLD')
+    diagnostic_done = threading.Event()
+    critical_started = threading.Event()
+    critical_done = threading.Event()
+    errors = []
+
+    def emit_diagnostics():
+        try:
+            for idx, name in enumerate(names):
+                worker._emit(name, {'sequence':idx, 'nested':{'value':idx}})
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            diagnostic_done.set()
+
+    def emit_critical():
+        critical_started.set()
+        try:
+            worker._emit('SAFETY_REJECTED', {'source':4, 'sequence':91})
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            critical_done.set()
+
+    diag = threading.Thread(target=emit_diagnostics)
+    critical = threading.Thread(target=emit_critical)
+    try:
+        with worker._emit_lock:
+            diag.start()
+            critical.start()
+            assert critical_started.wait(1.)
+            diag_completed = diagnostic_done.wait(.3)
+            critical_blocked = not critical_done.is_set()
+    finally:
+        diag.join(2.)
+        critical.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert diag_completed and critical_blocked and not errors
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    selected = [row for row in rows if row['event'] in names]
+    assert [row['event'] for row in selected]==list(names)
+    assert [row['facts'] for row in selected]==[{'sequence':i, 'nested':{'value':i}} for i in range(4)]
+    assert worker.events==[('SAFETY_REJECTED', {'source':4, 'sequence':91})]
+
+
+def test_safety_timing_whitelist_retains_queue_error(tmp_path):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import QueuedRunEvidence, RunEvidence
+
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    worker = object.__new__(TrainingWorkerIO)
+    worker._emit_lock = threading.RLock()
+    worker._event_sink_owner = sink
+    worker._event_sink = sink.record
+    worker.events = []
+    sink._error = RuntimeError('synthetic queue failure')
+    try:
+        with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+            worker._emit('SAFETY_TIMER_OVERRUN', {'gap_ns':99})
+    finally:
+        with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+            sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
