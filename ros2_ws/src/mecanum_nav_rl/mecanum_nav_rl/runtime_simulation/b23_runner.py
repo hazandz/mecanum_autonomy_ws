@@ -1430,11 +1430,40 @@ def refresh_reset_oracle_trace_after_scan(owner):
     """Reserve a bounded new trace window for the first post-scan pairs."""
     if getattr(owner, '_reset_oracle_trace_state', None) is None:
         return
-    owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':4, 'producer_detail':False}
+    owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':4, 'producer_detail':False, 'schedstat_remaining':4}
     ingress = getattr(owner, 'ingress', None)
     if ingress is not None:
         with ingress.lock:
             ingress._reset_pair_trace_state = {'remaining':0, 'remaining_oracle_locks':0}
+
+
+def read_current_thread_schedstat():
+    """Read Linux thread scheduler counters; this is diagnostic, never a gate."""
+    values = Path('/proc/thread-self/schedstat').read_text().split()
+    if len(values) != 3:
+        raise ValueError('unexpected schedstat fields')
+    result = tuple(int(value) for value in values)
+    if any(value < 0 for value in result):
+        raise ValueError('negative schedstat counter')
+    return result
+
+
+def capture_oracle_schedstat(reader):
+    """Capture counters without changing callback behavior on unsupported hosts."""
+    before_ns = time.monotonic_ns()
+    thread_ns = time.thread_time_ns()
+    process_ns = time.process_time_ns()
+    try:
+        values = reader()
+        if (not isinstance(values, tuple) or len(values) != 3
+                or any(type(value) is not int or value < 0 for value in values)):
+            raise ValueError('invalid schedstat counters')
+        status, error = 'ok', None
+    except BaseException as exc:
+        values, status, error = None, 'unavailable', repr(exc)[:256]
+    return {'read_started_ns':before_ns, 'read_completed_ns':time.monotonic_ns(),
+        'thread_cpu_ns':thread_ns, 'process_cpu_ns':process_ns,
+        'schedstat':values, 'status':status, 'error':error}
 
 
 def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile):
@@ -6706,6 +6735,26 @@ class TrainingWorkerIO:
             callback_stages['callback_steady_ns'] = received_ns
             callback_stages['source_system_ns'] = source_system_ns
             callback_stages['dds_to_callback_system_ns'] = dds_to_callback_ns
+            # Only after the DDS age is known, reserve at most four slow oracle
+            # observations per reset. Measurement never gates message delivery.
+            if topic == '/mecanum/internal/ground_truth/odom' and type(dds_to_callback_ns) is int and dds_to_callback_ns >= 100_000_000:
+                try:
+                    trace = getattr(self, '_reset_oracle_trace_state', None)
+                    reserved = False
+                    if trace is not None:
+                        with trace['lock']:
+                            if trace.get('schedstat_remaining', 0) > 0:
+                                trace['schedstat_remaining'] -= 1
+                                reserved = True
+                    if reserved:
+                        reader = getattr(self, '_oracle_schedstat_reader', read_current_thread_schedstat)
+                        callback_stages['schedstat_probe'] = {
+                            'before':capture_oracle_schedstat(reader),
+                            'wire_sha256':hashlib.sha256(wire).hexdigest(),
+                            'publication_sequence_number':publication_sequence,
+                            'dds_to_callback_system_ns':dds_to_callback_ns}
+                except BaseException:
+                    pass
             ingress_received_ns = received_ns
             dds_receive_valid = False
             stage_started_ns = time.monotonic_ns()
@@ -6743,6 +6792,13 @@ class TrainingWorkerIO:
             try:
                 message = deserialize_message(wire,message_type)
                 callback_stages['deserialize_ns'] = time.monotonic_ns() - stage_started_ns
+                if 'schedstat_probe' in callback_stages:
+                    try:
+                        stamp = message.header.stamp
+                        callback_stages['schedstat_probe']['source_stamp_ns'] = (
+                            int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec))
+                    except BaseException:
+                        callback_stages['schedstat_probe']['source_stamp_ns'] = None
                 exact_ingress = None
                 if (topic == '/mecanum/final_issued_command'
                         and int(message.source) == int(message.SOURCE_SAFE_STOP)):
@@ -7101,6 +7157,14 @@ class TrainingWorkerIO:
                         pass
                 if timing is not None:
                     callback_stages['producer_timing'] = timing
+                probe = callback_stages.pop('schedstat_probe', None)
+                if probe is not None:
+                    try:
+                        reader = getattr(self, '_oracle_schedstat_reader', read_current_thread_schedstat)
+                        probe['after'] = capture_oracle_schedstat(reader)
+                        self.emit('RESET_ORACLE_SCHEDSTAT', probe)
+                    except BaseException:
+                        pass
                 if trace_reserved:
                     import sys
                     callback_error = sys.exc_info()[1]

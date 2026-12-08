@@ -16212,3 +16212,73 @@ def test_oracle_producer_trace_caps_work_and_retains_late_pair_identity():
     sink.record('MALFORMED_TRACE_MUST_NOT_FAIL', {})
     sink._timing_local.current = None
     sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+
+
+def test_oracle_schedstat_probe_is_bounded_and_preserves_wire_and_delivery():
+    import hashlib
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import serialize_message
+    worker = object.__new__(TrainingWorkerIO)
+    worker.now=time.monotonic_ns; worker.ros_now=lambda:2_210_000_000
+    events=[]; delivered=[]
+    worker.emit=lambda event, facts: events.append((event,facts))
+    worker._last_dds_publication_sequences={}; worker._r07c_restart_started_ns=None
+    worker.fault_hooks=set(); worker.descriptor={}; worker.ingress=None
+    worker._pending_future_receipts=[]; worker._pending_future_receipts_lock=threading.Lock()
+    worker._pending_future_ground_truth=[]; worker._pending_future_ground_truth_lock=threading.Lock()
+    worker._ground_truth_max_age_ns=200_000_000
+    worker._reset_oracle_trace_state={'lock':threading.Lock(), 'remaining':0,
+        'producer_detail':False, 'schedstat_remaining':4}
+    counter=iter((10,20,30,40,50,60,70,80))
+    worker._oracle_schedstat_reader=lambda:(next(counter),100,1)
+    msg=Odometry(); msg.header.stamp.sec=2; msg.header.stamp.nanosec=210_000_000
+    wire=serialize_message(msg); digest=hashlib.sha256(wire).hexdigest()
+    receive=worker.observed_callback(Odometry,'/mecanum/internal/ground_truth/odom',
+        lambda value, received_steady_ns=None: delivered.append((value,received_steady_ns)))
+    for seq in range(1,6):
+        now=time.time_ns()
+        receive(wire,{'publication_sequence_number':seq, 'source_timestamp':now-151_000_000,
+            'received_timestamp':now-150_000_000})
+    probes=[f for e,f in events if e=='RESET_ORACLE_SCHEDSTAT']
+    wires=[f for e,f in events if e=='INGRESS_WIRE_RECEIVED']
+    assert len(delivered)==len(wires)==5 and len(probes)==4
+    assert [p['publication_sequence_number'] for p in probes]==[1,2,3,4]
+    assert all(p['wire_sha256']==digest and p['dds_to_callback_system_ns']>=100_000_000
+        and p['source_stamp_ns']==2_210_000_000 for p in probes)
+    assert all(p['before']['status']==p['after']['status']=='ok' for p in probes)
+    assert all(f['wire_sha256']==digest for f in wires)
+    assert all(value.header.stamp.nanosec==210_000_000 and stamp>0 for value,stamp in delivered)
+    assert worker._reset_oracle_trace_state['schedstat_remaining']==0
+
+
+def test_oracle_schedstat_unavailable_never_masks_original_callback_error():
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import serialize_message
+    worker=object.__new__(TrainingWorkerIO)
+    worker.now=time.monotonic_ns; worker.ros_now=lambda:2_210_000_000
+    events=[]; worker.emit=lambda event,facts:events.append((event,facts))
+    worker._last_dds_publication_sequences={};worker._r07c_restart_started_ns=None
+    worker.fault_hooks=set();worker.descriptor={};worker.ingress=None
+    worker._pending_future_receipts=[];worker._pending_future_receipts_lock=threading.Lock()
+    worker._pending_future_ground_truth=[];worker._pending_future_ground_truth_lock=threading.Lock()
+    worker._ground_truth_max_age_ns=200_000_000
+    worker._reset_oracle_trace_state={'lock':threading.Lock(),'remaining':0,
+        'producer_detail':False,'schedstat_remaining':1}
+    worker._oracle_schedstat_reader=lambda:(_ for _ in ()).throw(OSError('not readable'))
+    msg=Odometry();msg.header.stamp.sec=2;msg.header.stamp.nanosec=210_000_000
+    def fail(_message, **_kwargs): raise ValueError('original ingress error')
+    receive=worker.observed_callback(Odometry,'/mecanum/internal/ground_truth/odom',fail)
+    now=time.time_ns()
+    with pytest.raises(ValueError,match='original ingress error'):
+        receive(serialize_message(msg),{'publication_sequence_number':1,
+            'source_timestamp':now-151_000_000,'received_timestamp':now-150_000_000})
+    probe=next(f for e,f in events if e=='RESET_ORACLE_SCHEDSTAT')
+    assert probe['before']['status']==probe['after']['status']=='unavailable'
+    assert 'not readable' in probe['before']['error']
+
+
+def test_oracle_schedstat_rejects_malformed_counters_without_propagating():
+    for value in (None, (1,2), (-1,2,3), ('1',2,3)):
+        captured=runner_module.capture_oracle_schedstat(lambda:value)
+        assert captured['status']=='unavailable' and captured['schedstat'] is None
+        assert captured['read_started_ns'] <= captured['read_completed_ns']
