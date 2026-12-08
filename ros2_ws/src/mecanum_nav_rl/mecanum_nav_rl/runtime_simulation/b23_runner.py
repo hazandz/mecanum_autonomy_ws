@@ -5858,7 +5858,7 @@ def spin_receipt_executor_until_stopped(executor, stop_event, *, timeout_s=0.01)
 def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
                               budget_ns=WORKER_CALLBACK_BATCH_BUDGET_NS,
                               max_callbacks=WORKER_CALLBACK_BATCH_MAX,
-                              diagnostics=None, wait_timeout_s=0., before_wait=None):
+                              diagnostics=None, wait_timeout_s=0., before_wait=None, after_callback=None):
     """Run ready callbacks through rclpy's public custom-executor seam.
 
     The one-callback pump could not keep up with the concurrent 100 Hz backend
@@ -5929,6 +5929,8 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
                 diagnostics['last_entity_type'] = type(entity).__name__
                 diagnostics['last_entity_topic'] = getattr(entity, 'topic_name', None)
                 diagnostics['last_node_name'] = getattr(node, 'get_name', lambda: None)()
+        if after_callback is not None:
+            after_callback()
         count += 1
     return count
 
@@ -5942,7 +5944,7 @@ def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER
         raise TypeError('worker executor stop event is invalid')
     if type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or timeout_s <= 0:
         raise ValueError('worker executor timeout must be finite and positive')
-    def drain_before_wait():
+    def drain_if_running():
         if not stop_event.is_set():
             before_wait()
 
@@ -5955,7 +5957,7 @@ def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER
             spin_ready_callback_batch(executor, wait_timeout_s=float(timeout_s))
         else:
             spin_ready_callback_batch(executor, wait_timeout_s=float(timeout_s),
-                before_wait=drain_before_wait)
+                before_wait=drain_if_running, after_callback=drain_if_running)
         if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap_enabled', False):
             try:
                 yield_started_ns = time.monotonic_ns()

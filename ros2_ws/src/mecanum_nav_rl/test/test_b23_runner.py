@@ -17294,3 +17294,60 @@ def test_oracle_owner_retains_expiry_as_executor_error_and_stops_at_cleanup():
     worker._oracle_cleanup_started = True
     worker._deliver_future_ground_truth_after_clock()
     assert not delivered and len(worker._pending_future_ground_truth) == 1
+
+
+def test_oracle_executor_catches_up_eligible_fifo_while_dds_is_ready():
+    """Đầu vào dồn không giữ FIFO đủ điều kiện mãi ở cùng độ sâu."""
+    from collections import deque
+    from rclpy.executors import TimeoutException
+
+    worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    worker.oracle_executor_stop = threading.Event()
+    worker.oracle_executor_error = None
+    worker._oracle_deferred_owner_enabled = True
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 200_000_000
+    worker.fault_hooks = set()
+    worker.now = lambda: 100_000_000
+    worker.ros_now = lambda: 1_000_000_000
+    worker.emit = lambda *args: None
+    delivered = []
+    def process(message, raw, received_ns):
+        delivered.append((message, received_ns))
+    worker._pending_future_ground_truth = deque([
+        (100, 1, process, 'first', b'first'),
+        (200, 2, process, 'second', b'second')])
+    depths = []
+    class Handler:
+        def __init__(self, number):
+            self.number = number
+        def __call__(self):
+            name = 'new' + str(self.number)
+            received = self.number + 2
+            raw = name.encode()
+            deferred = runner_module.enqueue_ros_clock_catchup(
+                worker._pending_future_ground_truth,
+                worker._pending_future_ground_truth_lock,
+                source_stamp_ns=300 + self.number, ros_now_ns=worker.ros_now(),
+                received_steady_ns=received, now_steady_ns=worker.now(),
+                process=process, message=name, wire=raw)
+            if deferred is None:
+                process(name, raw, received)
+            depths.append(len(worker._pending_future_ground_truth))
+        def exception(self): return None
+        def result(self): return None
+    class Executor:
+        count = 0
+        def wait_for_ready_callbacks(self, **kwargs):
+            if self.count == 3:
+                worker.oracle_executor_stop.set()
+                raise TimeoutException()
+            self.count += 1
+            return Handler(self.count), NS(topic_name='oracle'), NS(get_name=lambda: 'oracle')
+    worker.oracle_executor = Executor()
+    worker._spin_oracle_executor()
+    assert worker.oracle_executor_error is None
+    assert not worker._pending_future_ground_truth
+    assert delivered == [('first', 1), ('second', 2), ('new1', 3),
+                         ('new2', 4), ('new3', 5)]
+    assert depths[-1] == 0
