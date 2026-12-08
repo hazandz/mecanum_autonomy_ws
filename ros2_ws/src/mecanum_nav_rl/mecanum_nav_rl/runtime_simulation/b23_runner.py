@@ -5936,7 +5936,8 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
 
 
 def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER_EXECUTOR_WAIT_S,
-                                       yield_fn=time.sleep, before_wait=None):
+                                       yield_fn=time.sleep, before_wait=None,
+                                       max_nonempty_batches_per_yield=1):
     """Keep high-rate worker ingress moving independently of orchestration awaits."""
     if not callable(getattr(executor, 'wait_for_ready_callbacks', None)):
         raise TypeError('worker executor must provide wait_for_ready_callbacks')
@@ -5944,6 +5945,11 @@ def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER
         raise TypeError('worker executor stop event is invalid')
     if type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or timeout_s <= 0:
         raise ValueError('worker executor timeout must be finite and positive')
+    if (type(max_nonempty_batches_per_yield) is not int
+            or max_nonempty_batches_per_yield < 1):
+        raise ValueError('worker executor yield interval must be positive')
+    nonempty_batches = 0
+
     def drain_if_running():
         if not stop_event.is_set():
             before_wait()
@@ -5954,10 +5960,14 @@ def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER
         # the worker's RMW reader reported message loss. Batch draining remains
         # bounded so orchestration, Safety and receipt executors can progress.
         if before_wait is None:
-            spin_ready_callback_batch(executor, wait_timeout_s=float(timeout_s))
+            batch_count = spin_ready_callback_batch(executor, wait_timeout_s=float(timeout_s))
         else:
-            spin_ready_callback_batch(executor, wait_timeout_s=float(timeout_s),
+            batch_count = spin_ready_callback_batch(executor, wait_timeout_s=float(timeout_s),
                 before_wait=drain_if_running, after_callback=drain_if_running)
+        nonempty_batches = nonempty_batches + 1 if batch_count else 0
+        if batch_count and nonempty_batches < max_nonempty_batches_per_yield:
+            continue
+        nonempty_batches = 0
         if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap_enabled', False):
             try:
                 yield_started_ns = time.monotonic_ns()
@@ -9845,7 +9855,8 @@ class TrainingWorkerIO:
             spin_worker_executor_until_stopped(
                 self.oracle_executor, self.oracle_executor_stop,
                 before_wait=lambda: self._deliver_future_ground_truth_after_clock()
-                if getattr(self, '_oracle_deferred_owner_enabled', False) else None)
+                if getattr(self, '_oracle_deferred_owner_enabled', False) else None,
+                max_nonempty_batches_per_yield=2)
         except BaseException as error:
             from rclpy.executors import ShutdownException, ExternalShutdownException
             expected_shutdown = (self.oracle_executor_stop.is_set()

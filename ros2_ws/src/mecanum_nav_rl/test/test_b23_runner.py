@@ -17088,7 +17088,8 @@ def test_oracle_inflight_failure_during_cleanup_is_retained(monkeypatch):
         worker.oracle_executor_error = None
         worker.oracle_executor = object()
         worker._oracle_cleanup_started = True
-        def spin(executor, stop, *, before_wait):
+        def spin(executor, stop, *, before_wait, max_nonempty_batches_per_yield):
+            assert max_nonempty_batches_per_yield == 2
             assert callable(before_wait)
             stop.set()
             raise error
@@ -17351,3 +17352,23 @@ def test_oracle_executor_catches_up_eligible_fifo_while_dds_is_ready():
     assert delivered == [('first', 1), ('second', 2), ('new1', 3),
                          ('new2', 4), ('new3', 5)]
     assert depths[-1] == 0
+
+
+def test_oracle_executor_yields_after_two_nonempty_batches_and_when_idle(monkeypatch):
+    """Giới hạn hai batch; idle luôn nhường ngay."""
+    stop = threading.Event()
+    counts = iter([1, 1, 0])
+    callbacks = []
+    yields = []
+    def fake_batch(executor, **kwargs):
+        n = next(counts)
+        callbacks.append(n)
+        if len(callbacks) == 3:
+            stop.set()
+        return n
+    monkeypatch.setattr(runner_module, 'spin_ready_callback_batch', fake_batch)
+    spin_worker_executor_until_stopped(
+        NS(wait_for_ready_callbacks=lambda **kw: None), stop,
+        yield_fn=lambda seconds: yields.append((len(callbacks), seconds)),
+        max_nonempty_batches_per_yield=2)
+    assert yields == [(2, 0), (3, 0)]
