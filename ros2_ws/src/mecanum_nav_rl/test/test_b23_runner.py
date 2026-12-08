@@ -16951,3 +16951,146 @@ def test_reset_schedstat_budget_respects_lock_attribution_on_both_trace_stages(l
     assert all(value.header.stamp.nanosec == 210_000_000 and stamp > 0 for value, stamp in delivered)
     assert len(reads) == (0 if lock_attribution else 2)
     assert len(probes) == (0 if lock_attribution else 1)
+
+
+def test_oracle_dispatch_capture_tracks_rising_age_and_caps():
+    """Gắn timing producer với wire thật, giới hạn và ghi rõ số bị bỏ."""
+    import hashlib
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import serialize_message
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None): pass
+        def sync(self): pass
+        def close(self): pass
+    queued = QueuedRunEvidence(Sink(), capacity=4096)
+    worker = object.__new__(TrainingWorkerIO)
+    worker.now = time.monotonic_ns
+    worker.ros_now = lambda: 2_210_000_000
+    worker._lock_attribution = True
+    worker._oracle_dispatch_records, worker._oracle_dispatch_dropped = [], 0
+    worker._event_sink_owner = queued
+    worker._event_sink = queued.record
+    worker.events = []
+    worker._oracle_lock_probe = threading.local()
+    worker._emit_lock = threading.RLock()
+    worker.emit = worker._emit
+    worker._last_dds_publication_sequences = {}
+    worker._r07c_restart_started_ns = None
+    worker.fault_hooks = set()
+    worker.descriptor = {}
+    lock = BoundedIngressLock()
+    lock.open_window()
+    worker.ingress = NS(lock=lock)
+    worker._pending_future_receipts = []
+    worker._pending_future_receipts_lock = threading.Lock()
+    worker._pending_future_ground_truth = []
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 200_000_000
+    delivered = []
+    msg = Odometry()
+    msg.header.stamp.sec, msg.header.stamp.nanosec = 2, 210_000_000
+    wire = serialize_message(msg)
+    receive = worker.observed_callback(Odometry, '/mecanum/internal/ground_truth/odom',
+        lambda value, received_steady_ns=None: delivered.append(value))
+    try:
+        for seq in range(1, 35):
+            now = time.time_ns()
+            age = 10_000_000 if seq == 1 else 90_000_000
+            receive(wire, {'publication_sequence_number':seq,
+                'source_timestamp':now-age, 'received_timestamp':now-age})
+        lock.close_window()
+        assert len(delivered) == 34
+        assert len(worker._oracle_dispatch_records) == 32
+        assert worker._oracle_dispatch_dropped == 1
+        assert [row['publication_sequence_number'] for row in worker._oracle_dispatch_records] == list(range(3, 35))
+        assert all(row['wire_sha256'] == hashlib.sha256(wire).hexdigest()
+            and row['message_identity']['source_stamp_ns'] == 2_210_000_000
+            and row['timing']['omitted'] == 0
+            for row in worker._oracle_dispatch_records)
+        assert all(any(leaf['kind'] == 'queue' for leaf in row['timing']['records'])
+            for row in worker._oracle_dispatch_records)
+    finally:
+        queued.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+
+
+def test_cleanup_stops_new_oracle_delivery_before_inhibit():
+    """Dữ liệu oracle xếp hàng sau điểm đóng không chạy trong lúc đợi ACK."""
+    import asyncio
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import serialize_message
+
+    async def exercise():
+        io = TrainingWorkerIO.__new__(TrainingWorkerIO)
+        io.now = time.monotonic_ns
+        io.ros_now = lambda: 2_210_000_000
+        io._event_sink_owner = None
+        io._last_dds_publication_sequences = {}
+        io._r07c_restart_started_ns = None
+        io.fault_hooks = set()
+        io.descriptor = {}
+        io._pending_future_receipts = []
+        io._pending_future_receipts_lock = threading.Lock()
+        io._pending_future_ground_truth = []
+        io._pending_future_ground_truth_lock = threading.Lock()
+        io._ground_truth_max_age_ns = 200_000_000
+        io.emit = lambda *args: None
+        delivered, acknowledged, wakes = [], [], []
+        msg = Odometry()
+        msg.header.stamp.sec, msg.header.stamp.nanosec = 2, 210_000_000
+        wire = serialize_message(msg)
+        callback = io.observed_callback(Odometry, '/mecanum/internal/ground_truth/odom',
+            lambda value, received_steady_ns=None: delivered.append(value))
+        class Control:
+            owned_calls = []
+            async def inhibit(self, *, deadline_ns):
+                now = time.time_ns()
+                callback(wire, {'publication_sequence_number':1,
+                    'source_timestamp':now-1_000_000, 'received_timestamp':now-1_000_000})
+                await asyncio.sleep(0)
+                acknowledged.append(True)
+            def cancel_pending_calls(self): pass
+        class Gate:
+            def set_policy_hold(self, value): pass
+            def set_stream_enabled(self, value): pass
+        class Ingress:
+            def inhibit(self): pass
+            def pause_admission_publication(self): pass
+        io.safety = NS(local_training=Gate())
+        io.ingress = Ingress()
+        io.oracle_executor_stop = threading.Event()
+        io.oracle_executor = NS(wake=lambda: wakes.append(True))
+        io.subscriptions = []
+        io.pump_task = None
+        io.calls = []
+        io.control = Control()
+        io._r07b_cleanup_control = None
+        io.close_context = lambda: []
+        io._stop_worker_executor_thread = lambda **kwargs: True
+        assert await io.stop(deadline_ns=io.now()+1_000_000_000)
+        assert delivered == []
+        assert acknowledged == [True] and wakes == [True]
+        assert io.oracle_executor_stop.is_set()
+
+    asyncio.run(exercise())
+
+
+def test_oracle_inflight_failure_during_cleanup_is_retained(monkeypatch):
+    from rclpy.executors import ShutdownException
+
+    for error, retained in ((ValueError('in-flight gap'), True), (ShutdownException(), False)):
+        worker = object.__new__(TrainingWorkerIO)
+        worker.oracle_executor_stop = threading.Event()
+        worker.oracle_executor_error = None
+        worker.oracle_executor = object()
+        worker._oracle_cleanup_started = True
+        def spin(executor, stop):
+            stop.set()
+            raise error
+        monkeypatch.setattr(runner_module, 'spin_worker_executor_until_stopped', spin)
+        worker._spin_oracle_executor()
+        if retained:
+            assert worker.oracle_executor_error is error
+        else:
+            assert worker.oracle_executor_error is None

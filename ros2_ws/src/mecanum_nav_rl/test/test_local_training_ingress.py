@@ -2422,3 +2422,66 @@ def test_ingress_lock_probe_does_not_read_clocks_outside_window(monkeypatch):
         with probe:
             pass
     assert not probe.report()['metadata_errors_possible']
+
+
+def test_oracle_producer_spans_cover_retain_wake_and_admission(source):
+    """Các leaf theo đúng callback; pair/admission vẫn giữ evidence canonical."""
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import QueuedRunEvidence
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None): pass
+        def sync(self): pass
+        def close(self): pass
+    owner = QueuedRunEvidence(Sink(), capacity=128)
+    f = source
+    f.ingress._producer_timing_owner = owner
+    f.ingress.inhibit()
+    wake = []
+    f.ingress.physics_pair_ready_callback = lambda iteration, stamp: wake.append((iteration, stamp))
+    previous = owner.begin_producer_timing()
+    try:
+        f.ingress.on_backend(f.backend())
+        sample = f.ingress.on_ground_truth(f.gt())
+        trace = owner.end_producer_timing(previous)
+        previous = None
+        spans = trace['records']
+        names = [item['kind'] for item in spans]
+        assert 'physics_retain' in names and 'physics_wake_enqueue' in names
+        assert 'admission_cdr' in names and 'admission_decision' in names
+        assert next(item for item in spans if item['kind'] == 'admission_decision')['outcome'] == 'published'
+        assert wake and sample and f.sent
+        assert next(item for item in spans if item['kind'] == 'physics_retain')['stamp_ns'] == wake[0][1]
+        assert trace['omitted'] == 0
+    finally:
+        if previous is not None:
+            owner.end_producer_timing(previous)
+        owner.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+
+
+def test_oracle_producer_trace_exposes_stale_rejection_without_publication(source):
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import QueuedRunEvidence
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None): pass
+        def sync(self): pass
+        def close(self): pass
+    owner = QueuedRunEvidence(Sink(), capacity=128)
+    f = source
+    f.ingress.inhibit()
+    f.ingress.on_backend(f.backend())
+    f.ingress.emit = owner.record
+    f.ingress._producer_timing_owner = owner
+    previous = owner.begin_producer_timing()
+    try:
+        f.ingress.on_ground_truth(f.gt(), received_steady_ns=f.clock.steady-1_000_000_000)
+        trace = owner.end_producer_timing(previous)
+        previous = None
+        names = [row.get('event') for row in trace['records']]
+        assert 'ADMISSION_SAMPLE_REJECTED' in names
+        assert 'ADMISSION_PUBLISHED' not in names
+        assert not any(row.get('kind') == 'admission_decision' for row in trace['records'])
+        assert trace['omitted'] == 0 and not f.sent
+    finally:
+        if previous is not None:
+            owner.end_producer_timing(previous)
+        owner.close(deadline_ns=time.monotonic_ns()+2_000_000_000)

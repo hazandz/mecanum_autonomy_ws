@@ -6055,6 +6055,8 @@ class TrainingWorkerIO:
 
     def __init__(self, descriptor, document, asset_manifest, emit, *, lock_attribution=False):
         self._lock_attribution = lock_attribution
+        self._oracle_dispatch_records = []
+        self._oracle_dispatch_dropped = 0
         import rclpy
         from rclpy.context import Context
         from rclpy.node import Node
@@ -6238,6 +6240,8 @@ class TrainingWorkerIO:
                 final_publisher_id=self.final.publisher_instance_id, policy_source_id=self.policy_source_id,
                 safe_stop_source_id=self.safe_stop_source_id, safety_publish=self._publish_safety_input,
                 emit=emit_ingress_evidence, now_ros_ns=self.ros_now, lock_attribution=lock_attribution)
+            if lock_attribution:
+                self.ingress._producer_timing_owner = self._event_sink_owner
             self.ingress.application_ready_callback = self._notify_backend_application_waiter
             self.ingress.physics_pair_ready_callback = self._notify_physics_pair_waiter
             self.final.ingress = self.ingress
@@ -6914,6 +6918,22 @@ class TrainingWorkerIO:
             callback_stages['callback_steady_ns'] = received_ns
             callback_stages['source_system_ns'] = source_system_ns
             callback_stages['dds_to_callback_system_ns'] = dds_to_callback_ns
+            # Chỉ thread oracle ghi buffer trong cửa sổ reset đầu; không ghi file ở callback.
+            ingress_lock = (getattr(getattr(self, 'ingress', None), 'lock', None)
+                if topic == '/mecanum/internal/ground_truth/odom' else None)
+            window = getattr(ingress_lock, '_window', None) if ingress_lock is not None else None
+            timing_owner = getattr(self, '_event_sink_owner', None)
+            if (topic == '/mecanum/internal/ground_truth/odom'
+                    and getattr(self, '_lock_attribution', False)
+                    and isinstance(window, dict) and window.get('end_ns') is None
+                    and window['start_ns'] <= received_ns < window['deadline_ns']
+                    and type(dds_to_callback_ns) is int and dds_to_callback_ns >= 50_000_000
+                    and callable(getattr(timing_owner, 'begin_producer_timing', None))):
+                try:
+                    callback_stages['_dispatch_previous'] = timing_owner.begin_producer_timing()
+                    callback_stages['_dispatch_active'] = True
+                except Exception:
+                    self._oracle_dispatch_dropped += 1
             # Only after the DDS age is known, reserve at most four slow oracle
             # observations per reset. Measurement never gates message delivery.
             if topic == '/mecanum/internal/ground_truth/odom' and type(dds_to_callback_ns) is int and dds_to_callback_ns >= 100_000_000:
@@ -7003,6 +7023,10 @@ class TrainingWorkerIO:
             try:
                 message = deserialize_message(wire,message_type)
                 callback_stages['deserialize_ns'] = time.monotonic_ns() - stage_started_ns
+                if callback_stages.get('_dispatch_active'):
+                    stamp = message.header.stamp
+                    callback_stages['message_identity'] = {
+                        'source_stamp_ns':int(stamp.sec)*1_000_000_000 + int(stamp.nanosec)}
                 if 'schedstat_probe' in callback_stages:
                     try:
                         stamp = message.header.stamp
@@ -7337,6 +7361,9 @@ class TrainingWorkerIO:
                 for event, facts in post_dispatch_events:
                     self.emit(event, facts)
         def receive(raw, info):
+            if (topic == '/mecanum/internal/ground_truth/odom'
+                    and getattr(self, '_oracle_cleanup_started', False)):
+                return None
             started_ns = time.monotonic_ns()
             cpu_started_ns, process_cpu_started_ns = time.thread_time_ns(), time.process_time_ns()
             callback_stages = {}
@@ -7361,6 +7388,28 @@ class TrainingWorkerIO:
                 return receive_unmeasured(raw, info, callback_stages)
             finally:
                 callback_error = sys.exc_info()[1]
+                dispatch_record = None
+                if callback_stages.pop('_dispatch_active', False):
+                    try:
+                        previous = callback_stages.pop('_dispatch_previous', None)
+                        timing = timing_owner.end_producer_timing(previous)
+                        if len(self._oracle_dispatch_records) >= 32:
+                            self._oracle_dispatch_records.pop(0)
+                            self._oracle_dispatch_dropped += 1
+                        dispatch_record = {
+                            'wire_sha256':callback_stages.get('oracle_wire_sha256'),
+                            'publication_sequence_number':callback_stages.get('publication_sequence_number'),
+                            'message_identity':callback_stages.get('message_identity'),
+                            'dds_to_callback_system_ns':callback_stages.get('dds_to_callback_system_ns'),
+                            'thread_native_id':threading.get_native_id(),
+                            'callback_entry_ns':started_ns, 'dispatch_end_ns':time.monotonic_ns(),
+                            'callback_cpu_started_ns':cpu_started_ns,
+                            'dispatch_cpu_end_ns':time.thread_time_ns(),
+                            'callback_end_ns':None, 'callback_cpu_end_ns':None,
+                            'timing':timing}
+                        self._oracle_dispatch_records.append(dispatch_record)
+                    except Exception:
+                        self._oracle_dispatch_dropped += 1
                 diagnostic_sink = (getattr(self, '_event_sink', None)
                     if topic == '/mecanum/internal/ground_truth/odom' else None)
                 if not callable(diagnostic_sink):
@@ -7423,6 +7472,12 @@ class TrainingWorkerIO:
                             'yield_last_start_ns':None, 'yield_last_end_ns':None}
                     except BaseException:
                         pass
+                if dispatch_record is not None:
+                    try:
+                        dispatch_record['callback_end_ns'] = time.monotonic_ns()
+                        dispatch_record['callback_cpu_end_ns'] = time.thread_time_ns()
+                    except Exception:
+                        self._oracle_dispatch_dropped += 1
         return receive
 
     def _deliver_future_receipts_after_clock(self):
@@ -7502,6 +7557,8 @@ class TrainingWorkerIO:
 
     def _deliver_future_ground_truth_after_clock(self):
         """Apply queued oracle samples after clock catch-up, retaining DDS receive age."""
+        if getattr(self, '_oracle_cleanup_started', False):
+            return
         with self._pending_future_ground_truth_lock:
             rollback_observed = getattr(self, '_r07b_rollback_observed', None)
             rollback_before_ns = getattr(self, '_r07b_rollback_pending_before_ns', None)
@@ -9466,6 +9523,16 @@ class TrainingWorkerIO:
         """Đóng ingress trước khi hủy RPC/pump; không nhận cancel là ACK native."""
         errors = []
         self.safety.local_training.set_policy_hold(True)
+        self._oracle_cleanup_started = True
+        oracle_stop = getattr(self, 'oracle_executor_stop', None)
+        if oracle_stop is not None:
+            oracle_stop.set()
+        oracle_executor = getattr(self, 'oracle_executor', None)
+        if oracle_executor is not None:
+            try:
+                oracle_executor.wake()
+            except Exception as error:
+                errors.append('oracle_executor_wake:' + repr(error))
         self.ingress.inhibit()
         self.ingress.pause_admission_publication()
         self.safety.local_training.set_stream_enabled(False)
@@ -9519,6 +9586,9 @@ class TrainingWorkerIO:
                     errors.append('safety_periodic_timer_stop:' + repr(error))
         context_errors = self.close_context()
         errors.extend(context_errors)
+        oracle_error = getattr(self, 'oracle_executor_error', None)
+        if oracle_error is not None and not any('oracle executor failed' in item for item in errors):
+            errors.append('oracle_executor_error:' + repr(oracle_error))
         if getattr(self, '_lock_attribution', False):
             probe = getattr(getattr(self, 'ingress', None), 'lock', None)
             safety = getattr(self, 'safety', None)
@@ -9545,6 +9615,12 @@ class TrainingWorkerIO:
                     report.update(run_id=self.descriptor['run_id'],
                         invocation_id=self.descriptor['invocation_id'])
                     write_record_once(Path(self.descriptor['run_root'])/'ingress-lock-probe.json', report)
+                    write_record_once(Path(self.descriptor['run_root'])/'oracle-dispatch-probe.json', {
+                        'schema':'b23_oracle_dispatch_probe/v1',
+                        'run_id':self.descriptor['run_id'], 'invocation_id':self.descriptor['invocation_id'],
+                        'window':report['window'], 'max_callbacks':32,
+                        'threshold_ns':50_000_000, 'dropped':getattr(self, '_oracle_dispatch_dropped', 0),
+                        'records':getattr(self, '_oracle_dispatch_records', [])})
                 except Exception as error:
                     errors.append('ingress_lock_probe_write:' + repr(error))
         if self.now() > deadline_ns:
@@ -9723,7 +9799,10 @@ class TrainingWorkerIO:
             spin_worker_executor_until_stopped(
                 self.oracle_executor, self.oracle_executor_stop)
         except BaseException as error:
-            if not self.oracle_executor_stop.is_set():
+            from rclpy.executors import ShutdownException, ExternalShutdownException
+            expected_shutdown = (self.oracle_executor_stop.is_set()
+                and isinstance(error, (ShutdownException, ExternalShutdownException)))
+            if not expected_shutdown:
                 self.oracle_executor_error = error
         finally:
             _B23_EXECUTOR_DISPATCH.oracle_gap_enabled = False

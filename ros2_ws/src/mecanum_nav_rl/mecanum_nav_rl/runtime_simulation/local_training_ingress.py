@@ -19,12 +19,33 @@ from rclpy.serialization import deserialize_message, serialize_message
 from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput, SafetyLifecycleState, SimulationContactState, FinalIssuedCommandReceipt
 from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
 from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity, policy_transition_identity
+
+
 from mecanum_nav_rl.core.issued_command_cutoff import IssuedCommandReceiptView, ReceiptSource
 from mecanum_nav_rl.runtime_simulation.local_training_coordinator import BackendControlAck, BackendSessionIdentity
 from mecanum_nav_rl.runtime_simulation.local_training_ports import GroundTruthPortSample, PolicySafeOdometryPort, SimulatedOdometryPort
 from mecanum_nav_rl.simulation.simulated_odometry import SimulatedOdometryNoiseConfig, SimulatedOdometryStatus
 from mecanum_nav_rl.simulation.local_training_io import validate_dual_clock_freshness
 
+
+def _producer_span_start(owner):
+    try:
+        if owner is not None and getattr(owner._timing_local, 'current', None) is not None:
+            return time.monotonic_ns(), time.thread_time_ns()
+    except Exception:
+        pass
+    return None
+
+
+def _producer_span_end(owner, started, name, **facts):
+    if started is None:
+        return
+    try:
+        owner.append_producer_timing({'kind':name, 'started_ns':started[0],
+            'thread_cpu_started_ns':started[1], 'completed_ns':time.monotonic_ns(),
+            'thread_cpu_completed_ns':time.thread_time_ns(), **facts})
+    except Exception:
+        pass
 
 @dataclass(frozen=True)
 class ReceivedNoisySample:
@@ -500,11 +521,16 @@ class LocalTrainingIngress:
             notify_error = None
             if (pair_evidence and completed
                     and callable(self.physics_pair_ready_callback)):
+                timing_owner = getattr(self, '_producer_timing_owner', None)
+                timing_start = _producer_span_start(timing_owner)
                 try:
                     self.physics_pair_ready_callback(pair_evidence[-1][1]['iteration'],
                         pair_evidence[-1][1]['stamp_ns'])
                 except Exception as error:
                     notify_error = repr(error)
+                finally:
+                    _producer_span_end(timing_owner, timing_start, 'physics_wake_enqueue',
+                        iteration=pair_evidence[-1][1]['iteration'], stamp_ns=pair_evidence[-1][1]['stamp_ns'])
             if traced:
                 notify_done = time.monotonic_ns()
                 notify_cpu_done = time.thread_time_ns()
@@ -734,18 +760,26 @@ class LocalTrainingIngress:
                 with self.lock:
                     pending_at_build = self.pending_ack
             attempt_id = f"{lifecycle}:{prepared_revision}:{msg.sample_sequence}"
-            self.emit('ADMISSION_BUILT', {
+            timing_owner = getattr(self, '_producer_timing_owner', None)
+            built_facts = {
                 'publication_attempt_id':attempt_id,
                 'sample_sequence':msg.sample_sequence,
                 'source_ros_ns':stamp_ns(msg.header.stamp),
                 'sample_received_ns':received_ns,
                 'ack_observed_ns':pending_at_build.observed_steady_ns
                     if pending_at_build else None,
-                'steady_ns':self.now(),
-                'message_cdr_hex':serialize_message(msg).hex()})
+                'steady_ns':self.now()}
+            timing_start = _producer_span_start(timing_owner)
+            try:
+                built_facts['message_cdr_hex'] = serialize_message(msg).hex()
+            finally:
+                _producer_span_end(timing_owner, timing_start, 'admission_cdr',
+                    sample_sequence=int(msg.sample_sequence))
+            self.emit('ADMISSION_BUILT', built_facts)
             stale_facts = None
             suppressed_facts = None
             frozen_facts = None
+            decision_start = _producer_span_start(timing_owner)
             with self._timed_ingress_lock('admission_publication', {
                     'sample_sequence':int(msg.sample_sequence),
                     'source_stamp_ns':stamp_ns(msg.header.stamp)}):
@@ -812,6 +846,11 @@ class LocalTrainingIngress:
                                 'ack_observed_ns':pending.observed_steady_ns,
                                 'steady_ns':self.now(),
                                 'lifecycle':lifecycle}
+            if decision_start is not None:
+                _producer_span_end(timing_owner, decision_start, 'admission_decision',
+                    sample_sequence=int(msg.sample_sequence),
+                    outcome=('suppressed' if suppressed_facts is not None else
+                        'stale' if stale_facts is not None else 'published'))
             if suppressed_facts is not None:
                 self.emit('ADMISSION_PUBLICATION_SUPPRESSED', suppressed_facts)
             if stale_facts is not None:
@@ -945,7 +984,13 @@ class LocalTrainingIngress:
         self._last_join_iteration = status.physics_iteration
         pair = TrustedPhysicsPair(stamp, status.physics_iteration, oracle, backend,
                                   oracle_received, backend_received)
-        self._retain_physics_pair(pair)
+        timing_owner = getattr(self, '_producer_timing_owner', None)
+        timing_start = _producer_span_start(timing_owner)
+        try:
+            self._retain_physics_pair(pair)
+        finally:
+            _producer_span_end(timing_owner, timing_start, 'physics_retain',
+                iteration=int(pair.iteration), stamp_ns=int(stamp))
         trace = getattr(self, '_reset_pair_trace_state', None)
         retained_ns = None
         if trace is not None and trace['remaining'] > 0:
