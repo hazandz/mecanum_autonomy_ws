@@ -5780,6 +5780,19 @@ WORKER_EXECUTOR_WAIT_S = 0.002
 _B23_EXECUTOR_DISPATCH = threading.local()
 
 
+def record_oracle_gap_interval(kind, start_ns, end_ns):
+    """Accumulate only since the preceding oracle callback; never gate it."""
+    try:
+        gap = getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap', None)
+        if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap_enabled', False) and isinstance(gap, dict):
+            gap[kind + '_count'] += 1
+            gap[kind + '_total_ns'] += max(0, end_ns-start_ns)
+            gap[kind + '_last_start_ns'] = start_ns
+            gap[kind + '_last_end_ns'] = end_ns
+    except BaseException:
+        pass
+
+
 def install_oracle_take_timing(executor):
     """Time Jazzy's existing take call without changing its result or scheduling."""
     from rclpy.executors import Executor
@@ -5853,6 +5866,11 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
             handler, entity, node = executor.wait_for_ready_callbacks(
                 timeout_sec=float(wait_timeout_s))
         except TimeoutException:
+            if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap_enabled', False):
+                try:
+                    record_oracle_gap_interval('wait', wait_started_ns, now_ns())
+                except BaseException:
+                    pass
             if diagnostics is not None:
                 elapsed = now_ns() - wait_started_ns
                 diagnostics['wait_calls'] += 1
@@ -5865,6 +5883,8 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
             diagnostics['wait_wall_ns'] += elapsed
             diagnostics['wait_max_wall_ns'] = max(diagnostics['wait_max_wall_ns'], elapsed)
         callback_started_ns = now_ns()
+        if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap_enabled', False):
+            record_oracle_gap_interval('wait', wait_started_ns, callback_started_ns)
         _B23_EXECUTOR_DISPATCH.current = {
             'wait_started_ns':wait_started_ns,
             'ready_selected_ns':callback_started_ns,
@@ -5907,7 +5927,21 @@ def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER
         # the worker's RMW reader reported message loss. Batch draining remains
         # bounded so orchestration, Safety and receipt executors can progress.
         spin_ready_callback_batch(executor, wait_timeout_s=float(timeout_s))
-        yield_fn(0)
+        if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap_enabled', False):
+            try:
+                yield_started_ns = time.monotonic_ns()
+            except BaseException:
+                yield_started_ns = None
+            try:
+                yield_fn(0)
+            finally:
+                if yield_started_ns is not None:
+                    try:
+                        record_oracle_gap_interval('yield', yield_started_ns, time.monotonic_ns())
+                    except BaseException:
+                        pass
+        else:
+            yield_fn(0)
 
 
 def spin_backend_status_executor_until_stopped(executor, stop_event, *,
@@ -6913,6 +6947,9 @@ class TrainingWorkerIO:
                 if topic == '/mecanum/internal/ground_truth/odom':
                     callback_stages['oracle_wire_sha256'] = wire_facts['wire_sha256']
                 if topic == '/mecanum/internal/ground_truth/odom' and executor_dispatch is not None:
+                    wire_facts['executor_wait_started_ns'] = executor_dispatch.get('wait_started_ns')
+                    wire_facts['executor_ready_selected_ns'] = executor_dispatch.get('ready_selected_ns')
+                    wire_facts['executor_gap_since_previous'] = getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap', None)
                     wire_facts['executor_take_started_ns'] = executor_dispatch.get('take_started_ns')
                     wire_facts['executor_take_returned_ns'] = executor_dispatch.get('take_returned_ns')
                     wire_facts['executor_take_clock_before_ns'] = executor_dispatch.get('take_clock_before_ns')
@@ -7351,6 +7388,11 @@ class TrainingWorkerIO:
                         _B23_EXECUTOR_DISPATCH.previous_oracle = {
                             'wire_sha256':callback_stages.get('oracle_wire_sha256'),
                             'callback_finished_ns':time.monotonic_ns()}
+                        _B23_EXECUTOR_DISPATCH.oracle_gap = {
+                            'wait_count':0, 'wait_total_ns':0,
+                            'wait_last_start_ns':None, 'wait_last_end_ns':None,
+                            'yield_count':0, 'yield_total_ns':0,
+                            'yield_last_start_ns':None, 'yield_last_end_ns':None}
                     except BaseException:
                         pass
         return receive
@@ -9611,12 +9653,17 @@ class TrainingWorkerIO:
                 self.backend_status_executor_error = error
 
     def _spin_oracle_executor(self):
+        _B23_EXECUTOR_DISPATCH.oracle_gap_enabled = True
         try:
             spin_worker_executor_until_stopped(
                 self.oracle_executor, self.oracle_executor_stop)
         except BaseException as error:
             if not self.oracle_executor_stop.is_set():
                 self.oracle_executor_error = error
+        finally:
+            _B23_EXECUTOR_DISPATCH.oracle_gap_enabled = False
+            _B23_EXECUTOR_DISPATCH.oracle_gap = None
+            _B23_EXECUTOR_DISPATCH.previous_oracle = None
 
     async def startup(self):
         from rclpy.lifecycle import TransitionCallbackReturn

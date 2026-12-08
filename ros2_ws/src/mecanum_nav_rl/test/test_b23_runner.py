@@ -12344,6 +12344,8 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
     entity = NS(topic_name='/mecanum/internal/ground_truth/odom')
     executor = NS(wait_for_ready_callbacks=lambda **_kwargs: (Handler(), entity, NS(get_name=lambda:'oracle')))
     assert runner_module.spin_ready_callback_batch(executor, max_callbacks=1) == 1
+    runner_module._B23_EXECUTOR_DISPATCH.oracle_gap={'wait_count':1,'wait_total_ns':44,
+        'yield_count':1,'yield_total_ns':55}
     runner_module._B23_EXECUTOR_DISPATCH.current={'take_clock_before_ns':11,
         'take_clock_after_ns':12,'take_returned_system_ns':1,
         'ready_selected_ns':1,'wait_started_ns':1}
@@ -12367,6 +12369,8 @@ def test_ground_truth_receiver_records_sequence_gap_with_exact_source_stamp():
     assert wire_fact['executor_take_clock_status']=='unavailable'
     wire_facts=[facts for event,facts in events if event=='INGRESS_WIRE_RECEIVED']
     assert wire_facts[1]['executor_previous_callback']['wire_sha256']==hashlib.sha256(wire).hexdigest()
+    assert wire_facts[1]['executor_gap_since_previous']['wait_total_ns']==44
+    assert wire_facts[1]['executor_gap_since_previous']['yield_total_ns']==55
     assert wire_facts[1]['executor_take_clock_status']=='clock_or_order_mismatch'
     assert runner_module._B23_EXECUTOR_DISPATCH.current is None
     assert worker._reset_oracle_trace_state['remaining'] == 0
@@ -16632,3 +16636,52 @@ def test_oracle_diagnostic_queue_failure_fails_closed_without_masking_callback(t
         with pytest.raises(RuntimeError,match='queued worker evidence writer failed'):
             sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
     assert isinstance(sink.error,RuntimeError)
+
+
+def test_oracle_gap_accumulates_wait_and_yield_without_changing_executor_order():
+    from rclpy.executors import TimeoutException
+    from mecanum_nav_rl.runtime_simulation.b23_runner import _B23_EXECUTOR_DISPATCH
+    seen=[];done=threading.Event()
+    class Handler:
+        def __call__(self):seen.append('callback')
+        def exception(self):return None
+        def result(self):return None
+    class Executor:
+        def __init__(self):self.n=0
+        def wait_for_ready_callbacks(self,**kwargs):
+            self.n+=1;seen.append('wait')
+            if self.n==1:return Handler(),NS(topic_name='oracle'),NS(get_name=lambda:'oracle')
+            raise TimeoutException()
+    def yielding(duration):seen.append(('yield',duration));done.set()
+    _B23_EXECUTOR_DISPATCH.oracle_gap_enabled=True
+    _B23_EXECUTOR_DISPATCH.oracle_gap={'wait_count':0,'wait_total_ns':0,
+        'wait_last_start_ns':None,'wait_last_end_ns':None,'yield_count':0,'yield_total_ns':0,
+        'yield_last_start_ns':None,'yield_last_end_ns':None}
+    try:
+        runner_module.spin_worker_executor_until_stopped(Executor(),done,yield_fn=yielding)
+        gap=dict(_B23_EXECUTOR_DISPATCH.oracle_gap)
+    finally:
+        _B23_EXECUTOR_DISPATCH.oracle_gap_enabled=False;_B23_EXECUTOR_DISPATCH.oracle_gap=None
+    assert seen==['wait','callback','wait',('yield',0)]
+    assert gap['wait_count']==2 and gap['yield_count']==1
+    assert gap['wait_total_ns']>=0 and gap['yield_total_ns']>=0
+    assert gap['wait_last_start_ns']<=gap['wait_last_end_ns']
+    assert gap['yield_last_start_ns']<=gap['yield_last_end_ns']
+    assert _B23_EXECUTOR_DISPATCH.current is None
+
+
+def test_oracle_gap_measurement_preserves_yield_exception():
+    from rclpy.executors import TimeoutException
+    from mecanum_nav_rl.runtime_simulation.b23_runner import _B23_EXECUTOR_DISPATCH
+    class Executor:
+        def wait_for_ready_callbacks(self,**kwargs):raise TimeoutException()
+    def yielding(_):raise ValueError('yield failure')
+    _B23_EXECUTOR_DISPATCH.oracle_gap_enabled=True
+    _B23_EXECUTOR_DISPATCH.oracle_gap={'wait_count':0,'wait_total_ns':0,
+        'wait_last_start_ns':None,'wait_last_end_ns':None,'yield_count':0,'yield_total_ns':0,
+        'yield_last_start_ns':None,'yield_last_end_ns':None}
+    try:
+        with pytest.raises(ValueError,match='yield failure'):
+            runner_module.spin_worker_executor_until_stopped(Executor(),threading.Event(),yield_fn=yielding)
+    finally:
+        _B23_EXECUTOR_DISPATCH.oracle_gap_enabled=False;_B23_EXECUTOR_DISPATCH.oracle_gap=None
