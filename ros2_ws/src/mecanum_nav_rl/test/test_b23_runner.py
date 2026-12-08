@@ -1202,6 +1202,8 @@ def test_oracle_clock_catchup_drains_only_after_clock_and_expires_original_age()
     assert delivered == [] and len(queue) == 2
     worker.ros_now = lambda: 950_000_000
     worker._deliver_future_ground_truth_after_clock()
+    assert delivered == [('first', b'1', 90)] and len(queue) == 1
+    worker._deliver_future_ground_truth_after_clock()
     assert delivered == [
         ('first',b'1',90), ('second',b'2',95)]
     assert not queue
@@ -17094,3 +17096,49 @@ def test_oracle_inflight_failure_during_cleanup_is_retained(monkeypatch):
             assert worker.oracle_executor_error is error
         else:
             assert worker.oracle_executor_error is None
+
+
+def test_worker_pump_yields_after_each_deferred_oracle_pair():
+    """Pair đầu đánh thức validator trước khi pump xử lý pair kế."""
+    import asyncio
+    from collections import deque
+
+    async def exercise():
+        delivered = []
+        pair_ready = asyncio.Event()
+        worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+        worker.stop_requested = False
+        worker.pump_error = None
+        worker.safety_executor_error = None
+        worker.worker_executor_error = None
+        worker._event_sink_owner = None
+        worker._pending_future_ground_truth_lock = threading.Lock()
+        worker._ground_truth_max_age_ns = 200_000_000
+        worker.fault_hooks = set()
+        worker.now = lambda: 100_000_000
+        worker.ros_now = lambda: 1_000_000_000
+        worker.emit = lambda *args: None
+        worker._deliver_future_receipts_after_clock = lambda: None
+        worker._deliver_r04d_ingress_lifecycle_if_due = lambda: None
+        worker.pause = asyncio.sleep
+        def process(message, raw, received_ns):
+            delivered.append((message, raw, received_ns))
+            if message == 'first':
+                pair_ready.set()
+            else:
+                worker.stop_requested = True
+        worker._pending_future_ground_truth = deque([
+            (100, 1, process, 'first', b'first'),
+            (200, 2, process, 'second', b'second')])
+        async def validator():
+            await pair_ready.wait()
+            return list(delivered)
+        waiting = asyncio.create_task(validator())
+        await asyncio.sleep(0)
+        pump = asyncio.create_task(worker._pump())
+        observed = await asyncio.wait_for(waiting, 1.0)
+        await asyncio.wait_for(pump, 1.0)
+        assert observed == [('first', b'first', 1)]
+        assert delivered == [('first', b'first', 1), ('second', b'second', 2)]
+        assert worker.pump_error is None
+    asyncio.run(exercise())

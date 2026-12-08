@@ -7562,7 +7562,7 @@ class TrainingWorkerIO:
                 self._pending_future_receipts.popleft()
 
     def _deliver_future_ground_truth_after_clock(self):
-        """Apply queued oracle samples after clock catch-up, retaining DDS receive age."""
+        """Xử lý tối đa một oracle đủ điều kiện mỗi pump turn, giữ tuổi DDS."""
         if getattr(self, '_oracle_cleanup_started', False):
             return
         with self._pending_future_ground_truth_lock:
@@ -7587,7 +7587,7 @@ class TrainingWorkerIO:
                         'rollback_observed_steady_ns':rollback_observed.get('observed_steady_ns'),
                         'wire_sha256':hashlib.sha256(wire).hexdigest(),
                         'quarantined_before_ingress_validation':True})
-            while self._pending_future_ground_truth:
+            if self._pending_future_ground_truth:
                 source_stamp_ns, received_ns, process, message, wire = (
                     self._pending_future_ground_truth[0])
                 now_ns, ros_now_ns = self.now(), self.ros_now()
