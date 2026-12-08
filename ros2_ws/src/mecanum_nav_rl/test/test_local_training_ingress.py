@@ -2584,3 +2584,57 @@ def test_oracle_wire_direct_route_is_scoped_and_fails_closed():
         holder.join(1.0)
         other.join(1.0)
     assert complete.is_set()
+
+
+def test_safety_state_snapshot_does_not_hold_physics_ingress_lock(source, monkeypatch):
+    """Snapshot SafetyState chậm không nên giữ khóa physics shared."""
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    f = source
+    f.ingress.bind_safety_publisher_gid(bytes(range(24)))
+    state = SafetyState()
+    state.header.frame_id = 'base_link'
+    state.header.stamp = stamp(f.clock.ros)
+    f.ingress.register_safety_publication(state, source_instance_id=44)
+    entered, release, oracle_done = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+    original = module.serialize_message
+
+    def blocked_serialize(value):
+        if value is state:
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError('serializer release timed out')
+        return original(value)
+
+    def safety_callback():
+        try:
+            f.ingress.on_safety_state(state)
+        except BaseException as error:
+            errors.append(error)
+
+    def oracle_callback():
+        try:
+            f.ingress.on_ground_truth(f.gt())
+            oracle_done.set()
+        except BaseException as error:
+            errors.append(error)
+
+    monkeypatch.setattr(module, 'serialize_message', blocked_serialize)
+    safety = threading.Thread(target=safety_callback, daemon=True)
+    oracle = threading.Thread(target=oracle_callback, daemon=True)
+    safety.start()
+    try:
+        assert entered.wait(1)
+        oracle.start()
+        assert oracle_done.wait(0.1), 'snapshot SafetyState giữ khóa physics'
+    finally:
+        release.set()
+        safety.join(1)
+        if oracle.ident is not None:
+            oracle.join(1)
+    assert not safety.is_alive() and not oracle.is_alive() and not errors
+    assert f.ingress.safety_state == state
+    assert f.ingress.safety_state is not state
+    assert f.ingress.safety_states[-1][2] is not f.ingress.safety_state

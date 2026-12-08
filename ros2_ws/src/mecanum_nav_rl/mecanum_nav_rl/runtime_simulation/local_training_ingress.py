@@ -1348,18 +1348,21 @@ class LocalTrainingIngress:
         # holding the shared physics-ingress lock across a potentially blocking
         # publisher call.
         with self._safety_publication_lock:
+            if not isinstance(msg, SafetyState):
+                self._fail('Safety state generated type mismatch')
+            # Chuẩn bị bytes và snapshot đầu trước khi lấy khóa physics.
+            raw, semantic = serialize_message(msg), safety_payload_bytes(msg)
+            digest = hashlib.sha256(semantic).hexdigest()
+            snapshot = copy.deepcopy(msg)
+            payload_sha256, raw_hex = hashlib.sha256(raw).hexdigest(), raw.hex()
             with self._timed_ingress_lock('safety_state', {
                     'stamp_ns':stamp_ns(msg.header.stamp)}):
-                if not isinstance(msg, SafetyState):
-                    self._fail('Safety state generated type mismatch')
-                raw, semantic = serialize_message(msg), safety_payload_bytes(msg)
-                digest = hashlib.sha256(semantic).hexdigest()
                 publication = self._safety_publications.get(digest)
                 if publication is None or publication[0] != semantic:
                     self._fail('Safety state has no matching actual producer publication')
                 if digest == self._last_safety_payload:
                     return  # DDS replay không làm mới receive time.
-                self.safety_state, self.safety_received_ns = copy.deepcopy(msg), self.now()
+                self.safety_state, self.safety_received_ns = snapshot, self.now()
                 self._record_receive_clock(self.safety_received_ns, self.ros_now())
                 self.safety_states.append((stamp_ns(msg.header.stamp),
                                            self.safety_received_ns,
@@ -1367,7 +1370,7 @@ class LocalTrainingIngress:
                 self._last_safety_payload = digest
                 event_facts = {'semantic_payload_sha256': digest,
                     'payload_encoding':'SafetyState full fields canonical JSON/v1',
-                    'payload_sha256':hashlib.sha256(raw).hexdigest(),'message_cdr_hex':raw.hex(),
+                    'payload_sha256':payload_sha256,'message_cdr_hex':raw_hex,
                     'published_ns': publication[1], 'received_ns': self.safety_received_ns}
         # Evidence output can perform filesystem or serialization work. Keep
         # it outside both ingress and producer-serialization locks so a slow
