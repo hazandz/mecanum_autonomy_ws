@@ -1448,7 +1448,9 @@ def refresh_reset_oracle_trace_after_scan(owner):
     """Reserve a bounded new trace window for the first post-scan pairs."""
     if getattr(owner, '_reset_oracle_trace_state', None) is None:
         return
-    owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':4, 'producer_detail':False, 'schedstat_remaining':4}
+    # Không chạy đo schedstat đồng bộ khi đang đo lock attribution có giới hạn.
+    owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':4,
+        'producer_detail':False, 'schedstat_remaining':0 if getattr(owner, '_lock_attribution', False) else 4}
     ingress = getattr(owner, 'ingress', None)
     if ingress is not None:
         with ingress.lock:

@@ -16889,3 +16889,65 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path):
     errors = asyncio.run(exercise(True))
     assert not report.exists()
     assert 'ingress_lock_probe_not_drained_after_unclean_join' in errors
+
+
+@pytest.mark.parametrize('lock_attribution', [False, True])
+def test_reset_schedstat_budget_respects_lock_attribution_on_both_trace_stages(lock_attribution):
+    """Callback oracle production không đọc schedstat trong phép đo lock R01a."""
+    import asyncio
+    import hashlib
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import serialize_message
+
+    worker = object.__new__(TrainingWorkerIO)
+    worker.now = time.monotonic_ns
+    worker.ros_now = lambda: 2_210_000_000
+    worker._lock_attribution = lock_attribution
+    events, delivered, reads = [], [], []
+    worker.events = []
+    worker._event_sink_owner = None
+    worker._oracle_lock_probe = threading.local()
+    worker._emit_lock = threading.RLock()
+    worker._event_sink = lambda event, facts: events.append((event, facts))
+    worker.emit = worker._emit
+    worker._last_dds_publication_sequences = {}
+    worker._r07c_restart_started_ns = None
+    worker.fault_hooks = set()
+    worker.descriptor = {}
+    worker.ingress = None
+    worker._pending_future_receipts = []
+    worker._pending_future_receipts_lock = threading.Lock()
+    worker._pending_future_ground_truth = []
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 200_000_000
+    worker._oracle_schedstat_reader = lambda: (reads.append(1) or (10, 20, 1))
+    msg = Odometry()
+    msg.header.stamp.sec, msg.header.stamp.nanosec = 2, 210_000_000
+    wire = serialize_message(msg)
+    digest = hashlib.sha256(wire).hexdigest()
+    receive = worker.observed_callback(Odometry, '/mecanum/internal/ground_truth/odom',
+        lambda value, received_steady_ns=None: delivered.append((value, received_steady_ns)))
+
+    def deliver(seq):
+        now = time.time_ns()
+        receive(wire, {'publication_sequence_number':seq,
+            'source_timestamp':now - 151_000_000, 'received_timestamp':now - 150_000_000})
+
+    class Adapter:
+        async def execute_async(self):
+            assert worker._reset_oracle_trace_state.get('schedstat_remaining', 0) == 0
+            deliver(1)
+            assert not reads
+            runner_module.refresh_reset_oracle_trace_after_scan(worker)
+            deliver(2)
+            return 'done'
+
+    assert asyncio.run(runner_module.execute_reset_with_bounded_thread_handoff(
+        Adapter(), trace_owner=worker)) == 'done'
+    wires = [facts for name, facts in events if name == 'INGRESS_WIRE_RECEIVED']
+    probes = [facts for name, facts in events if name == 'RESET_ORACLE_SCHEDSTAT']
+    assert len(delivered) == len(wires) == 2
+    assert all(facts['wire_sha256'] == digest for facts in wires)
+    assert all(value.header.stamp.nanosec == 210_000_000 and stamp > 0 for value, stamp in delivered)
+    assert len(reads) == (0 if lock_attribution else 2)
+    assert len(probes) == (0 if lock_attribution else 1)
