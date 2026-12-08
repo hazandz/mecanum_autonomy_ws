@@ -1435,3 +1435,119 @@ assert executor_calls.count(('shutdown',)) == 1
     result = subprocess.run([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[4],
                             env=dict(os.environ), capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_safety_input_serialization_does_not_hold_safety_tick_lock(local_adapter, monkeypatch):
+    """Tick thật tiếp tục khi serializer input bị giữ; receive time giữ nguyên."""
+    import threading
+    import rclpy.serialization
+
+    f = local_adapter
+    message = copy.deepcopy(f.noisy)
+    message.sample_sequence += 1
+    received_ns = f.clock.steady
+    entered = threading.Event()
+    release = threading.Event()
+    tick_done = threading.Event()
+    errors = []
+    outputs = []
+    f.adapter.set_policy_hold(True)
+    original = rclpy.serialization.serialize_message
+
+    def blocked_serialize(value):
+        if value is message:
+            entered.set()
+            if not release.wait(2.0):
+                raise TimeoutError('serializer did not release')
+        return original(value)
+
+    def callback():
+        try:
+            f.adapter.on_safety_input(message)
+        except BaseException as error:
+            errors.append(error)
+
+    def tick():
+        try:
+            outputs.append(f.adapter.tick())
+            tick_done.set()
+        except BaseException as error:
+            errors.append(error)
+
+    monkeypatch.setattr(rclpy.serialization, 'serialize_message', blocked_serialize)
+    producer = threading.Thread(target=callback, daemon=True)
+    consumer = threading.Thread(target=tick, daemon=True)
+    producer.start()
+    try:
+        assert entered.wait(1.0)
+        consumer.start()
+        assert tick_done.wait(0.1), 'tick bị chặn bởi serializer input'
+        f.clock.steady += 10_000_000
+    finally:
+        release.set()
+        producer.join(1.0)
+        if consumer.ident is not None:
+            consumer.join(1.0)
+    assert not producer.is_alive() and not consumer.is_alive() and not errors
+    assert outputs[0].source == outputs[0].SOURCE_SAFE_STOP
+    assert f.adapter.noisy.sample_sequence == message.sample_sequence
+    assert f.adapter.noisy_received == received_ns
+
+
+def test_safety_input_snapshot_rechecks_lifecycle_after_concurrent_advance(local_adapter, monkeypatch):
+    """Lifecycle mới trong lúc snapshot làm input cũ bị loại, không khôi phục admission."""
+    import threading
+    import rclpy.serialization
+
+    f = local_adapter
+    message = copy.deepcopy(f.noisy)
+    message.sample_sequence += 1
+    next_life = copy.deepcopy(f.life)
+    next_life.sequence += 1
+    next_life.episode_generation += 1
+    next_life.reset_epoch += 1
+    next_life.runtime_generation += 1
+    entered, release = threading.Event(), threading.Event()
+    errors = []
+    original = rclpy.serialization.serialize_message
+
+    def blocked(value):
+        if value is message:
+            entered.set()
+            if not release.wait(2.0):
+                raise TimeoutError('serializer did not release')
+        return original(value)
+
+    def callback():
+        try:
+            f.adapter.on_safety_input(message)
+        except BaseException as error:
+            errors.append(error)
+
+    monkeypatch.setattr(rclpy.serialization, 'serialize_message', blocked)
+    producer = threading.Thread(target=callback, daemon=True)
+    producer.start()
+    try:
+        assert entered.wait(1.0)
+        f.adapter.on_lifecycle(next_life)
+    finally:
+        release.set()
+        producer.join(1.0)
+    assert not producer.is_alive() and not errors
+    assert f.adapter.fault is None and f.adapter.noisy is None
+    assert any(name == 'SAFETY_INPUT_STALE_CONTEXT_DISCARDED'
+        and data['stage'] == 'callback_arrived_after_lifecycle_advance'
+        for name, data in f.evidence)
+    output = f.adapter.tick()
+    assert output.source == output.SOURCE_SAFE_STOP
+
+
+def test_safety_input_invalid_identity_rejects_before_serialization(local_adapter, monkeypatch):
+    import rclpy.serialization
+
+    bad = copy.deepcopy(local_adapter.noisy)
+    bad.session_id = 'invalid'
+    monkeypatch.setattr(rclpy.serialization, 'serialize_message',
+        lambda message: pytest.fail('invalid input must not be serialized'))
+    local_adapter.adapter.on_safety_input(bad)
+    assert local_adapter.adapter.fault == 'SAFETY_INPUT_IDENTITY'

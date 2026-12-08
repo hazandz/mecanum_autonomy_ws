@@ -1168,16 +1168,19 @@ class LocalTrainingSafetyAdapter:
         from rclpy.serialization import serialize_message
         received_ns = self.now()
         identity = self.identity(msg)
+        if (msg.schema_version != msg.SCHEMA_VERSION or msg.SCHEMA_VERSION != 2
+                or msg.session_id != self.context['session_id']
+                or msg.config_hash != self.context['config_hash']
+                or msg.ingress_instance_id != self.context['ingress_instance_id']
+                or msg.header.frame_id != 'base_link' or msg.sample_sequence == 0
+                or any(value <= 0 for value in identity)):
+            with self.lock:
+                self.fail('SAFETY_INPUT_IDENTITY')
+                return
+        # Giữ thời điểm nhận ban đầu; không giữ khóa Safety khi chụp input.
+        raw = serialize_message(msg)
+        snapshot = copy.deepcopy(msg)
         with self.lock:
-            if (msg.schema_version != msg.SCHEMA_VERSION or msg.SCHEMA_VERSION != 2
-                    or msg.session_id != self.context['session_id']
-                    or msg.config_hash != self.context['config_hash']
-                    or msg.ingress_instance_id != self.context['ingress_instance_id']
-                    or msg.header.frame_id != 'base_link' or msg.sample_sequence == 0
-                    or any(value <= 0 for value in identity)):
-                self.fail('SAFETY_INPUT_IDENTITY'); return
-            raw = serialize_message(msg)
-            snapshot = copy.deepcopy(msg)
             current_identity = self.identity(self.life) if self.life is not None else None
             if current_identity == identity:
                 pending = self._pending_safety_input
