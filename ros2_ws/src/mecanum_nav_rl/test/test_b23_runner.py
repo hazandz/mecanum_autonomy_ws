@@ -16558,3 +16558,77 @@ def test_jazzy_handler_take_timing_preserves_callback_group_and_dispatch_cleanup
     callback=seen[3];assert callback[0:3]==('callback',b'wire',{'publication_sequence_number':9})
     assert callback[3]['take_started_ns']<=callback[3]['take_returned_ns']
     assert seen[4:]==['end','trigger'] and _B23_EXECUTOR_DISPATCH.current is None
+
+
+def test_oracle_diagnostic_does_not_wait_for_emit_lock_after_delivery(tmp_path):
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import serialize_message
+    from mecanum_nav_rl.runtime_simulation.b23_runner import QueuedRunEvidence, RunEvidence
+    sink=QueuedRunEvidence(RunEvidence(tmp_path,'worker',run_id='offline',invocation_id='offline'))
+    worker=object.__new__(TrainingWorkerIO);worker._emit_lock=threading.RLock()
+    worker._event_sink_owner=sink;worker._event_sink=sink.record;worker.emit=worker._emit
+    worker.events=[];worker._accepted_policy_event_keys=set();worker.now=time.monotonic_ns
+    worker.ros_now=lambda:2_210_000_000;worker._last_dds_publication_sequences={}
+    worker._r07c_restart_started_ns=None;worker.fault_hooks=set();worker.descriptor={};worker.ingress=None
+    worker._pending_future_receipts=[];worker._pending_future_receipts_lock=threading.Lock()
+    worker._pending_future_ground_truth=[];worker._pending_future_ground_truth_lock=threading.Lock()
+    worker._ground_truth_max_age_ns=200_000_000
+    worker._reset_oracle_trace_state={'lock':threading.Lock(),'remaining':1,'producer_detail':False}
+    entered=threading.Event();proceed=threading.Event();done=threading.Event();errors=[]
+    def consumer(*args,**kwargs):entered.set();assert proceed.wait(2.)
+    receive=worker.observed_callback(Odometry,'/mecanum/internal/ground_truth/odom',consumer)
+    msg=Odometry();msg.header.stamp.sec=2;msg.header.stamp.nanosec=210_000_000
+    wire=serialize_message(msg)
+    def call():
+        try:
+            now=time.time_ns();receive(wire,{'publication_sequence_number':1,'source_timestamp':now,'received_timestamp':now})
+        except BaseException as error:errors.append(error)
+        finally:done.set()
+    thread=threading.Thread(target=call);thread.start()
+    try:
+        assert entered.wait(1.)
+        with worker._emit_lock:
+            time.sleep(.03)
+            proceed.set();finished_while_locked=done.wait(.2)
+    finally:
+        proceed.set();thread.join(2.);sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert finished_while_locked, 'oracle diagnostic waited for unrelated _emit_lock holder'
+    assert not errors and not thread.is_alive()
+    import json
+    rows=[json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    names=[row['event'] for row in rows]
+    assert names.index('INGRESS_WIRE_RECEIVED') < names.index('RESET_ORACLE_CALLBACK_TIMING') < names.index('B23_INGRESS_CALLBACK_SLOW')
+
+
+@pytest.mark.parametrize('callback_fails', [False, True])
+def test_oracle_diagnostic_queue_failure_fails_closed_without_masking_callback(tmp_path,callback_fails):
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import serialize_message
+    from mecanum_nav_rl.runtime_simulation.b23_runner import QueuedRunEvidence, RunEvidence
+    sink=QueuedRunEvidence(RunEvidence(tmp_path,'worker',run_id='offline',invocation_id='offline'))
+    worker=object.__new__(TrainingWorkerIO);worker._emit_lock=threading.RLock()
+    worker._event_sink_owner=sink;worker.events=[];worker._accepted_policy_event_keys=set()
+    def record(name,facts):
+        if name=='RESET_ORACLE_CALLBACK_TIMING':
+            sink._error=RuntimeError('synthetic queue failure')
+        return sink.record(name,facts)
+    worker._event_sink=record;worker.emit=worker._emit;worker.now=time.monotonic_ns
+    worker.ros_now=lambda:2_210_000_000;worker._last_dds_publication_sequences={}
+    worker._r07c_restart_started_ns=None;worker.fault_hooks=set();worker.descriptor={};worker.ingress=None
+    worker._pending_future_receipts=[];worker._pending_future_receipts_lock=threading.Lock()
+    worker._pending_future_ground_truth=[];worker._pending_future_ground_truth_lock=threading.Lock()
+    worker._ground_truth_max_age_ns=200_000_000
+    worker._reset_oracle_trace_state={'lock':threading.Lock(),'remaining':1,'producer_detail':False}
+    def consumer(*args,**kwargs):
+        if callback_fails:raise ValueError('original callback failure')
+    receive=worker.observed_callback(Odometry,'/mecanum/internal/ground_truth/odom',consumer)
+    msg=Odometry();msg.header.stamp.sec=2;msg.header.stamp.nanosec=210_000_000
+    now=time.time_ns()
+    try:
+        with pytest.raises(ValueError if callback_fails else RuntimeError,
+                match='original callback failure' if callback_fails else 'queued worker evidence writer failed'):
+            receive(serialize_message(msg),{'publication_sequence_number':1,'source_timestamp':now,'received_timestamp':now})
+    finally:
+        with pytest.raises(RuntimeError,match='queued worker evidence writer failed'):
+            sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert isinstance(sink.error,RuntimeError)

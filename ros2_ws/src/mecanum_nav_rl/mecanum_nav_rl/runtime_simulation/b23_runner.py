@@ -7295,6 +7295,11 @@ class TrainingWorkerIO:
             try:
                 return receive_unmeasured(raw, info, callback_stages)
             finally:
+                callback_error = sys.exc_info()[1]
+                diagnostic_sink = (getattr(self, '_event_sink', None)
+                    if topic == '/mecanum/internal/ground_truth/odom' else None)
+                if not callable(diagnostic_sink):
+                    diagnostic_sink = self.emit
                 timing = None
                 if producer_trace:
                     try:
@@ -7315,10 +7320,8 @@ class TrainingWorkerIO:
                     except BaseException:
                         pass
                 if trace_reserved:
-                    import sys
-                    callback_error = sys.exc_info()[1]
                     try:
-                        self.emit('RESET_ORACLE_CALLBACK_TIMING', {
+                        diagnostic_sink('RESET_ORACLE_CALLBACK_TIMING', {
                             'callback_entry_steady_ns':started_ns,
                             'callback_completed_steady_ns':time.monotonic_ns(),
                             'callback_stages':callback_stages})
@@ -7332,13 +7335,17 @@ class TrainingWorkerIO:
                     process_cpu_started_ns=process_cpu_started_ns,
                     process_cpu_completed_ns=time.process_time_ns())
                 if diagnostic is not None:
-                    self.emit('B23_INGRESS_CALLBACK_SLOW', {
-                        'topic':topic, **diagnostic,
-                        'callback_entry_steady_ns':started_ns,
-                        'callback_completed_steady_ns':time.monotonic_ns(),
-                        'message_identity':callback_stages.get('message_identity'),
-                        'callback_stages':callback_stages,
-                        'observed_ns':self.now()})
+                    try:
+                        diagnostic_sink('B23_INGRESS_CALLBACK_SLOW', {
+                            'topic':topic, **diagnostic,
+                            'callback_entry_steady_ns':started_ns,
+                            'callback_completed_steady_ns':time.monotonic_ns(),
+                            'message_identity':callback_stages.get('message_identity'),
+                            'callback_stages':callback_stages,
+                            'observed_ns':self.now()})
+                    except BaseException:
+                        if callback_error is None or topic != '/mecanum/internal/ground_truth/odom':
+                            raise
                 if topic == '/mecanum/internal/ground_truth/odom':
                     try:
                         _B23_EXECUTOR_DISPATCH.previous_oracle = {
