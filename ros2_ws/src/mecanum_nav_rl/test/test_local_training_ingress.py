@@ -2487,7 +2487,8 @@ def test_oracle_producer_trace_exposes_stale_rejection_without_publication(sourc
         owner.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
 
 
-def test_oracle_ledger_events_progress_under_unrelated_emit_lock(source):
+@pytest.mark.parametrize('lock_attribution', [False, True])
+def test_oracle_ledger_events_progress_under_unrelated_emit_lock(source, lock_attribution):
     """Oracle giữ đúng thứ tự producer; PHYSICS_PAIR vẫn qua khóa chung."""
     import threading
     import time
@@ -2504,7 +2505,7 @@ def test_oracle_ledger_events_progress_under_unrelated_emit_lock(source):
         def close(self): pass
     sink = QueuedRunEvidence(Sink(), capacity=128)
     worker = object.__new__(TrainingWorkerIO)
-    worker._lock_attribution = True
+    worker._lock_attribution = lock_attribution
     worker._event_sink_owner = sink
     worker._event_sink = sink.record
     worker._emit_lock = threading.RLock()

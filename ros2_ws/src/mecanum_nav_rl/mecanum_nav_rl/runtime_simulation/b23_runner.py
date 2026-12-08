@@ -6425,8 +6425,7 @@ class TrainingWorkerIO:
 
     def _emit(self, name, facts):
         # Các dòng chỉ thuộc sổ oracle giữ FIFO producer qua evidence queue.
-        if (getattr(self, '_lock_attribution', False)
-                and threading.current_thread() is getattr(self, 'oracle_executor_thread', None)
+        if (threading.current_thread() is getattr(self, 'oracle_executor_thread', None)
                 and (name in ('SAMPLE_RECEIVED', 'ADMISSION_BUILT', 'ADMISSION_PUBLISHED')
                     or (name == 'INGRESS_WIRE_RECEIVED'
                         and facts.get('topic') == '/mecanum/internal/ground_truth/odom'))):
