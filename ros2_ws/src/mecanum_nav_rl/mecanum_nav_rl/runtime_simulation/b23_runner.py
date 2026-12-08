@@ -1380,7 +1380,7 @@ async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None
     try:
         if trace_owner is not None:
             prior_trace = getattr(trace_owner, '_reset_emit_trace_state', missing)
-            trace_owner._reset_emit_trace_state = {'lock':threading.Lock(), 'remaining':0, 'holder_detail':False}
+            trace_owner._reset_emit_trace_state = {'lock':threading.Lock(), 'remaining':0, 'holder_detail':True}
             prior_oracle_trace = getattr(trace_owner, '_reset_oracle_trace_state', missing)
             trace_owner._reset_oracle_trace_state = {'lock':threading.Lock(), 'remaining':0, 'producer_detail':False}
             prior_wake_trace = getattr(trace_owner, '_reset_wake_trace_state', missing)
@@ -1467,15 +1467,26 @@ def capture_oracle_schedstat(reader):
 
 
 @contextlib.contextmanager
-def observed_emit_lock(lock, probe, event):
+def observed_emit_lock(lock, probe, event, owner=None):
     """Try the same lock once; retain normal blocking and one-release semantics."""
     started_ns = time.monotonic_ns()
     cpu_started_ns = time.thread_time_ns()
+    try:
+        holder_before = getattr(owner, '_emit_trace_holder', None)
+        holder_before_ns = time.monotonic_ns()
+    except BaseException:
+        holder_before, holder_before_ns = None, None
     immediate = lock.acquire(blocking=False)
     acquired = immediate
     try:
         try_returned_ns = time.monotonic_ns()
+        holder_after, holder_after_ns = None, None
         if not immediate:
+            try:
+                holder_after = getattr(owner, '_emit_trace_holder', None)
+                holder_after_ns = time.monotonic_ns()
+            except BaseException:
+                pass
             lock.acquire()
             acquired = True
         try:
@@ -1483,6 +1494,10 @@ def observed_emit_lock(lock, probe, event):
             if len(rows) < 32:
                 rows.append({'event':event, 'immediate':immediate,
                     'started_ns':started_ns, 'try_returned_ns':try_returned_ns,
+                    'holder_before_try':holder_before if not immediate else None,
+                    'holder_before_try_observed_ns':holder_before_ns if not immediate else None,
+                    'holder_after_failed_try':holder_after,
+                    'holder_after_failed_try_observed_ns':holder_after_ns,
                     'acquired_ns':time.monotonic_ns(),
                     'thread_cpu_started_ns':cpu_started_ns,
                     'thread_cpu_acquired_ns':time.thread_time_ns()})
@@ -6431,15 +6446,18 @@ class TrainingWorkerIO:
             except BaseException:
                 lock_probe = None
         try:
-            with (lock if lock_probe is None else observed_emit_lock(lock, lock_probe, name)):
+            with (lock if lock_probe is None else observed_emit_lock(lock, lock_probe, name, self)):
                 lock_acquired_ns, lock_cpu_acquired_ns = time.monotonic_ns(), time.thread_time_ns()
                 holder_state = getattr(self, '_reset_emit_trace_state', None)
                 trace_holders = holder_state is not None and holder_state.get('holder_detail', True)
                 prior_holder = getattr(self, '_emit_trace_holder', None) if trace_holders else None
                 if trace_holders:
-                    self._emit_trace_holder = {'thread_id':threading.get_ident(),
-                        'thread_name':threading.current_thread().name, 'event':name,
-                        'acquired_ns':lock_acquired_ns}
+                    try:
+                        self._emit_trace_holder = {'thread_id':threading.get_ident(),
+                            'thread_name':threading.current_thread().name, 'event':name,
+                            'acquired_ns':lock_acquired_ns}
+                    except BaseException:
+                        trace_holders = False
                 try:
                     if name in {'FAULT_HOOK_EXTERNAL_PAUSE_AFTER_W1','RESET_POSE_MUTATION_ARMED',
                                 'B1_RESET_STARTED','B1_RESET_COMMITTED','RESET_COMPLETE',

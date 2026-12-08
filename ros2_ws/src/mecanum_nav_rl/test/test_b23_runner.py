@@ -16317,6 +16317,7 @@ def test_observed_emit_lock_reports_true_contention_without_losing_order():
     assert not a.is_alive() and not b.is_alive()
     row=probe['emit_lock_attempts'][0]
     assert row['event']=='PHYSICS_PAIR' and row['immediate'] is False
+    assert row['holder_before_try'] is None and row['holder_after_failed_try'] is None
     assert row['started_ns']<=row['try_returned_ns']<=row['acquired_ns']
     assert [row for row in rows if row[0]=='PHYSICS_PAIR']==[('PHYSICS_PAIR',{'iteration':61})]
 
@@ -16440,3 +16441,83 @@ else:
     finally:
         if child.poll() is None:
             child.kill();child.communicate(timeout=5)
+
+
+def test_emit_holder_snapshot_reports_observations_during_real_contention():
+    worker = object.__new__(TrainingWorkerIO)
+    attempted = threading.Event()
+    class SignallingLock:
+        def __init__(self): self.lock=threading.RLock(); self.failed=False
+        def acquire(self, blocking=True):
+            if blocking and self.failed: attempted.set()
+            result=self.lock.acquire(blocking=blocking)
+            if not blocking and not result: self.failed=True
+            return result
+        def release(self): self.lock.release()
+        def __enter__(self): self.acquire(); return self
+        def __exit__(self, *_args): self.release()
+    worker._emit_lock = SignallingLock(); worker._oracle_lock_probe = threading.local()
+    worker._reset_emit_trace_state = {'lock':threading.Lock(), 'remaining':0, 'holder_detail':True}
+    worker._event_sink_owner = None; worker.events = []; rows = []
+    entered, release = threading.Event(), threading.Event()
+    def sink(name, facts):
+        rows.append((name, facts))
+        if name == 'HELD':
+            entered.set(); assert release.wait(2.)
+    worker._event_sink = sink
+    holder = threading.Thread(target=lambda:worker._emit('HELD', {}), name='holder-test')
+    probe = {}
+    def producer():
+        worker._oracle_lock_probe.current = probe
+        worker._emit('PHYSICS_PAIR', {'iteration':61})
+    holder.start(); assert entered.wait(1.)
+    waiter = threading.Thread(target=producer); waiter.start()
+    try: assert attempted.wait(1.)
+    finally: release.set()
+    holder.join(1.); waiter.join(1.)
+    assert not holder.is_alive() and not waiter.is_alive()
+    row=probe['emit_lock_attempts'][0]
+    assert row['immediate'] is False
+    assert row['holder_before_try']==row['holder_after_failed_try']
+    h=row['holder_after_failed_try']
+    assert h['event']=='HELD' and h['thread_name']=='holder-test' and h['thread_id']==holder.ident
+    assert h['acquired_ns'] <= row['holder_before_try_observed_ns'] <= row['try_returned_ns'] <= row['holder_after_failed_try_observed_ns'] <= row['acquired_ns']
+    assert [x for x in rows if x[0] in ('HELD','PHYSICS_PAIR')]==[('HELD',{}),('PHYSICS_PAIR',{'iteration':61})]
+    assert getattr(worker,'_emit_trace_holder',None) is None
+
+
+def test_emit_holder_snapshot_preserves_different_racing_observations():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import observed_emit_lock
+    class Owner: pass
+    owner=Owner(); owner._emit_trace_holder={'event':'FIRST'}
+    class ChangingLock:
+        def acquire(self, blocking=True):
+            if not blocking:
+                owner._emit_trace_holder={'event':'SECOND'}
+                return False
+            return True
+        def release(self): pass
+    probe={}
+    with observed_emit_lock(ChangingLock(),probe,'PROBE',owner): pass
+    row=probe['emit_lock_attempts'][0]
+    assert row['holder_before_try']=={'event':'FIRST'}
+    assert row['holder_after_failed_try']=={'event':'SECOND'}
+
+
+def test_emit_holder_snapshot_nested_and_sink_exception_restore():
+    worker=object.__new__(TrainingWorkerIO)
+    worker._emit_lock=threading.RLock(); worker._oracle_lock_probe=threading.local()
+    worker._reset_emit_trace_state={'lock':threading.Lock(),'remaining':0,'holder_detail':True}
+    worker._event_sink_owner=None;worker.events=[]; observed=[]
+    def sink(name, facts):
+        observed.append(worker._emit_trace_holder['event'])
+        if name=='OUTER':
+            with pytest.raises(ValueError,match='inner failure'):
+                worker._emit('INNER',{})
+            observed.append(worker._emit_trace_holder['event'])
+        else:
+            raise ValueError('inner failure')
+    worker._event_sink=sink
+    worker._emit('OUTER',{})
+    assert observed==['OUTER','INNER','OUTER']
+    assert getattr(worker,'_emit_trace_holder',None) is None
