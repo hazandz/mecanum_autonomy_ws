@@ -16071,3 +16071,141 @@ def test_reset_validation_trace_is_bounded_and_preserves_pair_identity():
     assert events == [('RESET_MEASUREMENT_VALIDATION', {
         'iteration': 7, 'stamp_ns': 90, 'started_ns': 100, 'completed_ns': 120, 'success': False})]
     assert io._reset_wake_trace_state['validator_remaining'] == 0
+
+
+def test_oracle_producer_trace_tracks_condition_wait_publish_and_pair_identity():
+    records = []
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None): records.append((event, facts))
+        def sync(self): pass
+        def close(self): pass
+    sink = QueuedRunEvidence(Sink(), capacity=8)
+    worker = object.__new__(TrainingWorkerIO)
+    worker._event_sink_owner = sink
+    worker.safety_publisher = NS(publish=lambda _msg: time.sleep(.003))
+    ready = threading.Event(); finished = threading.Event(); captured = []
+    def producer():
+        sink.begin_producer_timing()
+        ready.set()
+        sink.record('PHYSICS_PAIR', {'iteration': 56, 'stamp_ns': 560})
+        worker._publish_safety_input(NS(sample_sequence=9))
+        captured.append(sink.end_producer_timing())
+        finished.set()
+    with sink._condition:
+        thread = threading.Thread(target=producer)
+        thread.start()
+        assert ready.wait(1.)
+        assert not finished.wait(.02)
+    thread.join(1.)
+    assert not thread.is_alive()
+    sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    trace = captured[0]
+    assert (trace['iteration'], trace['stamp_ns']) == (56, 560)
+    queue = next(r for r in trace['records'] if r['kind']=='queue')
+    pub = next(r for r in trace['records'] if r['kind']=='safety_publish')
+    assert queue['condition_acquired_ns'] - queue['copy_done_ns'] >= 10_000_000
+    assert queue['started_ns'] <= queue['copy_done_ns'] <= queue['condition_acquired_ns'] <= queue['completed_ns']
+    assert pub['sample_sequence']==9 and pub['completed_ns']-pub['started_ns'] >= 2_000_000
+    assert records == [('PHYSICS_PAIR', {'iteration': 56, 'stamp_ns': 560})]
+
+
+def test_oracle_trace_evidence_overflow_remains_fail_closed():
+    entered, release = threading.Event(), threading.Event()
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None):
+            entered.set(); assert release.wait(2.)
+        def sync(self): pass
+        def close(self): pass
+    sink = QueuedRunEvidence(Sink(), capacity=1)
+    sink.record('first', {})
+    assert entered.wait(1.)
+    sink.record('second', {})
+    sink.begin_producer_timing()
+    try:
+        with pytest.raises(RuntimeError, match='capacity exceeded'):
+            sink.record('third', {})
+        trace = sink.end_producer_timing()
+        assert trace['records'][0]['event']=='third'
+        assert sink.error is not None
+    finally:
+        release.set()
+        with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+            sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+
+
+def test_oracle_trace_samples_emit_lock_holder_without_recursive_logging():
+    blocked, release, done = threading.Event(), threading.Event(), threading.Event()
+    rows = []
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None): rows.append(event)
+        def sync(self): pass
+        def close(self): pass
+    sink = QueuedRunEvidence(Sink(), capacity=16)
+    worker = object.__new__(TrainingWorkerIO)
+    worker._event_sink = sink.record; worker._event_sink_owner = sink
+    worker._emit_lock = threading.RLock(); worker.events = []
+    worker._reset_emit_trace_state = {'lock':threading.Lock(), 'remaining':0}
+    original = worker._event_sink
+    def holding(event, facts):
+        if event=='HOLDER': blocked.set(); assert release.wait(2.)
+        original(event, facts)
+    worker._event_sink=holding
+    holder=threading.Thread(name='held-producer',target=lambda:worker._emit('HOLDER', {}))
+    holder.start(); assert blocked.wait(1.)
+    result=[]
+    def observer():
+        sink.begin_producer_timing()
+        worker._emit('PHYSICS_PAIR', {'iteration':56, 'stamp_ns':560})
+        result.append(sink.end_producer_timing()); done.set()
+    waiter=threading.Thread(target=observer); waiter.start()
+    try: assert not done.wait(.02)
+    finally: release.set()
+    holder.join(1.); waiter.join(1.)
+    assert not holder.is_alive() and not waiter.is_alive()
+    sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    trace=result[0]; lock=next(r for r in trace['records'] if r['kind']=='emit_lock')
+    assert lock['holder_observed_before_wait']['event']=='HOLDER'
+    assert lock['holder_observed_before_wait']['thread_name']=='held-producer'
+    assert lock['acquired_ns']-lock['wait_started_ns']>=10_000_000
+    assert (trace['iteration'],trace['stamp_ns'])==(56,560)
+    assert [event for event in rows if event in {'HOLDER','PHYSICS_PAIR'}] == ['HOLDER','PHYSICS_PAIR']
+
+
+def test_oracle_timing_failure_never_masks_publish_failure_and_nested_trace_restores():
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None): pass
+        def sync(self): pass
+        def close(self): pass
+    sink = QueuedRunEvidence(Sink())
+    worker = object.__new__(TrainingWorkerIO)
+    worker._event_sink_owner = sink
+    worker.safety_publisher = NS(publish=lambda _msg: (_ for _ in ()).throw(ValueError('publish failed')))
+    sink.begin_producer_timing()
+    outer = sink._timing_local.current
+    previous = sink.begin_producer_timing()
+    assert previous is outer
+    sink.append_producer_timing = lambda _item: (_ for _ in ()).throw(RuntimeError('trace failed'))
+    with pytest.raises(ValueError, match='publish failed'):
+        worker._publish_safety_input(NS())
+    sink.end_producer_timing(previous)
+    assert sink._timing_local.current is outer
+    sink.end_producer_timing()
+    sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+
+
+def test_oracle_producer_trace_caps_work_and_retains_late_pair_identity():
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None): pass
+        def sync(self): pass
+        def close(self): pass
+    sink = QueuedRunEvidence(Sink(), capacity=128)
+    sink.begin_producer_timing()
+    for _ in range(32): sink.record('DIAGNOSTIC', {})
+    sink.record('PHYSICS_PAIR', {'iteration': 57, 'stamp_ns': 570})
+    trace = sink.end_producer_timing()
+    assert len(trace['records']) == 32 and trace['omitted'] == 1
+    assert (trace['iteration'], trace['stamp_ns']) == (57, 570)
+    sink._timing_local.current = {'records': None}
+    sink.record('MALFORMED_TRACE_MUST_NOT_FAIL', {})
+    sink._timing_local.current = None
+    sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)

@@ -6250,6 +6250,12 @@ class TrainingWorkerIO:
         lock = getattr(self, '_emit_lock', None)
         if lock is None:
             lock = self._emit_lock = threading.RLock()
+        timing_owner = getattr(self, '_event_sink_owner', None)
+        timing_local = getattr(timing_owner, '_timing_local', None)
+        producer_trace = valid_producer_timing(timing_local) if timing_local is not None else None
+        if producer_trace is not None and len(producer_trace['records']) >= 32:
+            producer_trace = None
+        holder_observed = getattr(self, '_emit_trace_holder', None) if producer_trace is not None else None
         lock_started_ns, lock_cpu_started_ns = time.monotonic_ns(), time.thread_time_ns()
         lock_acquired_ns = lock_cpu_acquired_ns = sink_started_ns = None
         sink_completed_ns = sink_cpu_completed_ns = None
@@ -6257,31 +6263,49 @@ class TrainingWorkerIO:
         try:
             with lock:
                 lock_acquired_ns, lock_cpu_acquired_ns = time.monotonic_ns(), time.thread_time_ns()
-                if name in {'FAULT_HOOK_EXTERNAL_PAUSE_AFTER_W1','RESET_POSE_MUTATION_ARMED',
-                            'B1_RESET_STARTED','B1_RESET_COMMITTED','RESET_COMPLETE',
-                            'SAFETY_REJECTED','SAFETY_INPUT_REJECTED',
-                            'SAFETY_OUTPUT_DEFERRED_AT_SCAN_CUTOFF','b1_transition_committed',
-                            'NATIVE_APPLICATION_JOINED',
-                            'B23_R04_NOISY_ODOMETRY_DROPPED',
-                            'B23_R04_DELIVERY_DELAY_SCHEDULED','B23_R04_DELIVERY_DELAYED_CALLBACK',
-                            'B23_R04_INGRESS_DELIVERY_SCHEDULED','B23_R04_INGRESS_DELIVERY_COMPLETED',
-                            'B23_R04_FAULT_ARMED','B23_R06A_SET_POSE_TARGET_MUTATED',
-                            'B23_R06B_PHYSICS_ITERATION_OMITTED','B23_R06B_FAULT_ARMED',
-                            'B23_R06C_FAULT_ARMED','B23_R06C_OBSERVATION0_RECEIPT_HELD'}:
-                    self.events.append((name, copy.deepcopy(facts)))
-                elif (name == 'SAFETY_ACCEPTED' and facts.get('candidate_source') == 1
-                        and type(facts.get('candidate_sequence')) is int):
-                    key = (facts['candidate_source_instance_id'], facts['candidate_sequence'])
-                    if key not in self._accepted_policy_event_keys:
-                        self._accepted_policy_event_keys.add(key)
-                        self.events.append((name, copy.deepcopy(facts)))
-                sink_started_ns, sink_cpu_started_ns = time.monotonic_ns(), time.thread_time_ns()
+                trace_holders = getattr(self, '_reset_emit_trace_state', None) is not None
+                prior_holder = getattr(self, '_emit_trace_holder', None) if trace_holders else None
+                if trace_holders:
+                    self._emit_trace_holder = {'thread_id':threading.get_ident(),
+                        'thread_name':threading.current_thread().name, 'event':name,
+                        'acquired_ns':lock_acquired_ns}
                 try:
-                    self._event_sink(name, facts)
-                    sink_succeeded = True
+                    if name in {'FAULT_HOOK_EXTERNAL_PAUSE_AFTER_W1','RESET_POSE_MUTATION_ARMED',
+                                'B1_RESET_STARTED','B1_RESET_COMMITTED','RESET_COMPLETE',
+                                'SAFETY_REJECTED','SAFETY_INPUT_REJECTED',
+                                'SAFETY_OUTPUT_DEFERRED_AT_SCAN_CUTOFF','b1_transition_committed',
+                                'NATIVE_APPLICATION_JOINED',
+                                'B23_R04_NOISY_ODOMETRY_DROPPED',
+                                'B23_R04_DELIVERY_DELAY_SCHEDULED','B23_R04_DELIVERY_DELAYED_CALLBACK',
+                                'B23_R04_INGRESS_DELIVERY_SCHEDULED','B23_R04_INGRESS_DELIVERY_COMPLETED',
+                                'B23_R04_FAULT_ARMED','B23_R06A_SET_POSE_TARGET_MUTATED',
+                                'B23_R06B_PHYSICS_ITERATION_OMITTED','B23_R06B_FAULT_ARMED',
+                                'B23_R06C_FAULT_ARMED','B23_R06C_OBSERVATION0_RECEIPT_HELD'}:
+                        self.events.append((name, copy.deepcopy(facts)))
+                    elif (name == 'SAFETY_ACCEPTED' and facts.get('candidate_source') == 1
+                            and type(facts.get('candidate_sequence')) is int):
+                        key = (facts['candidate_source_instance_id'], facts['candidate_sequence'])
+                        if key not in self._accepted_policy_event_keys:
+                            self._accepted_policy_event_keys.add(key)
+                            self.events.append((name, copy.deepcopy(facts)))
+                    sink_started_ns, sink_cpu_started_ns = time.monotonic_ns(), time.thread_time_ns()
+                    try:
+                        self._event_sink(name, facts)
+                        sink_succeeded = True
+                    finally:
+                        sink_completed_ns, sink_cpu_completed_ns = time.monotonic_ns(), time.thread_time_ns()
                 finally:
-                    sink_completed_ns, sink_cpu_completed_ns = time.monotonic_ns(), time.thread_time_ns()
+                    if trace_holders:
+                        self._emit_trace_holder = prior_holder
+
         finally:
+            if producer_trace is not None:
+                append_producer_timing_safely(timing_owner, {'kind':'emit_lock', 'event':name,
+                    'wait_started_ns':lock_started_ns, 'acquired_ns':lock_acquired_ns,
+                    'completed_ns':sink_completed_ns, 'thread_cpu_started_ns':lock_cpu_started_ns,
+                    'thread_cpu_acquired_ns':lock_cpu_acquired_ns,
+                    'thread_cpu_completed_ns':sink_cpu_completed_ns,
+                    'holder_observed_before_wait':holder_observed})
             if sink_succeeded:
                 sink_wall_ns = sink_completed_ns - sink_started_ns
                 lock_wait_ns = lock_acquired_ns - lock_started_ns
@@ -6317,7 +6341,26 @@ class TrainingWorkerIO:
                         pass
 
     def _publish_safety_input(self, message):
-        self.safety_publisher.publish(message)
+        owner = getattr(self, '_event_sink_owner', None)
+        local = getattr(owner, '_timing_local', None)
+        trace = valid_producer_timing(local) if local is not None else None
+        if trace is not None and len(trace['records']) >= 32:
+            trace['omitted'] += 1
+            trace = None
+        if trace is None:
+            self.safety_publisher.publish(message)
+            return
+        started, cpu_started = time.monotonic_ns(), time.thread_time_ns()
+        try:
+            self.safety_publisher.publish(message)
+        finally:
+            try:
+                append_producer_timing_safely(owner, {'kind':'safety_publish',
+                    'sample_sequence':int(message.sample_sequence), 'started_ns':started,
+                    'completed_ns':time.monotonic_ns(), 'thread_cpu_started_ns':cpu_started,
+                    'thread_cpu_completed_ns':time.thread_time_ns()})
+            except BaseException:
+                pass
 
     def _hold_r02e_prebind_sample(self, previous_pending_ack):
         """Build and transport-hold the old-token sample without ingress lock.
@@ -7037,9 +7080,25 @@ class TrainingWorkerIO:
                         trace['remaining'] -= 1
                         trace_reserved = True
             callback_stages['reset_oracle_trace_reserved'] = trace_reserved
+            timing_owner = getattr(self, '_event_sink_owner', None)
+            producer_trace = trace_reserved and callable(getattr(timing_owner, 'begin_producer_timing', None))
+            previous_producer_trace = None
+            if producer_trace:
+                try:
+                    previous_producer_trace = timing_owner.begin_producer_timing()
+                except BaseException:
+                    producer_trace = False
             try:
                 return receive_unmeasured(raw, info, callback_stages)
             finally:
+                timing = None
+                if producer_trace:
+                    try:
+                        timing = timing_owner.end_producer_timing(previous_producer_trace)
+                    except BaseException:
+                        pass
+                if timing is not None:
+                    callback_stages['producer_timing'] = timing
                 if trace_reserved:
                     import sys
                     callback_error = sys.exc_info()[1]
@@ -13483,6 +13542,25 @@ class RunEvidence:
                     stream.close()
 
 
+def valid_producer_timing(local):
+    try:
+        trace = getattr(local, 'current', None)
+        if (not isinstance(trace, dict) or not isinstance(trace.get('records'), list)
+                or type(trace.get('omitted')) is not int):
+            return None
+        return trace
+    except BaseException:
+        return None
+
+
+def append_producer_timing_safely(owner, item):
+    # Diagnostics cannot replace a producer error or a publish result.
+    try:
+        owner.append_producer_timing(item)
+    except BaseException:
+        pass
+
+
 class QueuedRunEvidence:
     """Queue worker evidence writes away from ROS callbacks; overflow fails closed."""
     def __init__(self, evidence, *, capacity=4096):
@@ -13496,6 +13574,7 @@ class QueuedRunEvidence:
         self._closed = False
         self._error = None
         self._sink_error = None
+        self._timing_local = threading.local()
         self._thread = threading.Thread(target=self._write, name='b23-worker-evidence-writer', daemon=True)
         self._thread.start()
 
@@ -13508,22 +13587,86 @@ class QueuedRunEvidence:
         if error is not None:
             raise RuntimeError('queued worker evidence writer failed') from error
 
+    def begin_producer_timing(self):
+        previous = getattr(self._timing_local, 'current', None)
+        self._timing_local.current = {'records': [], 'omitted': 0, 'iteration': None, 'stamp_ns': None}
+        return previous
+
+    def end_producer_timing(self, previous=None):
+        result = getattr(self._timing_local, 'current', None)
+        self._timing_local.current = previous
+        return result
+
+    def append_producer_timing(self, item):
+        trace = getattr(self._timing_local, 'current', None)
+        if trace is None:
+            return
+        if len(trace['records']) < 32:
+            trace['records'].append(item)
+        else:
+            trace['omitted'] += 1
+
     def record(self, event, facts):
         import queue
-        collected_ns = time.monotonic_ns()
+        trace = valid_producer_timing(self._timing_local)
+        if trace is not None and len(trace['records']) >= 32:
+            if event == 'PHYSICS_PAIR':
+                try:
+                    trace['iteration'], trace['stamp_ns'] = facts.get('iteration'), facts.get('stamp_ns')
+                except BaseException:
+                    pass
+            trace['omitted'] += 1
+            trace = None
+        if trace is None:
+            collected_ns = time.monotonic_ns()
+            snapshot = copy.deepcopy(facts)
+            with self._condition:
+                if self._closed:
+                    raise RuntimeError('queued worker evidence writer is closed')
+                self.raise_if_error()
+                self._pending += 1
+                try:
+                    self._queue.put_nowait((collected_ns, event, snapshot))
+                except queue.Full as error:
+                    self._pending -= 1
+                    self._error = RuntimeError('queued worker evidence capacity exceeded')
+                    self._condition.notify_all()
+                    raise self._error from error
+            return
+        started = time.monotonic_ns()
+        cpu_started = time.thread_time_ns()
+        collected_ns = started
         snapshot = copy.deepcopy(facts)
-        with self._condition:
-            if self._closed:
-                raise RuntimeError('queued worker evidence writer is closed')
-            self.raise_if_error()
-            self._pending += 1
-            try:
-                self._queue.put_nowait((collected_ns, event, snapshot))
-            except queue.Full as error:
-                self._pending -= 1
-                self._error = RuntimeError('queued worker evidence capacity exceeded')
-                self._condition.notify_all()
-                raise self._error from error
+        copied = time.monotonic_ns()
+        cpu_copied = time.thread_time_ns()
+        acquired = cpu_acquired = completed = cpu_completed = None
+        try:
+            with self._condition:
+                acquired, cpu_acquired = time.monotonic_ns(), time.thread_time_ns()
+                if self._closed:
+                    raise RuntimeError('queued worker evidence writer is closed')
+                self.raise_if_error()
+                self._pending += 1
+                try:
+                    self._queue.put_nowait((collected_ns, event, snapshot))
+                except queue.Full as error:
+                    self._pending -= 1
+                    self._error = RuntimeError('queued worker evidence capacity exceeded')
+                    self._condition.notify_all()
+                    raise self._error from error
+                finally:
+                    completed, cpu_completed = time.monotonic_ns(), time.thread_time_ns()
+        finally:
+            if event == 'PHYSICS_PAIR':
+                try:
+                    trace['iteration'], trace['stamp_ns'] = facts.get('iteration'), facts.get('stamp_ns')
+                except BaseException:
+                    pass
+            append_producer_timing_safely(self, {'kind':'queue', 'event':event,
+                'started_ns':started, 'copy_done_ns':copied, 'condition_acquired_ns':acquired,
+                'completed_ns':completed, 'thread_cpu_started_ns':cpu_started,
+                'thread_cpu_copy_done_ns':cpu_copied, 'thread_cpu_acquired_ns':cpu_acquired,
+                'thread_cpu_completed_ns':cpu_completed})
 
     def _write(self):
         while True:
