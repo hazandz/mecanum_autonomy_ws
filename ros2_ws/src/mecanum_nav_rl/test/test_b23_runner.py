@@ -16106,8 +16106,9 @@ def test_reset_validation_trace_is_bounded_and_preserves_pair_identity():
     io._reset_wake_trace_state = {'lock': threading.Lock(), 'validator_remaining': 1}
     io._trace_reset_validation(NS(iteration=7, stamp_ns=90), 100, 120, False)
     io._trace_reset_validation(NS(iteration=8, stamp_ns=100), 130, 140, True)
-    assert events == [('RESET_MEASUREMENT_VALIDATION', {
-        'iteration': 7, 'stamp_ns': 90, 'started_ns': 100, 'completed_ns': 120, 'success': False})]
+    assert events[0] == ('RESET_MEASUREMENT_VALIDATION', {
+        'iteration': 7, 'stamp_ns': 90, 'started_ns': 100, 'completed_ns': 120, 'success': False})
+    assert events[1][0] == 'RESET_VALIDATION_FAILED_SOURCE_MATCH'
     assert io._reset_wake_trace_state['validator_remaining'] == 0
 
 
@@ -17142,3 +17143,48 @@ def test_worker_pump_yields_after_each_deferred_oracle_pair():
         assert delivered == [('first', b'first', 1), ('second', b'second', 2)]
         assert worker.pump_error is None
     asyncio.run(exercise())
+
+
+def test_failed_reset_validation_correlates_only_unique_exact_source_rows():
+    from collections import deque
+    io = object.__new__(TrainingWorkerIO)
+    events = []
+    io.emit = lambda event, facts: events.append((event, facts))
+    io._reset_wake_trace_state = {'lock':threading.Lock(), 'validator_remaining':0}
+    backend = {'topic':'/mecanum/local_training/backend_state', 'source_stamp_ns':510,
+        'physics_iteration':51, 'status_sequence':72, 'dds_receive_steady_ns':100,
+        'callback_steady_ns':140, 'wire_sha256':'a'*64, 'source_timestamp_system_ns':1234}
+    oracle = {'topic':'/mecanum/internal/ground_truth/odom', 'source_stamp_ns':510,
+        'physics_iteration':None, 'dds_receive_steady_ns':101,
+        'callback_steady_ns':150, 'wire_sha256':'b'*64, 'source_timestamp_system_ns':1235}
+    io._physics_source_ingress_recent = deque([backend, oracle], maxlen=64)
+    sample = NS(iteration=51, stamp_ns=510, receive_steady_ns=100, oracle_receive_steady_ns=101)
+    io._trace_reset_validation(sample, 160, 170, True)
+    assert events == []
+    io._trace_reset_validation(sample, 160, 170, False)
+    name, facts = events.pop()
+    assert name == 'RESET_VALIDATION_FAILED_SOURCE_MATCH'
+    assert facts['snapshot_status'] == 'OK'
+    assert facts['matches']['backend'] == {'count':1, 'status':'EXACT', 'row':backend}
+    assert facts['matches']['oracle'] == {'count':1, 'status':'EXACT', 'row':oracle}
+    io._physics_source_ingress_recent.append(dict(backend))
+    io._physics_source_ingress_recent.remove(oracle)
+    io._trace_reset_validation(sample, 180, 190, False)
+    facts = events[-1][1]
+    assert facts['matches']['backend'] == {'count':2, 'status':'UNKNOWN', 'row':None}
+    assert facts['matches']['oracle'] == {'count':0, 'status':'UNKNOWN', 'row':None}
+
+
+def test_reset_validation_success_never_reads_source_snapshot():
+    class NoRead:
+        def __iter__(self):
+            raise AssertionError('success path must not inspect source deque')
+    io = object.__new__(TrainingWorkerIO)
+    io.emit = lambda *args: None
+    io._reset_wake_trace_state = {'lock':threading.Lock(), 'validator_remaining':1}
+    io._physics_source_ingress_recent = NoRead()
+    io._trace_reset_validation(NS(iteration=1, stamp_ns=2), 3, 4, True)
+    events = []
+    io.emit = lambda name, facts: events.append((name, facts))
+    io._trace_reset_validation(NS(iteration=1, stamp_ns=2), 3, 4, False)
+    assert events[-1][1]['snapshot_status'] == 'UNKNOWN'

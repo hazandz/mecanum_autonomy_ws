@@ -8111,13 +8111,39 @@ class TrainingWorkerIO:
             return
         with trace['lock']:
             remaining = trace.get('validator_remaining', 0)
-            if remaining <= 0:
-                return
-            trace['validator_remaining'] = remaining - 1
-        self.emit('RESET_MEASUREMENT_VALIDATION', {
-            'iteration':getattr(sample, 'iteration', None),
-            'stamp_ns':getattr(sample, 'stamp_ns', None),
-            'started_ns':started_ns, 'completed_ns':completed_ns, 'success':success})
+            if remaining > 0:
+                trace['validator_remaining'] = remaining - 1
+        if remaining > 0:
+            self.emit('RESET_MEASUREMENT_VALIDATION', {
+                'iteration':getattr(sample, 'iteration', None),
+                'stamp_ns':getattr(sample, 'stamp_ns', None),
+                'started_ns':started_ns, 'completed_ns':completed_ns, 'success':success})
+        if not success:
+            iteration = getattr(sample, 'iteration', None)
+            stamp = getattr(sample, 'stamp_ns', None)
+            backend_received = getattr(sample, 'receive_steady_ns', None)
+            oracle_received = getattr(sample, 'oracle_receive_steady_ns', None)
+            try:
+                rows = tuple(getattr(self, '_physics_source_ingress_recent', ()))
+                matches = {}
+                for label, topic, received in (
+                        ('backend', '/mecanum/local_training/backend_state', backend_received),
+                        ('oracle', '/mecanum/internal/ground_truth/odom', oracle_received)):
+                    found = [row for row in rows if isinstance(row, dict)
+                        and type(stamp) is int and type(received) is int and received >= 0
+                        and row.get('topic') == topic and row.get('source_stamp_ns') == stamp
+                        and row.get('dds_receive_steady_ns') == received
+                        and (label != 'backend' or (type(iteration) is int
+                            and row.get('physics_iteration') == iteration))]
+                    matches[label] = {'count':len(found), 'status':'EXACT' if len(found) == 1 else 'UNKNOWN',
+                        'row':dict(found[0]) if len(found) == 1 else None}
+                snapshot_status = 'OK'
+            except Exception:
+                snapshot_status, matches = 'UNKNOWN', {}
+            self.emit('RESET_VALIDATION_FAILED_SOURCE_MATCH', {
+                'iteration':iteration, 'stamp_ns':stamp,
+                'backend_receive_steady_ns':backend_received, 'oracle_receive_steady_ns':oracle_received,
+                'snapshot_status':snapshot_status, 'matches':matches})
 
     async def until_backend_application(self, predicate, *, deadline_ns, phase,
             expected_native_fault_flags=None):
