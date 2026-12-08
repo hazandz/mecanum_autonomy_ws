@@ -16221,7 +16221,10 @@ def test_oracle_schedstat_probe_is_bounded_and_preserves_wire_and_delivery():
     worker = object.__new__(TrainingWorkerIO)
     worker.now=time.monotonic_ns; worker.ros_now=lambda:2_210_000_000
     events=[]; delivered=[]
-    worker.emit=lambda event, facts: events.append((event,facts))
+    worker.events=[]; worker._event_sink_owner=None
+    worker._oracle_lock_probe=threading.local(); worker._emit_lock=threading.RLock()
+    worker._event_sink=lambda event,facts:events.append((event,facts))
+    worker.emit=worker._emit
     worker._last_dds_publication_sequences={}; worker._r07c_restart_started_ns=None
     worker.fault_hooks=set(); worker.descriptor={}; worker.ingress=None
     worker._pending_future_receipts=[]; worker._pending_future_receipts_lock=threading.Lock()
@@ -16246,6 +16249,8 @@ def test_oracle_schedstat_probe_is_bounded_and_preserves_wire_and_delivery():
     assert all(p['wire_sha256']==digest and p['dds_to_callback_system_ns']>=100_000_000
         and p['source_stamp_ns']==2_210_000_000 for p in probes)
     assert all(p['before']['status']==p['after']['status']=='ok' for p in probes)
+    assert all(any(a['event']=='INGRESS_WIRE_RECEIVED' for a in p['emit_lock_attempts']) for p in probes)
+    assert getattr(worker._oracle_lock_probe,'current',None) is None
     assert all(f['wire_sha256']==digest for f in wires)
     assert all(value.header.stamp.nanosec==210_000_000 and stamp>0 for value,stamp in delivered)
     assert worker._reset_oracle_trace_state['schedstat_remaining']==0
@@ -16282,3 +16287,55 @@ def test_oracle_schedstat_rejects_malformed_counters_without_propagating():
         captured=runner_module.capture_oracle_schedstat(lambda:value)
         assert captured['status']=='unavailable' and captured['schedstat'] is None
         assert captured['read_started_ns'] <= captured['read_completed_ns']
+
+
+def test_observed_emit_lock_reports_true_contention_without_losing_order():
+    worker=object.__new__(TrainingWorkerIO)
+    worker._emit_lock=threading.RLock();worker._oracle_lock_probe=threading.local()
+    worker._event_sink_owner=None;worker.events=[];rows=[]
+    worker._event_sink=lambda name,facts:rows.append((name,facts))
+    locked=threading.Event();release=threading.Event();done=threading.Event();probe={}
+    def holder():
+        with worker._emit_lock:
+            locked.set();assert release.wait(2.)
+    def producer():
+        worker._oracle_lock_probe.current=probe
+        worker._emit('PHYSICS_PAIR',{'iteration':61})
+        done.set()
+    a=threading.Thread(target=holder);a.start();assert locked.wait(1.)
+    b=threading.Thread(target=producer);b.start()
+    try:assert not done.wait(.02)
+    finally:release.set()
+    a.join(1.);b.join(1.)
+    assert not a.is_alive() and not b.is_alive()
+    row=probe['emit_lock_attempts'][0]
+    assert row['event']=='PHYSICS_PAIR' and row['immediate'] is False
+    assert row['started_ns']<=row['try_returned_ns']<=row['acquired_ns']
+    assert [row for row in rows if row[0]=='PHYSICS_PAIR']==[('PHYSICS_PAIR',{'iteration':61})]
+
+
+def test_observed_emit_lock_reentrant_and_exception_release():
+    worker=object.__new__(TrainingWorkerIO)
+    worker._emit_lock=threading.RLock();worker._oracle_lock_probe=threading.local()
+    worker._oracle_lock_probe.current={};worker._event_sink_owner=None;worker.events=[]
+    worker._event_sink=lambda *_args:(_ for _ in ()).throw(ValueError('sink failure'))
+    with worker._emit_lock:
+        with pytest.raises(ValueError,match='sink failure'):
+            worker._emit('PHYSICS_PAIR',{'iteration':61})
+        assert worker._oracle_lock_probe.current['emit_lock_attempts'][0]['immediate'] is True
+    acquired=[]
+    def check():
+        with worker._emit_lock:acquired.append(True)
+    thread=threading.Thread(target=check);thread.start();thread.join(1.)
+    assert acquired==[True] and not thread.is_alive()
+
+
+def test_observed_emit_lock_caps_probes_without_losing_events():
+    worker=object.__new__(TrainingWorkerIO)
+    worker._emit_lock=threading.RLock();worker._oracle_lock_probe=threading.local()
+    worker._oracle_lock_probe.current={};worker._event_sink_owner=None;worker.events=[]
+    events=[];worker._event_sink=lambda name,facts:events.append((name,facts))
+    for n in range(35):worker._emit('PHYSICS_PAIR',{'iteration':n})
+    probe=worker._oracle_lock_probe.current
+    assert len(probe['emit_lock_attempts'])==32 and probe['emit_lock_omitted']==3
+    assert [facts['iteration'] for _,facts in events]==list(range(35))

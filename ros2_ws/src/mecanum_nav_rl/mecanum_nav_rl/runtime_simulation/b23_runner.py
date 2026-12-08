@@ -1466,6 +1466,36 @@ def capture_oracle_schedstat(reader):
         'schedstat':values, 'status':status, 'error':error}
 
 
+@contextlib.contextmanager
+def observed_emit_lock(lock, probe, event):
+    """Try the same lock once; retain normal blocking and one-release semantics."""
+    started_ns = time.monotonic_ns()
+    cpu_started_ns = time.thread_time_ns()
+    immediate = lock.acquire(blocking=False)
+    acquired = immediate
+    try:
+        try_returned_ns = time.monotonic_ns()
+        if not immediate:
+            lock.acquire()
+            acquired = True
+        try:
+            rows = probe.setdefault('emit_lock_attempts', [])
+            if len(rows) < 32:
+                rows.append({'event':event, 'immediate':immediate,
+                    'started_ns':started_ns, 'try_returned_ns':try_returned_ns,
+                    'acquired_ns':time.monotonic_ns(),
+                    'thread_cpu_started_ns':cpu_started_ns,
+                    'thread_cpu_acquired_ns':time.thread_time_ns()})
+            else:
+                probe['emit_lock_omitted'] = probe.get('emit_lock_omitted', 0) + 1
+        except BaseException:
+            pass
+        yield
+    finally:
+        if acquired:
+            lock.release()
+
+
 def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile):
     """Diagnose contention on the same producer lock, without changing its scope."""
     lock = getattr(ingress, 'lock', None)
@@ -5949,6 +5979,7 @@ class TrainingWorkerIO:
         self._accepted_policy_event_keys = set()
         self._event_sink = emit
         self._event_sink_owner = getattr(emit, '__self__', None)
+        self._oracle_lock_probe = threading.local()
         self.emit = self._emit
         self.fault_hooks = set()
         self.now, self.pause = time.monotonic_ns, asyncio.sleep
@@ -6289,8 +6320,17 @@ class TrainingWorkerIO:
         lock_acquired_ns = lock_cpu_acquired_ns = sink_started_ns = None
         sink_completed_ns = sink_cpu_completed_ns = None
         sink_succeeded = False
+        probe_local = getattr(self, '_oracle_lock_probe', None)
+        lock_probe = getattr(probe_local, 'current', None) if probe_local is not None else None
+        if lock_probe is not None:
+            try:
+                if len(lock_probe.get('emit_lock_attempts', ())) >= 32:
+                    lock_probe['emit_lock_omitted'] = lock_probe.get('emit_lock_omitted', 0) + 1
+                    lock_probe = None
+            except BaseException:
+                lock_probe = None
         try:
-            with lock:
+            with (lock if lock_probe is None else observed_emit_lock(lock, lock_probe, name)):
                 lock_acquired_ns, lock_cpu_acquired_ns = time.monotonic_ns(), time.thread_time_ns()
                 holder_state = getattr(self, '_reset_emit_trace_state', None)
                 trace_holders = holder_state is not None and holder_state.get('holder_detail', True)
@@ -6753,6 +6793,10 @@ class TrainingWorkerIO:
                             'wire_sha256':hashlib.sha256(wire).hexdigest(),
                             'publication_sequence_number':publication_sequence,
                             'dds_to_callback_system_ns':dds_to_callback_ns}
+                        probe_local = getattr(self, '_oracle_lock_probe', None)
+                        if probe_local is not None:
+                            callback_stages['previous_lock_probe'] = getattr(probe_local, 'current', None)
+                            probe_local.current = callback_stages['schedstat_probe']
                 except BaseException:
                     pass
             ingress_received_ns = received_ns
@@ -7160,6 +7204,9 @@ class TrainingWorkerIO:
                 probe = callback_stages.pop('schedstat_probe', None)
                 if probe is not None:
                     try:
+                        probe_local = getattr(self, '_oracle_lock_probe', None)
+                        if probe_local is not None:
+                            probe_local.current = callback_stages.pop('previous_lock_probe', None)
                         reader = getattr(self, '_oracle_schedstat_reader', read_current_thread_schedstat)
                         probe['after'] = capture_oracle_schedstat(reader)
                         self.emit('RESET_ORACLE_SCHEDSTAT', probe)
