@@ -16892,8 +16892,8 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path):
 
 
 @pytest.mark.parametrize('lock_attribution', [False, True])
-def test_reset_schedstat_budget_respects_lock_attribution_on_both_trace_stages(lock_attribution):
-    """Callback oracle production không đọc schedstat trong phép đo lock R01a."""
+def test_reset_schedstat_disabled_on_both_trace_stages(lock_attribution):
+    """Callback oracle production không đọc schedstat khi reset."""
     import asyncio
     import hashlib
     from nav_msgs.msg import Odometry
@@ -16949,8 +16949,8 @@ def test_reset_schedstat_budget_respects_lock_attribution_on_both_trace_stages(l
     assert len(delivered) == len(wires) == 2
     assert all(facts['wire_sha256'] == digest for facts in wires)
     assert all(value.header.stamp.nanosec == 210_000_000 and stamp > 0 for value, stamp in delivered)
-    assert len(reads) == (0 if lock_attribution else 2)
-    assert len(probes) == (0 if lock_attribution else 1)
+    assert len(reads) == 0
+    assert len(probes) == 0
 
 
 def test_oracle_dispatch_capture_tracks_rising_age_and_caps():
