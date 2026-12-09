@@ -1466,6 +1466,19 @@ def r01a_ingress_lock_capture(io):
         io.ingress.lock.close_window()
 
 
+@contextlib.contextmanager
+def r01a_gil_cond_capture(io):
+    """Bật đúng reset đầu; C tự chặn cửa sổ sau ba giây."""
+    io._gil_cond_probe.start()
+    try:
+        yield
+    finally:
+        try:
+            io._gil_cond_probe.stop()
+        except Exception as error:
+            io._gil_cond_probe_stop_error = repr(error)
+
+
 class BoundedPhysicsWakeProbe:
     """Ba writer đã biết, buffer giới hạn; chỉ đọc sau khi writer đã join."""
     def __init__(self, capacity=4096):
@@ -6230,8 +6243,10 @@ class TrainingWorkerIO:
     """ROS I/O của một worker sở hữu riêng context, nodes, executor và RPC."""
 
     def __init__(self, descriptor, document, asset_manifest, emit, *, lock_attribution=False,
-                 clock_catchup_probe=False):
+                 clock_catchup_probe=False, gil_cond_probe=None):
         self._lock_attribution = lock_attribution
+        self._gil_cond_probe = gil_cond_probe
+        self._gil_cond_main_tid = threading.get_native_id() if gil_cond_probe is not None else None
         self._physics_wake_probe = BoundedPhysicsWakeProbe() if lock_attribution else None
         self._clock_catchup_probe = BoundedClockCatchupProbe() if clock_catchup_probe else None
         self._oracle_dispatch_records = []
@@ -9817,6 +9832,30 @@ class TrainingWorkerIO:
         oracle_error = getattr(self, 'oracle_executor_error', None)
         if oracle_error is not None:
             errors.append('oracle_executor_error:' + repr(oracle_error))
+        gil_probe = getattr(self, '_gil_cond_probe', None)
+        if gil_probe is not None:
+            stop_error = getattr(self, '_gil_cond_probe_stop_error', None)
+            if stop_error is not None:
+                errors.append('gil_cond_probe_stop:' + stop_error)
+            writers = [getattr(self, name, None) for name in
+                ('oracle_executor_thread', 'backend_status_executor_thread')]
+            joined = (final_worker_joined and all(thread is not None and not thread.is_alive()
+                and thread.native_id is not None for thread in writers)
+                and not any('executor_shutdown' in error or 'executor_thread_not_joined' in error
+                    or error == 'nodes_retained_until_owned_process_reap' for error in context_errors))
+            if not joined:
+                errors.append('gil_cond_probe_not_drained_after_unclean_join')
+            else:
+                try:
+                    report = gil_probe.export(Path(self.descriptor['run_root'])/'gil-cond-probe.bin',
+                        expected_tids=[self._gil_cond_main_tid, *[thread.native_id for thread in writers]])
+                    report.update(schema='b23_gil_cond_probe/v1', run_id=self.descriptor['run_id'],
+                        invocation_id=self.descriptor['invocation_id'], session_id=self.descriptor['session_id'])
+                    write_record_once(Path(self.descriptor['run_root'])/'gil-cond-probe.json', report)
+                    if report.get('error'):
+                        errors.append('gil_cond_probe_incomplete:' + report['error'])
+                except Exception as error:
+                    errors.append('gil_cond_probe_write:' + repr(error))
         if getattr(self, '_lock_attribution', False):
             probe = getattr(getattr(self, 'ingress', None), 'lock', None)
             safety = getattr(self, 'safety', None)
@@ -10067,6 +10106,9 @@ class TrainingWorkerIO:
 
     def _spin_backend_status_executor(self):
         try:
+            probe = getattr(self, '_gil_cond_probe', None)
+            if probe is not None:
+                probe.register_thread()
             spin_backend_status_executor_until_stopped(
                 self.backend_status_executor, self.backend_status_executor_stop,
                 cycle_observer=lambda facts:self.emit(
@@ -10078,6 +10120,9 @@ class TrainingWorkerIO:
     def _spin_oracle_executor(self):
         _B23_EXECUTOR_DISPATCH.oracle_gap_enabled = True
         try:
+            probe = getattr(self, '_gil_cond_probe', None)
+            if probe is not None:
+                probe.register_thread()
             spin_worker_executor_until_stopped(
                 self.oracle_executor, self.oracle_executor_stop,
                 before_wait=lambda: self._deliver_future_ground_truth_after_clock()
@@ -15111,6 +15156,7 @@ async def training_child(path):
     descriptor, packet = load_child_descriptor(path, 'worker')
     lock_attribution = oracle_lock_attribution_enabled(packet)
     clock_probe_enabled = clock_catchup_probe_enabled(packet)
+    gil_probe_enabled = gil_cond_probe_enabled(packet)
     sink = QueuedRunEvidence(RunEvidence(descriptor['run_root'], 'worker',
         run_id=descriptor['run_id'], invocation_id=descriptor['invocation_id']))
     io = None
@@ -15127,6 +15173,15 @@ async def training_child(path):
             io = TrainingWorkerIO(descriptor, document, asset, sink.record, lock_attribution=True)
         elif clock_probe_enabled:
             io = TrainingWorkerIO(descriptor, document, asset, sink.record, clock_catchup_probe=True)
+        elif gil_probe_enabled:
+            import os
+            from mecanum_nav_rl.runtime_simulation.gil_cond_probe import GilCondProbe, validate_probe_binding
+            validate_probe_binding(packet['gil_cond_probe']['binding_path'],
+                repo=packet['source_repo'], python_binary=packet['python'])
+            if os.environ.get('LD_PRELOAD') != packet['gil_cond_probe']['library']:
+                raise RuntimeError('GIL probe worker preload differs from packet')
+            gil_probe = GilCondProbe(library=packet['gil_cond_probe']['library'])
+            io = TrainingWorkerIO(descriptor, document, asset, sink.record, gil_cond_probe=gil_probe)
         else:
             io = TrainingWorkerIO(descriptor, document, asset, sink.record)
         io.fault_hooks = set(packet['fault_hooks'])
@@ -16280,6 +16335,9 @@ async def training_child(path):
             elif packet.get('clock_catchup_probe', False):
                 with r01a_clock_catchup_capture(io):
                     await io.reset_episode(b1, seed=packet['episode_seeds'][0], target=target, paused_hold_s=.250)
+            elif gil_probe_enabled:
+                with r01a_gil_cond_capture(io):
+                    await io.reset_episode(b1, seed=packet['episode_seeds'][0], target=target, paused_hold_s=.250)
             else:
                 await io.reset_episode(b1, seed=packet['episode_seeds'][0], target=target, paused_hold_s=.250)
             transition = await io.policy_step(b1, (0.4, 0., 0.))
@@ -16394,6 +16452,20 @@ def clock_catchup_probe_enabled(packet):
     return enabled
 
 
+def gil_cond_probe_enabled(packet):
+    probe = packet.get('gil_cond_probe')
+    if probe is None:
+        return False
+    if (not isinstance(probe, dict) or packet.get('case') != 'R01a'
+            or packet.get('oracle_lock_attribution', False)
+            or packet.get('clock_catchup_probe', False)
+            or set(probe) != {'binding_path', 'binding_sha256', 'library'}):
+        raise ValueError('GIL condition probe is exclusive and opt-in for R01a only')
+    if not all(isinstance(probe[key], str) and probe[key] for key in probe):
+        raise ValueError('GIL condition probe pin is invalid')
+    return True
+
+
 def verify_packet(path, expected_sha256):
     """Pin mọi input trước spawn; packet không tự cấp thêm phase/hook."""
     import os
@@ -16423,6 +16495,20 @@ def verify_packet(path, expected_sha256):
     expected_runtime_parameters = case_runtime_parameters(packet.get('case'))
     oracle_lock_attribution_enabled(packet)
     clock_catchup_probe_enabled(packet)
+    if gil_cond_probe_enabled(packet):
+        from mecanum_nav_rl.runtime_simulation.gil_cond_probe import validate_probe_binding
+        probe = packet['gil_cond_probe']
+        if ('LD_PRELOAD' in packet.get('environment', {})
+                or 'LD_PRELOAD' in packet.get('launch_plan', {}).get('environment', {})):
+            raise ValueError('GIL probe preload must be restricted to worker role')
+        binding, binding_path = validate_probe_binding(probe['binding_path'],
+            repo=packet['source_repo'], python_binary=packet['python'])
+        if (hashlib.sha256(binding_path.read_bytes()).hexdigest() != probe['binding_sha256']
+                or binding['library'] != probe['library']
+                or packet['input_sha256'].get(str(binding_path)) != probe['binding_sha256']
+                or any(packet['input_sha256'].get(name) != digest
+                    for name, digest in binding['input_sha256'].items())):
+            raise ValueError('GIL condition probe input binding mismatch')
     if packet.get('case_runtime_parameters') != expected_runtime_parameters:
         raise ValueError('case-specific runtime parameters differ from source-pinned authority')
     if packet.get('case') == 'R09b':
@@ -16971,6 +17057,16 @@ def verify_previous_run_residue(state_dir, previous, *, evidence_root,
         'residue_revalidation': result}
 
 
+def owned_role_environment(environment, packet, role):
+    """Chỉ worker diagnostic được preload thư viện đã pin trong packet."""
+    result = dict(environment)
+    if gil_cond_probe_enabled(packet) and role == 'worker':
+        if 'LD_PRELOAD' in result:
+            raise ValueError('worker environment already contains LD_PRELOAD')
+        result['LD_PRELOAD'] = packet['gil_cond_probe']['library']
+    return result
+
+
 async def run_parent(packet_path, packet_sha256):
     """Sở hữu tất cả launch qua supervisor đã audit; không override start()."""
     import os
@@ -17144,7 +17240,8 @@ async def run_parent(packet_path, packet_sha256):
             await asyncio.sleep(min(.01, max(0., ((shared_cleanup_end if cleanup_seen else active_end)-time.monotonic_ns())/1e9)))
         raise TimeoutError(label + ' exceeded active deadline')
     async def launch(role, command):
-        record = await supervisor._launch_owned_process(role, tuple(command), dict(plan.environment))
+        environment = owned_role_environment(plan.environment, packet, role)
+        record = await supervisor._launch_owned_process(role, tuple(command), environment)
         observed = process_identity(record.pid)
         owned_identities.append(observed)
         sink.record('OWNED_IDENTITY', {'role': role, 'identity': observed, 'command': list(command)})
@@ -17383,6 +17480,14 @@ def prepare_packet(args):
     if type(lock_attribution) is not bool or (lock_attribution and args.case != 'R01a'):
         raise ValueError('oracle lock attribution is opt-in for R01a only')
     prefix, repo = Path(args.install).resolve(strict=True), Path(args.repo).resolve(strict=True)
+    gil_binding_argument = getattr(args, 'gil_cond_probe_binding', None)
+    gil_binding = gil_binding_path = None
+    if gil_binding_argument is not None:
+        if args.case != 'R01a' or lock_attribution or clock_probe:
+            raise ValueError('GIL condition probe is exclusive and opt-in for R01a only')
+        from mecanum_nav_rl.runtime_simulation.gil_cond_probe import validate_probe_binding
+        gil_binding, gil_binding_path = validate_probe_binding(gil_binding_argument,
+            repo=repo, python_binary=sys.executable)
     commit_record = command_record(['git', '-C', str(repo), 'rev-parse', 'HEAD'], timeout_s=5.)
     if commit_record['returncode'] != 0 or commit_record['stdout'].strip() != args.commit:
         raise ValueError('prepare source commit mismatch')
@@ -17467,6 +17572,9 @@ def prepare_packet(args):
     inputs.update({str(Path(args.build_binding).resolve()): hashlib.sha256(build_binding_raw).hexdigest(), **evidence,
         str(plan.world_file): hashlib.sha256(plan.world_file.read_bytes()).hexdigest(),
         str(engine_file): hashlib.sha256(engine_file.read_bytes()).hexdigest()})
+    if gil_binding is not None:
+        inputs.update(gil_binding['input_sha256'])
+        inputs[str(gil_binding_path)] = hashlib.sha256(gil_binding_path.read_bytes()).hexdigest()
     environment_keys = ('HOME','USER','LOGNAME','PATH','LANG','LC_ALL','LD_LIBRARY_PATH','PYTHONPATH',
         'AMENT_PREFIX_PATH','CMAKE_PREFIX_PATH','COLCON_PREFIX_PATH','ROS_DISTRO','ROS_VERSION','ROS_PYTHON_VERSION',
         'RMW_IMPLEMENTATION','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','LIBGL_ALWAYS_SOFTWARE','GZ_CONFIG_PATH')
@@ -17511,6 +17619,9 @@ def prepare_packet(args):
         packet['oracle_lock_attribution'] = True
     if clock_probe:
         packet['clock_catchup_probe'] = True
+    if gil_binding is not None:
+        packet['gil_cond_probe'] = {'binding_path':str(gil_binding_path),
+            'binding_sha256':inputs[str(gil_binding_path)], 'library':gil_binding['library']}
     if args.case == 'R09b':
         packet['task_fixture'] = dict(R09B_TASK_FIXTURE)
     runtime_parameters = case_runtime_parameters(args.case)
@@ -17857,6 +17968,7 @@ def main(argv=None):
     prepare.add_argument('--case', choices=tuple(CASE_HOOKS), default='R01a')
     prepare.add_argument('--oracle-lock-attribution', action='store_true')
     prepare.add_argument('--clock-catchup-probe', action='store_true')
+    prepare.add_argument('--gil-cond-probe-binding')
     prepare.add_argument('--fault-hook', choices=tuple(sorted({hook for hooks in CASE_HOOKS.values() for hook in hooks})))
     prepare.add_argument('--junit', action='append', required=True)
     for role in ('launch','parent'):
