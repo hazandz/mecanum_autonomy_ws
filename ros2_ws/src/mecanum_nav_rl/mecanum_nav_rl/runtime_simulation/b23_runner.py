@@ -10077,32 +10077,62 @@ class TrainingWorkerIO:
                          at_or_after_ns=None, _scan_probe=None):
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
         from mecanum_nav_rl.simulation.local_training_io import validate_dual_clock_freshness
+        def select(scans, barrier):
+            for stamp, sample in reversed(scans):
+                if at_or_before_ns is not None and stamp > at_or_before_ns:
+                    continue
+                if at_or_after_ns is not None and stamp < at_or_after_ns:
+                    continue
+                if stamp <= barrier:
+                    continue
+                try:
+                    validate_dual_clock_freshness(source_ros_ns=stamp, now_ros_ns=now_ros_ns,
+                        receive_steady_ns=sample.received_steady_ns, now_steady_ns=now_steady_ns,
+                        max_age_ns=self.ingress.profile['scan_max_age_ms'] * 1_000_000)
+                except ValueError:
+                    continue
+                return sample
+            return None
+
+        reader = getattr(self.ingress, 'reset_scan_view_snapshot', None)
+        if callable(reader):
+            if _scan_probe is not None:
+                _scan_split_mark(_scan_probe, 'snapshot_started')
+            if _scan_probe is None:
+                view = reader()
+            else:
+                view = reader(on_transition=lambda stage:
+                    _scan_split_mark(_scan_probe, 'view_transition_lock_' + stage))
+            if _scan_probe is not None:
+                _scan_split_mark(_scan_probe, 'snapshot_completed')
+            if view is None or view.lifecycle_identity is None:
+                return None
+            result = select(view.entries, max(view.barrier_ns, view.scan_reset_stamp_ns))
+            if self.ingress.is_reset_scan_view_current(view):
+                return result
+            # Một lần fallback có khóa nếu view đổi trong lúc chọn; không quay vòng.
+            if _scan_probe is not None:
+                _scan_split_mark(_scan_probe, 'view_changed_lock_started')
+            with self.ingress.lock:
+                if _scan_probe is not None:
+                    _scan_split_mark(_scan_probe, 'view_changed_lock_acquired')
+                view = reader()
+            if _scan_probe is not None:
+                _scan_split_mark(_scan_probe, 'view_changed_lock_released')
+            return (None if view is None or view.lifecycle_identity is None else
+                select(view.entries, max(view.barrier_ns, view.scan_reset_stamp_ns)))
+
+        # Các adapter/test không có view dùng đường snapshot cũ.
         if self.ingress.lifecycle is None:
             return None
         barrier = max(stamp_ns(self.ingress.lifecycle.barrier_stamp), self.ingress.scan_reset_stamp_ns)
         if _scan_probe is not None:
             _scan_split_mark(_scan_probe, 'snapshot_started')
-        if _scan_probe is None:
-            scans = ingress_scan_snapshot(self.ingress)
-        else:
             scans = ingress_scan_snapshot(self.ingress, _scan_probe=_scan_probe)
-        if _scan_probe is not None:
             _scan_split_mark(_scan_probe, 'snapshot_completed')
-        for stamp, sample in reversed(scans):
-            if at_or_before_ns is not None and stamp > at_or_before_ns:
-                continue
-            if at_or_after_ns is not None and stamp < at_or_after_ns:
-                continue
-            if stamp <= barrier:
-                continue
-            try:
-                validate_dual_clock_freshness(source_ros_ns=stamp, now_ros_ns=now_ros_ns,
-                    receive_steady_ns=sample.received_steady_ns, now_steady_ns=now_steady_ns,
-                    max_age_ns=self.ingress.profile['scan_max_age_ms'] * 1_000_000)
-            except ValueError:
-                continue
-            return sample
-        return None
+        else:
+            scans = ingress_scan_snapshot(self.ingress)
+        return select(scans, barrier)
 
     def scan_clearance(self, *, now_ros_ns, now_steady_ns, _scan_probe=None):
         from sensor_msgs.msg import LaserScan

@@ -2998,3 +2998,166 @@ def test_receipt_lifecycle_revalidated_after_serialization(source, monkeypatch):
     assert len(errors) == 1 and isinstance(errors[0], ValueError)
     assert 'receipt publication source/order/context mismatch' in str(errors[0])
     assert not f.ingress.receipts and not f.ingress._receipt_bytes
+
+
+def _reset_scan_fixture(f):
+    scan = LaserScan()
+    scan.header.frame_id, scan.header.stamp = 'lidar_frame', stamp(f.clock.ros)
+    scan.range_min, scan.range_max = .1, 8.
+    scan.angle_min, scan.angle_max = -math.pi, math.pi
+    scan.angle_increment = 2 * math.pi / 499
+    scan.ranges = [float('inf')] * 500
+    return scan
+
+
+def test_reset_scan_view_reads_without_unrelated_physics_lock_and_keeps_replay(source):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    f = source
+    f.advance()
+    scan = _reset_scan_fixture(f)
+    f.ingress.on_scan(scan)
+    io = object.__new__(TrainingWorkerIO)
+    io.ingress = f.ingress
+    result, finished = [], threading.Event()
+    def read():
+        result.append(io.fresh_reset_scan(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady))
+        finished.set()
+    thread = threading.Thread(target=read)
+    try:
+        with f.ingress.lock:
+            thread.start()
+            progressed = finished.wait(.2)
+    finally:
+        thread.join(2.)
+    assert progressed and result == [f.ingress.scans[f.clock.ros]]
+    view = f.ingress.reset_scan_view_snapshot()
+    first_received = result[0].received_steady_ns
+    f.advance()
+    f.ingress.on_scan(scan)
+    assert f.ingress.reset_scan_view_snapshot() is view
+    assert io.fresh_reset_scan(now_ros_ns=f.clock.ros,
+        now_steady_ns=f.clock.steady).received_steady_ns == first_received
+    copied = f.ingress.snapshot_for_b1_commit()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    copy_io = object.__new__(TrainingWorkerIO)
+    copy_io.ingress = copied
+    assert copy_io.fresh_reset_scan(now_ros_ns=f.clock.ros,
+        now_steady_ns=f.clock.steady).stamp_ns == scan.header.stamp.sec*1_000_000_000+scan.header.stamp.nanosec
+
+
+def test_reset_scan_view_evict_barrier_reset_and_partial_failure(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    f = source
+    io = object.__new__(TrainingWorkerIO)
+    io.ingress = f.ingress
+    f.ingress.CAPACITY = 2
+    scans = []
+    for _ in range(3):
+        f.advance()
+        scan = _reset_scan_fixture(f)
+        scans.append(scan)
+        f.ingress.on_scan(scan)
+    view = f.ingress.reset_scan_view_snapshot()
+    assert len(view.entries) == 2 and view.entries[0][0] == f.clock.ros-10_000_000
+    f.life.sequence += 1
+    f.life.barrier_stamp = stamp(f.clock.ros)
+    f.ingress.bind_lifecycle(f.life)
+    assert io.fresh_reset_scan(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady) is None
+    held = f.ingress.reset_scan_view_snapshot()
+    f.life.sequence += 1
+    f.ingress.bind_lifecycle(f.life)
+    assert f.ingress.reset_scan_view_snapshot() is held
+    f.ingress.reset_noise(1)
+    assert io.fresh_reset_scan(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady) is None
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    original_put = f.ingress._put
+    def partial_failure(mapping, key, value, name, *args, **kwargs):
+        mapping.clear()
+        raise RuntimeError('partial scan mutation')
+    monkeypatch.setattr(f.ingress, '_put', partial_failure)
+    f.advance()
+    with pytest.raises(RuntimeError, match='partial scan mutation'):
+        f.ingress.on_scan(_reset_scan_fixture(f))
+    assert io.fresh_reset_scan(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady) is None
+    monkeypatch.setattr(f.ingress, '_put', original_put)
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    assert io.fresh_reset_scan(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady) is None
+    f.ingress.reset_noise(2)
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    assert io.fresh_reset_scan(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady) is not None
+    f.life.sequence += 1
+    f.life.episode_generation += 1
+    f.ingress.bind_lifecycle(f.life)
+    assert f.ingress.reset_scan_view_snapshot().entries == ()
+    assert io.fresh_reset_scan(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady) is None
+
+
+def test_reset_scan_view_transition_waits_for_complete_publication(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    f = source
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    f.advance()
+    new_scan = _reset_scan_fixture(f)
+    original_put = f.ingress._put
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    result, errors = [], []
+    probe = {'marks': {}, 'metadata_errors': 0}
+    def blocked_put(*args, **kwargs):
+        entered.set()
+        if not release.wait(2):
+            raise RuntimeError('test timed out')
+        return original_put(*args, **kwargs)
+    monkeypatch.setattr(f.ingress, '_put', blocked_put)
+    def write():
+        try:
+            f.ingress.on_scan(new_scan)
+        except Exception as exc:
+            errors.append(exc)
+    io = object.__new__(TrainingWorkerIO)
+    io.ingress = f.ingress
+    def read():
+        try:
+            result.append(io.fresh_reset_scan(now_ros_ns=f.clock.ros,
+                now_steady_ns=f.clock.steady, _scan_probe=probe))
+        finally:
+            done.set()
+    writer = threading.Thread(target=write)
+    reader = threading.Thread(target=read)
+    try:
+        writer.start()
+        assert entered.wait(1)
+        reader.start()
+        assert not done.wait(.05)
+    finally:
+        release.set()
+        writer.join(2)
+        if reader.ident is not None:
+            reader.join(2)
+    assert not writer.is_alive() and not reader.is_alive() and not errors
+    assert result[0].stamp_ns == f.clock.ros
+    assert all('view_transition_lock_' + stage in probe['marks']
+        for stage in ('started', 'acquired', 'released'))
+
+
+def test_reset_scan_view_changed_fallback_is_bounded(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    f = source
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    io = object.__new__(TrainingWorkerIO)
+    io.ingress = f.ingress
+    calls = []
+    def changed(view):
+        calls.append(view)
+        return False
+    monkeypatch.setattr(f.ingress, 'is_reset_scan_view_current', changed)
+    probe = {'marks': {}, 'metadata_errors': 0}
+    result = io.fresh_reset_scan(now_ros_ns=f.clock.ros,
+        now_steady_ns=f.clock.steady, _scan_probe=probe)
+    assert result.stamp_ns == f.clock.ros and len(calls) == 1
+    assert all('view_changed_lock_' + stage in probe['marks']
+        for stage in ('started', 'acquired', 'released'))

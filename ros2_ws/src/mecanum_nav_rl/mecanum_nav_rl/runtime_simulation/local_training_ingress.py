@@ -6,7 +6,7 @@ không publish /cmd_vel, không tự bind/rearm hoặc tạo application fact.
 from __future__ import annotations
 
 from collections import OrderedDict, deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import copy
 import hashlib
 import json
@@ -60,6 +60,18 @@ class ReceivedScan:
     stamp_ns: int
     received_steady_ns: int
     message_bytes: bytes
+
+
+@dataclass(frozen=True)
+class ResetScanView:
+    """Ảnh scan cùng lifecycle/barrier tại một điểm commit."""
+    lifecycle_identity: EpisodeLifecycleIdentity | None
+    barrier_ns: int
+    scan_reset_stamp_ns: int
+    entries: tuple[tuple[int, ReceivedScan], ...]
+
+
+RESET_SCAN_VIEW_TRANSITION = object()
 
 
 @dataclass(frozen=True)
@@ -146,6 +158,8 @@ class LocalTrainingIngress:
         self.scan_reset_stamp_ns = -1
         self.noisy_samples = OrderedDict()
         self.scans = OrderedDict()
+        self._reset_scan_view = ResetScanView(None, -1, -1, ())
+        self._scan_view_poisoned = False
         self._oracles, self._states = OrderedDict(), OrderedDict()
         self.physics_pairs = deque(maxlen=self.PHYSICS_PAIR_CAPACITY)
         self.receipts = deque(maxlen=128)
@@ -266,6 +280,47 @@ class LocalTrainingIngress:
                 deferred_events.append(event)
         mapping[key] = value
 
+    def _publish_reset_scan_view(self):
+        """Chỉ gọi dưới ingress lock sau khi dữ liệu scan đã commit."""
+        if self._scan_view_poisoned:
+            return
+        lifecycle = self.lifecycle
+        self._reset_scan_view = ResetScanView(
+            None if lifecycle is None else lifecycle_identity(lifecycle),
+            -1 if lifecycle is None else stamp_ns(lifecycle.barrier_stamp),
+            self.scan_reset_stamp_ns, tuple(self.scans.items()))
+
+    def reset_scan_view_snapshot(self, *, on_transition=None):
+        """Đọc ảnh bất biến; chỉ chờ lock khi producer đang chuyển trạng thái."""
+        view = self._reset_scan_view
+        if view is RESET_SCAN_VIEW_TRANSITION:
+            if on_transition is not None:
+                on_transition('started')
+            with self.lock:
+                if on_transition is not None:
+                    on_transition('acquired')
+                view = self._reset_scan_view
+            if on_transition is not None:
+                on_transition('released')
+        return view if isinstance(view, ResetScanView) else None
+
+    def is_reset_scan_view_current(self, view):
+        return self._reset_scan_view is view
+
+    @contextmanager
+    def _scan_view_transition(self, *, repairs=False):
+        """Không công bố scan cũ hoặc trạng thái dở dang khi mutation lỗi."""
+        self._reset_scan_view = RESET_SCAN_VIEW_TRANSITION
+        try:
+            yield
+            if repairs:
+                self._scan_view_poisoned = False
+            self._publish_reset_scan_view()
+        except BaseException:
+            self._scan_view_poisoned = True
+            self._reset_scan_view = RESET_SCAN_VIEW_TRANSITION
+            raise
+
     def bind_lifecycle(self, msg: SafetyLifecycleState):
         if not isinstance(msg, SafetyLifecycleState) or msg.header.frame_id != 'b2_training_arena':
             self._fail('invalid actual lifecycle message')
@@ -281,7 +336,13 @@ class LocalTrainingIngress:
                         or raw.motion_permitted != self.lifecycle.motion_permitted
                         or raw.barrier_state != self.lifecycle.barrier_state):
                     self._fail('lifecycle same-sequence conflict')
-                if lifecycle_identity(raw) != lifecycle_identity(self.lifecycle):
+            changed_identity = (self.lifecycle is not None and
+                lifecycle_identity(raw) != lifecycle_identity(self.lifecycle))
+            view_changed = (self.lifecycle is None or changed_identity or
+                raw.barrier_stamp != self.lifecycle.barrier_stamp)
+            transition = self._scan_view_transition(repairs=changed_identity) if view_changed else nullcontext()
+            with transition:
+                if changed_identity:
                     self.noisy_samples.clear(); self.scans.clear()
                     self._oracles.clear(); self._states.clear(); self.physics_pairs.clear()
                     self._clear_physics_pair_index()
@@ -293,9 +354,9 @@ class LocalTrainingIngress:
                     self._pose_mutation = None
                     self._pause_transition = None
                     self._paused_pose_raw = None
-            self.lifecycle_received_ns = self.now()
-            self._record_receive_clock(self.lifecycle_received_ns, self.ros_now())
-            self.lifecycle = raw
+                self.lifecycle_received_ns = self.now()
+                self._record_receive_clock(self.lifecycle_received_ns, self.ros_now())
+                self.lifecycle = raw
 
     def reset_noise(self, seed: int):
         """Gọi sau set-pose ACK; không sửa seed hoặc dữ liệu mẫu cũ."""
@@ -304,7 +365,7 @@ class LocalTrainingIngress:
             p['position_drift_sigma_m_per_tick'], p['yaw_drift_sigma_rad_per_tick'],
             p['linear_velocity_noise_sigma_mps'], p['yaw_rate_noise_sigma_radps'],
             p['noise_delay_samples'], p['noise_dropout_probability'])
-        with self.lock:
+        with self.lock, self._scan_view_transition(repairs=True):
             self._admission_context_revision += 1
             self.scan_reset_stamp_ns = self.ros_now()
             self.noise_port.reset(seed, noise)
@@ -1111,7 +1172,8 @@ class LocalTrainingIngress:
                 return  # Exact replay không làm mới receive age.
             received = self.now()
             self._record_receive_clock(received, self.ros_now())
-            self._put(self.scans, stamp, ReceivedScan(stamp, received, raw), 'scan')
+            with self._scan_view_transition():
+                self._put(self.scans, stamp, ReceivedScan(stamp, received, raw), 'scan')
 
     def on_receipt(self, msg, *, received_ns=None):
         if not isinstance(msg, FinalIssuedCommandReceipt):
