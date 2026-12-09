@@ -9579,6 +9579,189 @@ def test_final_output_drain_resnapshots_same_sequence_after_writer_ack():
     assert selected == [260_000_000, 260_000_000, 260_000_000]
 
 
+def test_w1_receipt_arriving_during_ack_notifies_before_fence_completes():
+    """Receipt đến sau lookup vẫn phải mở early pause, không bỏ ACK/application."""
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+    output = NS(source=CommandEnvelope.SOURCE_SAFE_STOP, source_instance_id=44,
+        sequence=7, episode_generation=1, reset_epoch=2, runtime_generation=3,
+        header=NS(frame_id='base_link', stamp=NS(sec=1, nanosec=260_000_000)),
+        twist=NS(linear=NS(x=0., y=0., z=0.), angular=NS(x=0., y=0., z=0.)))
+    receipt = FinalIssuedCommandReceipt()
+    receipt.header.frame_id = 'base_link'
+    receipt.header.stamp.sec = 1
+    receipt.header.stamp.nanosec = 260_000_000
+    receipt.source = FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+    receipt.source_instance_id = 44
+    receipt.episode_generation, receipt.reset_epoch, receipt.runtime_generation = 1, 2, 3
+    receipt.sequence = 7
+    receipt.final_publisher_instance_id = 55
+    receipt.final_publish_sequence = 20
+    application = {'state':NS(applied_receipt_valid=True, local_zero_override=False,
+        fault_flags=0, applied_final_publisher_instance_id=55,
+        applied_final_publish_sequence=20, applied_physics_iteration=11,
+        physics_iteration=11, applied_sim_stamp=NS(sec=1, nanosec=270_000_000),
+        header=NS(stamp=NS(sec=1, nanosec=270_000_000))), 'received_ns':0}
+    ack_started, ack_release = threading.Event(), threading.Event()
+    receipt_available = threading.Event()
+    notified, calls = [], []
+    def writer_ack(_timeout):
+        ack_started.set()
+        assert ack_release.wait(1.0)
+        calls.append('ack_complete')
+        return True
+    def lookup(_output): return receipt if receipt_available.is_set() else None
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        while (value := predicate()) is None:
+            await asyncio.sleep(.001)
+        return value
+    adapter = NS(last_output=output, set_stream_enabled=lambda _enabled:None,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=writer_ack)))
+    io = NS(now=time.monotonic_ns, final=NS(publisher_instance_id=55,
+        latest_publication_for_output=lookup), ingress=NS(
+        application_for_receipt=lambda _receipt:(calls.append('application') or application)),
+        emit=lambda *_args:None, until=until, pause=asyncio.sleep)
+    async def exercise():
+        task = asyncio.create_task(drain_final_publication_before_close(io, adapter,
+            deadline_ns=time.monotonic_ns()+2_000_000_000,
+            maintain_output_until_applied=True, output_frozen=True,
+            on_receipt_ready=notified.append))
+        try:
+            assert await asyncio.to_thread(ack_started.wait, .5)
+            receipt_available.set()
+            await asyncio.sleep(.030)
+            early = list(notified)
+            assert not task.done()
+        finally:
+            ack_release.set()
+        result = await task
+        assert result.final_publish_sequence == 20
+        assert calls[0] == 'ack_complete' and 'application' in calls[1:]
+        assert early == [receipt], 'receipt phải thông báo khi ACK còn đang chờ'
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('case', ['ack_false', 'ack_raise', 'watcher_error',
+    'callback_error', 'identity_change', 'receipt_mismatch', 'watch_timeout',
+    'first_watcher_then_ack', 'watcher_and_emit_error', 'ack_cancelled_error',
+    'sweep_ack_raise', 'submit_failure', 'watcher_then_cancel',
+    'cancel_then_watcher', 'cancel'])
+def test_frozen_w1_receipt_watcher_errors_and_lifetime(case):
+    from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
+    output = NS(source=CommandEnvelope.SOURCE_SAFE_STOP, source_instance_id=44,
+        sequence=7, episode_generation=1, reset_epoch=2, runtime_generation=3,
+        header=NS(frame_id='base_link', stamp=NS(sec=1, nanosec=260_000_000)),
+        twist=NS(linear=NS(x=0., y=0., z=0.), angular=NS(x=0., y=0., z=0.)))
+    receipt = FinalIssuedCommandReceipt()
+    receipt.source = FinalIssuedCommandReceipt.SOURCE_SAFE_STOP
+    receipt.source_instance_id, receipt.sequence = 44, 7
+    receipt.episode_generation, receipt.reset_epoch, receipt.runtime_generation = 1, 2, 3
+    receipt.final_publisher_instance_id, receipt.final_publish_sequence = 55, 20
+    started, release, available = threading.Event(), threading.Event(), threading.Event()
+    events, notified = [], []
+    def ack(_timeout):
+        started.set()
+        assert release.wait(1.)
+        if case == 'ack_cancelled_error':
+            raise asyncio.CancelledError('native callable cancelled')
+        if case in ('ack_raise', 'first_watcher_then_ack', 'sweep_ack_raise'):
+            raise ValueError('ack failure')
+        return case != 'ack_false'
+    def lookup(_output):
+        if not available.is_set(): return None
+        if case in ('watcher_error', 'first_watcher_then_ack', 'watcher_then_cancel',
+                    'cancel_then_watcher'):
+            raise RuntimeError('watcher lookup failure')
+        if case == 'receipt_mismatch': receipt.source_instance_id = 999
+        return receipt
+    def notify(value):
+        if case in ('callback_error', 'watcher_and_emit_error'):
+            raise RuntimeError('callback failure')
+        notified.append(value)
+    async def until(predicate, *, deadline_ns, phase, **_kwargs):
+        while (value := predicate()) is None:
+            if case == 'watch_timeout' and available.is_set():
+                raise TimeoutError('watcher deadline')
+            await asyncio.sleep(.001)
+        return value
+    adapter = NS(last_output=output, set_stream_enabled=lambda _:None,
+        node=NS(_accepted_pub=NS(wait_for_all_acked=ack)))
+    def emit(name, facts):
+        if case == 'watcher_and_emit_error' and name == 'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED':
+            raise ValueError('evidence sink failure')
+        events.append((name, facts))
+    io = NS(now=time.monotonic_ns, final=NS(publisher_instance_id=55,
+        latest_publication_for_output=lookup), ingress=NS(application_for_receipt=lambda _:None),
+        emit=emit, until=until, pause=asyncio.sleep)
+    async def exercise():
+        task = asyncio.create_task(drain_final_publication_before_close(io, adapter,
+            deadline_ns=time.monotonic_ns()+2_000_000_000,
+            maintain_output_until_applied=True, output_frozen=True, on_receipt_ready=notify))
+        if case == 'submit_failure':
+            loop = asyncio.get_running_loop()
+            original = loop.run_in_executor
+            def fail_submit(*_args): raise RuntimeError('executor refused submit')
+            loop.run_in_executor = fail_submit
+            try:
+                with pytest.raises(RuntimeError, match='executor refused submit'):
+                    await asyncio.wait_for(task, timeout=.5)
+                assert not started.is_set()
+                assert not [t for t in asyncio.all_tasks() if t is not asyncio.current_task()
+                    and t.get_name() == 'b23-frozen-w1-receipt-watcher']
+            finally:
+                loop.run_in_executor = original
+            return
+        try:
+            assert await asyncio.to_thread(started.wait, .5)
+            if case == 'identity_change': output.sequence = 8
+            if case == 'cancel_then_watcher':
+                task.cancel()
+                await asyncio.sleep(.005)
+            available.set()
+            await asyncio.sleep(.030)
+            if case == 'sweep_ack_raise':
+                ack_tasks = [t for t in asyncio.all_tasks() if t.get_name() == 'b23-frozen-w1-writer-ack']
+                for ack_task in ack_tasks: ack_task.cancel()
+                assert not ack_tasks
+                assert not task.done()
+            if case in ('cancel', 'watcher_then_cancel'):
+                task.cancel()
+                await asyncio.sleep(.005)
+                task.cancel()
+                await asyncio.sleep(.005)
+                assert not task.done(), 'publisher ACK còn chạy phải được join'
+        finally:
+            release.set()
+        expected = {'ack_false':TimeoutError, 'ack_raise':ValueError,
+            'watcher_error':RuntimeError, 'callback_error':RuntimeError,
+            'identity_change':RuntimeError, 'receipt_mismatch':RuntimeError,
+            'watch_timeout':TimeoutError, 'first_watcher_then_ack':RuntimeError,
+            'watcher_and_emit_error':RuntimeError, 'ack_cancelled_error':asyncio.CancelledError,
+            'sweep_ack_raise':ValueError, 'watcher_then_cancel':RuntimeError,
+            'cancel_then_watcher':asyncio.CancelledError, 'cancel':asyncio.CancelledError}[case]
+        with pytest.raises(expected) as failure:
+            await task
+        if case == 'ack_false':
+            assert any(e == 'SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED' and f['acknowledged'] is False
+                for e, f in events)
+        if case == 'watcher_then_cancel':
+            assert str(failure.value) == 'watcher lookup failure'
+            assert any('CancelledError' in note for note in failure.value.__notes__)
+            assert failure.value.__cause__ is None and failure.value.__context__ is None
+        if case == 'cancel_then_watcher':
+            assert any('watcher lookup failure' in note for note in failure.value.__notes__)
+        if case == 'watcher_and_emit_error':
+            assert str(failure.value) == 'callback failure'
+            assert any('evidence sink failure' in note for note in failure.value.__notes__)
+        if case == 'first_watcher_then_ack':
+            assert str(failure.value) == 'watcher lookup failure'
+            assert any('ack failure' in note for note in failure.value.__notes__)
+            assert failure.value.__cause__ is None and failure.value.__context__ is None
+        await asyncio.sleep(0)
+        assert not [t for t in asyncio.all_tasks() if t is not asyncio.current_task()
+            and t.get_name() in ('b23-frozen-w1-receipt-watcher', 'b23-frozen-w1-writer-ack')]
+    asyncio.run(asyncio.wait_for(exercise(), timeout=3.))
+
+
 def test_w1_pause_dispatch_notifier_runs_before_slow_writer_fence():
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
 

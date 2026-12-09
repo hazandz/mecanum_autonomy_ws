@@ -3987,12 +3987,127 @@ async def drain_final_publication_before_close(
         return ingress_receipt, application, target_sequence
 
     initial_output = copy.deepcopy(adapter.last_output)
+    wait_for_frozen_receipt = False
     if output_frozen and initial_output is not None:
         # The selector lock is already closed by freeze_zero. Start the native
         # pause task from its exact observed receipt before the potentially
         # slow DDS writer fence; the fence and exact application join still
         # run to completion and still determine whether this W1 is admissible.
-        notify_w1_receipt_ready(latest_receipt(initial_output))
+        initial_receipt = latest_receipt(initial_output)
+        notify_w1_receipt_ready(initial_receipt)
+        wait_for_frozen_receipt = (initial_receipt is None and on_receipt_ready is not None
+            and initial_output.source == CommandEnvelope.SOURCE_SAFE_STOP)
+
+    async def fence_with_frozen_receipt_watcher(timeout):
+        """Theo receipt đã freeze song song ACK; chờ native trước teardown."""
+        import contextvars
+        failures = []
+        cleanup_started = False
+        async def watch_receipt():
+            try:
+                def frozen_receipt():
+                    if output_identity(adapter.last_output) != output_identity(initial_output):
+                        raise RuntimeError('frozen Safety output identity changed before receipt')
+                    return latest_receipt(initial_output)
+                receipt = await io.until(frozen_receipt, deadline_ns=deadline_ns,
+                    phase='frozen SAFE_STOP receipt before writer acknowledgement')
+                if (receipt.source != initial_output.source
+                        or receipt.source_instance_id != initial_output.source_instance_id
+                        or receipt.sequence != initial_output.sequence
+                        or receipt.final_publisher_instance_id != io.final.publisher_instance_id
+                        or (receipt.episode_generation, receipt.reset_epoch, receipt.runtime_generation)
+                           != (initial_output.episode_generation, initial_output.reset_epoch,
+                               initial_output.runtime_generation)):
+                    raise RuntimeError('frozen Safety receipt identity mismatch')
+                notify_w1_receipt_ready(receipt)
+            except asyncio.CancelledError:
+                if not cleanup_started:
+                    failures.append(RuntimeError('frozen W1 receipt watcher cancelled unexpectedly'))
+                raise
+            except BaseException as error:
+                failures.append(error)
+                raise
+        watcher = asyncio.create_task(watch_receipt(), name='b23-frozen-w1-receipt-watcher')
+        # Future riêng không nằm trong all_tasks; shield không hủy thread native.
+        try:
+            loop = asyncio.get_running_loop()
+            context = contextvars.copy_context()
+            ack_future = loop.run_in_executor(None, context.run, wait_for_all_acked, timeout)
+        except BaseException as error:
+            cleanup_started = True
+            watcher.cancel()
+            joined = asyncio.gather(watcher, return_exceptions=True)
+            while True:
+                try:
+                    await asyncio.shield(joined)
+                    break
+                except asyncio.CancelledError as later:
+                    error.add_note(f'W1 secondary error: {type(later).__name__}: {later}')
+            raise
+        ack_recorded = False
+        def record_ack_done(future):
+            nonlocal ack_recorded
+            if ack_recorded:
+                return
+            ack_recorded = True
+            if future.cancelled():
+                failures.append(RuntimeError('native ACK future cancelled; completion unknown'))
+                return
+            try:
+                result = future.result()
+                if result is not True:
+                    failures.append(TimeoutError('last Safety output was not acknowledged before close'))
+            except BaseException as error:
+                failures.append(error)
+        ack_future.add_done_callback(record_ack_done)
+        cancelled = None
+        acknowledged = None
+        ack_exception = False
+        try:
+            while True:
+                try:
+                    acknowledged = await asyncio.shield(ack_future)
+                    record_ack_done(ack_future)
+                    break
+                except asyncio.CancelledError as error:
+                    if ack_future.done():
+                        record_ack_done(ack_future)
+                        if ack_future.cancelled() or isinstance(ack_future.exception(), asyncio.CancelledError):
+                            ack_exception = True
+                            break
+                    if cancelled is None:
+                        cancelled = error
+                        failures.append(error)
+                    # Chờ native trả trước khi teardown publisher.
+                    continue
+                except BaseException:
+                    record_ack_done(ack_future)
+                    ack_exception = True
+                    break
+        finally:
+            cleanup_started = True
+            if not watcher.done():
+                watcher.cancel()
+            joined = asyncio.gather(watcher, return_exceptions=True)
+            while True:
+                try:
+                    await asyncio.shield(joined)
+                    break
+                except asyncio.CancelledError as error:
+                    if cancelled is None:
+                        cancelled = error
+                        failures.append(error)
+        if cancelled is not None:
+            raise_w1_failures(failures)
+        return acknowledged, failures, ack_exception
+
+    def raise_w1_failures(failures):
+        if failures:
+            first = failures[0]
+            for later in failures[1:]:
+                if later is not first:
+                    first.add_note(f'W1 secondary error: {type(later).__name__}: {later}')
+            raise first
     quiesced_policy_output = ((quiesce_policy_stream or output_frozen)
         and maintain_output_until_applied
         and initial_output is not None
@@ -4264,13 +4379,27 @@ async def drain_final_publication_before_close(
                     raise RuntimeError('cannot bind the last Safety output before close')
                 output = first_snapshot
                 break
-            acknowledged = await asyncio.to_thread(
-                wait_for_all_acked, Duration(nanoseconds=remaining_ns))
-            io.emit('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED', {
-                'acknowledged': acknowledged,
-                'elapsed_ns': io.now() - ack_wait_started_ns,
-                'quiesce_policy_stream': quiesce_policy_stream,
-                'steady_ns': io.now()})
+            watcher_failures = []
+            if wait_for_frozen_receipt:
+                wait_for_frozen_receipt = False
+                acknowledged, watcher_failures, ack_exception = await fence_with_frozen_receipt_watcher(
+                    Duration(nanoseconds=remaining_ns))
+                if ack_exception:
+                    raise_w1_failures(watcher_failures)
+            else:
+                acknowledged = await asyncio.to_thread(
+                    wait_for_all_acked, Duration(nanoseconds=remaining_ns))
+            try:
+                io.emit('SAFETY_OUTPUT_WRITER_ACK_WAIT_COMPLETED', {
+                    'acknowledged': acknowledged,
+                    'elapsed_ns': io.now() - ack_wait_started_ns,
+                    'quiesce_policy_stream': quiesce_policy_stream,
+                    'steady_ns': io.now()})
+            except BaseException as error:
+                if not watcher_failures:
+                    raise
+                watcher_failures.append(error)
+            raise_w1_failures(watcher_failures)
             if acknowledged is not True:
                 raise TimeoutError('last Safety output was not acknowledged before close')
             if (not quiesced_policy_output
