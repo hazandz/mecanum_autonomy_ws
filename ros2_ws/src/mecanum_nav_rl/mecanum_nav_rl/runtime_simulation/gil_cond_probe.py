@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import struct
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -15,13 +17,16 @@ SLOT_HEADER = struct.Struct('=iIII')
 ROW_SIZE = 64
 SLOTS = 4
 CAPACITY = 8192
+MUTEX_CAPACITY = 32768
+MUTEX_HEADER = struct.Struct('=6I')
+MUTEX_ROW = struct.Struct('=QQQQQQiiii')
 
 
 def validate_probe_binding(path, *, repo, python_binary):
     """Kiểm nguồn, ELF, thư viện và mọi header đã ghi trong provenance."""
     binding_path = Path(path).resolve(strict=True)
     binding = json.loads(binding_path.read_bytes())
-    if binding.get('schema') != 'b23_gil_cond_binding/v1':
+    if binding.get('schema') != 'b23_gil_cond_binding/v2':
         raise ValueError('invalid GIL probe binding schema')
     files = binding.get('input_sha256')
     if not isinstance(files, dict) or not files:
@@ -40,7 +45,8 @@ def validate_probe_binding(path, *, repo, python_binary):
     if (binding.get('compiler') != compiler or binding.get('compile_argv') != expected_argv
             or not isinstance(binding.get('compiler_version'), str) or not binding['compiler_version']):
         raise ValueError('GIL probe compile provenance missing')
-    if binding.get('window_ns') != 3_000_000_000 or binding.get('slots') != SLOTS or binding.get('capacity') != CAPACITY:
+    if (binding.get('window_ns') != 3_000_000_000 or binding.get('slots') != SLOTS
+            or binding.get('capacity') != CAPACITY or binding.get('mutex_capacity') != MUTEX_CAPACITY):
         raise ValueError('GIL probe limits mismatch')
     if not all(name in files for name in (source, python, library, compiler, binding.get('libc', ''))):
         raise ValueError('GIL probe required input missing')
@@ -84,6 +90,8 @@ class GilCondProbe:
             raise RuntimeError('GIL probe thread registration failed')
 
     def start(self):
+        self.thread_names = {thread.native_id: thread.name for thread in threading.enumerate()
+                             if thread.native_id is not None}
         if self.api.b23_probe_start() != 0:
             raise RuntimeError('GIL probe start failed')
 
@@ -101,7 +109,8 @@ class GilCondProbe:
         report = {'sha256':hashlib.sha256(raw).hexdigest(), 'size':len(raw),
             'actual_stop_monotonic_ns':self.actual_stop_ns,
             'gil_cond':self.gil_cond, 'switch_cond':self.switch_cond}
-        if len(raw) != HEADER.size + SLOTS*(SLOT_HEADER.size + CAPACITY*ROW_SIZE):
+        mutex_offset = HEADER.size + SLOTS*(SLOT_HEADER.size + CAPACITY*ROW_SIZE)
+        if len(raw) != mutex_offset + MUTEX_HEADER.size + MUTEX_CAPACITY*MUTEX_ROW.size:
             return {**report, 'error':'artifact_size_mismatch'}
         magic, version, inflight, unregistered, metadata_errors, incomplete, slots, capacity, start, end, deadline = HEADER.unpack_from(raw)
         if (magic, version, slots, capacity) != (0x42323347, 1, SLOTS, CAPACITY):
@@ -118,9 +127,23 @@ class GilCondProbe:
                 if count > CAPACITY:
                     return {**report, 'error':'slot_count_invalid'}
         missing = sorted(set(expected_tids)-set(registered))
+        mmagic, mversion, mcapacity, mcount, mdropped, mincomplete = MUTEX_HEADER.unpack_from(raw, mutex_offset)
+        if (mmagic, mversion, mcapacity) != (0x42324d58, 1, MUTEX_CAPACITY) or mcount > MUTEX_CAPACITY:
+            return {**report, 'error':'mutex_artifact_abi_mismatch'}
+        mutex_rows = [MUTEX_ROW.unpack_from(raw, mutex_offset+MUTEX_HEADER.size+i*MUTEX_ROW.size)
+                      for i in range(mcount)]
+        from .gil_mutex_decode import summarize_mutex_intervals
+        elf_sha = hashlib.sha256(Path(sys.executable).resolve(strict=True).read_bytes()).hexdigest()
+        mutex_summary = summarize_mutex_intervals(mutex_rows, elf_sha=elf_sha,
+            loss=bool(mdropped or mincomplete or inflight or metadata_errors),
+            window=(start, end))
         return {**report,
             'window':{'start_ns':start, 'end_ns':end, 'deadline_ns':deadline},
             'registered_tids':registered,
+            'thread_names_at_start':getattr(self, 'thread_names', {}),
+            'mutex':{'count':mcount, 'dropped':mdropped, 'incomplete':mincomplete,
+                     **mutex_summary},
             'inflight':inflight, 'unregistered':unregistered, 'metadata_errors':metadata_errors,
             'incomplete':incomplete, 'dropped':dropped, 'missing_tids':missing,
-            'error':('incomplete' if inflight or unregistered or metadata_errors or incomplete or dropped or missing else None)}
+            'error':('incomplete' if inflight or unregistered or metadata_errors or incomplete
+                     or dropped or missing or mdropped or mincomplete else None)}

@@ -15,6 +15,89 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
 from mecanum_nav_rl.runtime_simulation.gil_cond_probe import (
     CAPACITY, SLOTS, SOURCE_RELATIVE, validate_probe_binding,
 )
+from mecanum_nav_rl.runtime_simulation.gil_mutex_decode import (
+    ELF_SHA256, summarize_mutex_intervals,
+)
+
+
+def test_mutex_decoder_preserves_unknown_boundaries_and_rejects_loss():
+    rows = [(10, 0x5fbb64, 123, 1, 1, 2, 7, 1, 0, 1),
+            (12, 0x5fbc7c, 123, 1, 3, 4, 7, 2, 1, 1),
+            (20, 0x5fc0a5, 123, 1, 8, 9, 7, 1, 1, 1),
+            (22, 0x5fc0cd, 123, 1, 10, 11, 7, 2, 0, 1)]
+    def summary(items, *, loss=False, elf=ELF_SHA256):
+        return summarize_mutex_intervals(items, elf_sha=elf, loss=loss, window=(1, 30))
+    assert summary(rows)['intervals'] == [(1, 7, 12, 20, 4, 6)]
+    assert summary(rows[:2])['intervals'] == []
+    assert summary(rows[2:])['intervals'] == []
+    assert summary(rows, loss=True)['status'] == 'UNKNOWN'
+    assert summary(rows, elf='other')['status'] == 'UNKNOWN'
+    assert summary(rows[:2]+[(20, 0x5fc0a5, 123, 2, 8, 9, 7, 1, 1, 1)])['status'] == 'UNKNOWN'
+    assert summary(rows[:2]+[(20, 0x5fc0a5, 123, 1, 2, 3, 7, 1, 1, 1)])['status'] == 'UNKNOWN'
+    assert summary(rows[:2]+[(20, 0x5fc0a5, 123, 1, 8, 9, 7, 1, 0, 1)])['status'] == 'UNKNOWN'
+    assert summary(rows[:2]+[(12, 0x5fbd33, 123, 2, 8, 9, 8, 3, 1, 1)])['status'] == 'UNKNOWN'
+    assert summary(rows[:2]+[(15, 0x123, 123, 1, 8, 9, 7, 2, 1, 1)])['status'] == 'UNKNOWN'
+    assert summary(rows[:2]+[(20, 0x5fc0a5, 123, 1, 8, 9, 7, 1, 1, 2)])['status'] == 'UNKNOWN'
+    assert summary([])['status'] == 'UNKNOWN'
+    assert summary(rows+[(25, 0x5fc0a5, 123, 1, 12, 13, 7, 1, 1, 1)])['status'] == 'UNKNOWN'
+    assert summary([(10, 0x5fc0a5, 123, 1, 1, 2, 7, 1, 1, 1),
+                    (11, 0x5fc0a5, 123, 1, 3, 4, 7, 1, 1, 1)])['status'] == 'UNKNOWN'
+    different_lifetimes = rows+[(23, 0x5fbd33, 123, 2, 12, 13, 8, 3, 1, 1),
+                                (24, 0x5fbd33, 123, 3, 14, 15, 8, 3, 1, 1)]
+    assert summary(different_lifetimes)['status'] == 'observed_lower_bounds'
+
+
+def test_real_mutex_probe_overflow_keeps_raw_and_reports_capacity(tmp_path):
+    source = Path(__file__).resolve().parents[1]/'mecanum_nav_rl/runtime_simulation/gil_cond_probe.c'
+    library = tmp_path/'small.so'
+    subprocess.run(['gcc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-DMUTEX_CAPACITY=4', '-I/usr/include/python3.12', '-o', str(library),
+        str(source), '-ldl', '-pthread'], check=True, timeout=30, capture_output=True)
+    script = r'''
+import ctypes,sys,threading
+p=ctypes.PyDLL(sys.argv[1]); assert p.b23_probe_configure()==0
+assert p.b23_probe_start()==0
+def work():
+    for _ in range(2000): pass
+t=threading.Thread(target=work); t.start(); t.join()
+p.b23_probe_disarm(); p.b23_probe_write.argtypes=[ctypes.c_char_p]
+assert p.b23_probe_write(sys.argv[2].encode())==0
+'''
+    env = dict(os.environ, LD_PRELOAD=str(library))
+    artifact = tmp_path/'small.bin'
+    subprocess.run([sys.executable, '-c', script, str(library), str(artifact)],
+        env=env, check=True, timeout=30, capture_output=True, text=True)
+    raw = artifact.read_bytes()
+    offset = 56 + SLOTS*(16 + CAPACITY*64)
+    magic, version, capacity, count, dropped, incomplete = struct.unpack_from('=6I', raw, offset)
+    assert (magic, version, capacity, count) == (0x42324d58, 1, 4, 4)
+    assert dropped > 0 and incomplete == 0
+
+
+def test_mutex_probe_export_marks_writer_inflight_and_closes_gate(tmp_path):
+    source = Path(__file__).resolve().parents[1]/'mecanum_nav_rl/runtime_simulation/gil_cond_probe.c'
+    library = tmp_path/'testing.so'
+    subprocess.run(['gcc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-DB23_PROBE_TESTING', '-I/usr/include/python3.12', '-o', str(library),
+        str(source), '-ldl', '-pthread'], check=True, timeout=30, capture_output=True)
+    script = r'''
+import ctypes,sys
+p=ctypes.PyDLL(sys.argv[1]); assert p.b23_probe_configure()==0
+assert p.b23_probe_start()==0 and p.b23_probe_test_mutex_errno()==0
+assert p.b23_probe_test_mutex_enter()==0
+p.b23_probe_disarm(); assert p.b23_probe_test_mutex_enter()==-1
+assert p.b23_probe_test_unlock_error()==1
+p.b23_probe_write.argtypes=[ctypes.c_char_p]; assert p.b23_probe_write(sys.argv[2].encode())==0
+p.b23_probe_test_mutex_leave()
+'''
+    artifact = tmp_path/'inflight.bin'
+    subprocess.run([sys.executable, '-c', script, str(library), str(artifact)],
+        env=dict(os.environ, LD_PRELOAD=str(library)), check=True, timeout=30,
+        capture_output=True, text=True)
+    offset = 56 + SLOTS*(16 + CAPACITY*64)
+    raw = artifact.read_bytes()
+    assert struct.unpack_from('=8I3Q', raw)[4] == 1
+    assert struct.unpack_from('=6I', raw, offset)[-1] == 1
 
 
 def test_probe_scope_and_worker_only_environment():
@@ -57,9 +140,9 @@ def test_binding_pins_candidate_elf_headers_and_tamper(tmp_path):
     compiler = Path('/usr/bin/gcc').resolve(strict=True)
     header = Path('/usr/include/python3.12/internal/pycore_interp.h').resolve(strict=True)
     inputs = [source.resolve(), library.resolve(), python, libc, header, compiler]
-    binding = {'schema':'b23_gil_cond_binding/v1', 'source':str(source.resolve()),
+    binding = {'schema':'b23_gil_cond_binding/v2', 'source':str(source.resolve()),
         'library':str(library.resolve()), 'python_elf':str(python), 'libc':str(libc),
-        'window_ns':3_000_000_000, 'slots':SLOTS, 'capacity':CAPACITY,
+        'window_ns':3_000_000_000, 'slots':SLOTS, 'capacity':CAPACITY, 'mutex_capacity':32768,
         'compiler':str(compiler), 'compile_argv':[str(compiler),'-shared','-fPIC','-O2',
             '-Wall','-Wextra','-Werror','-I/usr/include/python3.12','-o',str(library.resolve()),
             str(source.resolve()),'-ldl','-pthread'], 'compiler_version':'fixture',
@@ -115,6 +198,10 @@ print(json.dumps({'report':report, 'quiet_tid':tids[0]}))
     assert len(report['registered_tids']) == 4
     assert report['error'] == ('incomplete' if missing else None)
     assert report['missing_tids'] == ([999999999] if missing else [])
+    assert report['mutex']['count'] > 0
+    assert report['mutex']['dropped'] == report['mutex']['incomplete'] == 0
+    assert report['mutex']['status'] == 'observed_lower_bounds'
+    assert report['mutex']['intervals']
     raw = (tmp_path/'trace.bin').read_bytes()
     rows = []
     quiet_seen = False
