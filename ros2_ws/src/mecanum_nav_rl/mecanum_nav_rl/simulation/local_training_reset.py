@@ -742,6 +742,7 @@ class LocalTrainingResetAdapter:
         """
         if not hasattr(source, '__aiter__'):
             raise TypeError('B23 reset measurement source must be async iterable')
+        import asyncio
         iterator, samples, previous = source.__aiter__(), [], None
         braking_origin = braking_start_stamp_ns
         while len(samples) < 21:
@@ -769,8 +770,11 @@ class LocalTrainingResetAdapter:
             if enforce_braking and not samples and sample.stamp_ns - braking_origin > 2_000_000_000:
                 raise TimeoutError('braking exceeded 2 s ROS before continuous standstill')
             if moving:
+                await asyncio.sleep(0)
                 continue
             samples.append(sample)
+            if len(samples) < 21:
+                await asyncio.sleep(0)
         self.validate_standstill_window(samples)
         self._validate_identity_and_freshness((samples[-1],), after_steady_s=after_steady_s,
                                               after_stamp_ns=after_stamp_ns)

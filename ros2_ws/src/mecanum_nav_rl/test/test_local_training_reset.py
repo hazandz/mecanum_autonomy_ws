@@ -1139,3 +1139,28 @@ def test_ready_standstill_monitor_yields_to_already_runnable_pump():
         assert observed[0][0] == 'w1' and observed[1][0] == 'pump'
         assert observed[1][1] - observed[0][1] <= 1
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('moving_first', [False, True])
+def test_collect_ready_measurements_yields_to_runnable_pump(moving_first):
+    """Collection và nhánh braking phải cho pump chạy khi iterator luôn ready."""
+    import asyncio
+    clock, services, pauses = ResetStreamClock(), Services(), []
+    adapter, _ = async_reset_fixture(clock, services, pauses)
+    yielded, observed = [], []
+    async def source():
+        for first, stamp in ((1, 300_000_000), (22, 510_000_000)):
+            for sample in clock.stream(first, stamp):
+                yielded.append(sample.iteration)
+                if moving_first and sample.iteration == 1:
+                    sample = replace(sample, linear_xyz_mps=(.02, 0., 0.))
+                yield sample
+    async def exercise():
+        async def pump(): observed.append(len(yielded))
+        task = asyncio.create_task(pump())
+        samples = await adapter._collect_window_async(source(),
+            deadline=clock.now()+5., after_steady_s=0, enforce_braking=True)
+        await task
+        assert len(samples) == 21
+        assert observed[0] <= 1
+    asyncio.run(exercise())
