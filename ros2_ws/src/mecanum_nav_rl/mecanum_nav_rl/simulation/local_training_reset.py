@@ -837,6 +837,8 @@ class LocalTrainingResetAdapter:
                         if len(window) == 21:
                             self.validate_standstill_window(window)
                     changed.set()
+                    # Iterator sẵn sàng liên tục vẫn phải nhường cho pump và W1.
+                    await asyncio.sleep(0)
             except StopAsyncIteration:
                 return
             except BaseException as error:

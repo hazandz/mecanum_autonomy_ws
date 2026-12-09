@@ -1107,3 +1107,35 @@ def test_async_reset_sync_w1_invoked_before_monitor_scheduled(outcome):
 
     asyncio.run(exercise())
     assert order[0] == 'w1'
+
+
+def test_ready_standstill_monitor_yields_to_already_runnable_pump():
+    """Mẫu ready liên tục không được giữ event loop khi pump đã runnable."""
+    import asyncio
+    clock, services, pauses = ResetStreamClock(), Services(), []
+    adapter, _ = async_reset_fixture(clock, services, pauses)
+    yielded, observed = [], []
+
+    async def ready_samples():
+        for first, stamp in ((1, 300_000_000), (22, 510_000_000), (43, 720_000_000)):
+            for sample in clock.stream(first, stamp):
+                yielded.append(sample.iteration)
+                yield sample
+
+    async def exercise():
+        pump_ran = asyncio.Event()
+        async def w1():
+            observed.append(('w1', len(yielded)))
+            async def pump():
+                observed.append(('pump', len(yielded)))
+                pump_ran.set()
+            asyncio.create_task(pump())
+            await pump_ran.wait()
+            raise RuntimeError('pump observed')
+        with pytest.raises(RuntimeError, match='pump observed'):
+            await adapter.execute_async(target=ResetTarget(0, 0, .1, 0),
+                measured_standstill=ready_samples(), applied_zero_receipt=w1,
+                reset_emulator_and_buffers=lambda:None, reset_deadline=clock.now()+15)
+        assert observed[0][0] == 'w1' and observed[1][0] == 'pump'
+        assert observed[1][1] - observed[0][1] <= 1
+    asyncio.run(exercise())
