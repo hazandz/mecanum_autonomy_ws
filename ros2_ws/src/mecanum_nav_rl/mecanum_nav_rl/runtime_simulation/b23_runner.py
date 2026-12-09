@@ -6538,7 +6538,7 @@ class TrainingWorkerIO:
         if name in ('SAFETY_CALLBACK_QUEUE_DELAY_SNAPSHOT',
                     'SAFETY_TIMER_CALLBACK_SLOW', 'SAFETY_TIMER_OVERRUN',
                     'SAFETY_STATE_PUBLICATION_SERIALIZATION_HOLD', 'RESET_PHYSICS_JOIN_PROFILE',
-                    'RESET_MEASUREMENT'):
+                    'RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK'):
             return self._event_sink(name, facts)
         # A native SAFE_STOP receipt revokes the currently open POLICY
         # admission. Keep the local selector from re-issuing that cached

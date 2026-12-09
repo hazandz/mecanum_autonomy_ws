@@ -17911,7 +17911,8 @@ def test_reset_measurement_evidence_does_not_wait_for_emit_lock(tmp_path):
     assert [(row['event'], row['facts']) for row in rows] == [('RESET_MEASUREMENT', facts)]
 
 
-def test_reset_measurement_evidence_preserves_queue_failure(tmp_path):
+@pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK'])
+def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
     sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
     io = object.__new__(TrainingWorkerIO)
     io._emit_lock = threading.RLock()
@@ -17921,13 +17922,14 @@ def test_reset_measurement_evidence_preserves_queue_failure(tmp_path):
     sink._error = RuntimeError('synthetic writer failure')
     try:
         with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
-            io._emit('RESET_MEASUREMENT', {'iteration':60})
+            io._emit(event, {'iteration':60})
     finally:
         with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
             sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
 
 
-def test_reset_measurement_evidence_queue_capacity_fails_closed():
+@pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK'])
+def test_reset_measurement_evidence_queue_capacity_fails_closed(event):
     started, release = threading.Event(), threading.Event()
     def write(*_args, **_kwargs):
         started.set()
@@ -17943,9 +17945,89 @@ def test_reset_measurement_evidence_queue_capacity_fails_closed():
         assert started.wait(1.)
         sink.record('second', {})
         with pytest.raises(RuntimeError, match='capacity exceeded'):
-            io._emit('RESET_MEASUREMENT', {'iteration':60})
+            io._emit(event, {'iteration':60})
         assert sink.error is not None
     finally:
         release.set()
         with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
             sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+
+
+@pytest.mark.parametrize('topic', ['receipt', 'backend'])
+def test_exact_ingress_evidence_does_not_block_dispatch_on_emit_lock(tmp_path, monkeypatch, topic):
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt, SimulationContactState
+    from rclpy.serialization import serialize_message
+
+    io, clock = worker()
+    io._r07c_restart_started_ns = None
+    io._emit_lock = threading.RLock()
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io._event_sink_owner = sink
+    io._event_sink = sink.record
+    io.events = []
+    io._accepted_policy_event_keys = set()
+    io.ingress = NS(r08_selected_application_sequence=None, _oracles={}, _states={})
+    # Tách event exact khi ngân sách chẩn đoán tuổi đã hết.
+    io._ingress_delay_diagnostics = {'/mecanum/final_issued_command':4}
+    monkeypatch.setattr(runner_module.time, 'time_ns', lambda: 1_200_000_000)
+    at_exact, proceed, delivered, finished = (threading.Event() for _ in range(4))
+    errors = []
+    def emit(name, facts):
+        if name == 'B23_EXACT_INGRESS_CALLBACK':
+            at_exact.set()
+            if not proceed.wait(2.):
+                raise RuntimeError('test did not release exact callback')
+        return io._emit(name, facts)
+    io.emit = emit
+    def dispatch(message, **kwargs):
+        sink.record('TEST_DISPATCH', {'received':kwargs.get('received_ns',
+            kwargs.get('received_steady_ns'))})
+        delivered.set()
+        return message
+    if topic == 'receipt':
+        msg = FinalIssuedCommandReceipt()
+        msg.source = msg.SOURCE_SAFE_STOP
+        msg.final_publisher_instance_id = 123
+        msg.final_publish_sequence = 26
+        msg.sequence = 26
+        name = '/mecanum/final_issued_command'
+        msg_type = FinalIssuedCommandReceipt
+    else:
+        msg = SimulationContactState()
+        msg.applied_receipt_valid = True
+        msg.applied_final_publisher_instance_id = 123
+        msg.applied_final_publish_sequence = 26
+        msg.applied_physics_iteration = 94
+        msg.status_sequence = 77
+        name = '/mecanum/local_training/backend_state'
+        msg_type = SimulationContactState
+    receive = io.observed_callback(msg_type, name, dispatch)
+    def run():
+        try:
+            receive(serialize_message(msg), {'source_timestamp':1_039_000_000,
+                'received_timestamp':1_040_000_000, 'publication_sequence_number':17})
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            finished.set()
+    thread = threading.Thread(target=run)
+    try:
+        thread.start()
+        assert at_exact.wait(2.)
+        with io._emit_lock:
+            proceed.set()
+            delivered_while_locked = delivered.wait(.3)
+    finally:
+        proceed.set()
+        thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+    assert delivered_while_locked, 'exact ingress evidence delayed dispatch on unrelated emit lock'
+    assert finished.is_set() and not errors
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    exact = next(i for i, row in enumerate(rows) if row['event'] == 'B23_EXACT_INGRESS_CALLBACK')
+    dispatched = next(i for i, row in enumerate(rows) if row['event'] == 'TEST_DISPATCH')
+    assert exact < dispatched
+    facts = rows[exact]['facts']
+    assert facts['publisher_instance_id'] == 123 and facts['final_publish_sequence'] == 26
+    assert facts['publication_sequence_number'] == 17
+    assert facts['dds_receive_steady_ns'] == clock.ns - 160_000_000
