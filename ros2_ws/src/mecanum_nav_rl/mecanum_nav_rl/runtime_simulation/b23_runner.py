@@ -5945,6 +5945,7 @@ def instrument_executor_waits(executor, *, now_ns=time.monotonic_ns,
 WORKER_CALLBACK_BATCH_BUDGET_NS = 2_000_000
 WORKER_CALLBACK_BATCH_MAX = 64
 WORKER_EXECUTOR_WAIT_S = 0.002
+BACKEND_STATUS_EXECUTOR_WAIT_S = 0.010
 _B23_EXECUTOR_DISPATCH = threading.local()
 
 
@@ -6153,7 +6154,7 @@ def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER
 
 
 def spin_backend_status_executor_until_stopped(executor, stop_event, *,
-        wait_timeout_s=WORKER_EXECUTOR_WAIT_S,
+        wait_timeout_s=BACKEND_STATUS_EXECUTOR_WAIT_S,
         budget_ns=WORKER_CALLBACK_BATCH_BUDGET_NS,
         max_callbacks=WORKER_CALLBACK_BATCH_MAX, yield_fn=time.sleep,
         cycle_observer=None, diagnostic_threshold_ns=20_000_000):
@@ -6175,6 +6176,8 @@ def spin_backend_status_executor_until_stopped(executor, stop_event, *,
         # Reuse the bounded production batch pump so queued status callbacks
         # can drain promptly, while yielding between batches for Safety and
         # orchestration threads. Validation and receipt-age limits stay fixed.
+        # Wait-set trả ngay khi có dữ liệu; timeout này không phải sleep hay
+        # spin_once một callback như đường lịch sử đã tụt nhịp.
         started_ns = time.monotonic_ns()
         started_thread_cpu_ns = time.thread_time_ns()
         diagnostics = {'wait_calls':0, 'wait_wall_ns':0, 'wait_max_wall_ns':0,

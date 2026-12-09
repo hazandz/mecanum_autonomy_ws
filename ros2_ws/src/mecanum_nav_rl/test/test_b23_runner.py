@@ -8035,6 +8035,61 @@ def test_backend_status_executor_drains_ready_application_rows_in_bounded_batche
     assert slow_cycles[0]['spin_once']['wall_ns'] > 0
 
 
+def test_backend_default_idle_wait_preserves_ready_order_and_receive_identity():
+    """Mô phỏng wait-set đánh thức theo ready, không sleep đủ timeout."""
+    from rclpy.executors import TimeoutException
+    stop = threading.Event()
+    clock = {'ns': 0}
+    expected = [(25_000_000, 1, 101), (35_000_000, 2, 102), (45_000_000, 3, 103)]
+    delivered, calls, timeouts = [], [], []
+
+    class Handler:
+        def __init__(self, row): self.row = row
+        def __call__(self):
+            delivered.append((self.row[1], self.row[2], clock['ns']))
+            if len(delivered) == len(expected): stop.set()
+        def exception(self): return None
+        def result(self): return None
+
+    class Executor:
+        def __init__(self): self.pending = list(expected)
+        def wait_for_ready_callbacks(self, *, timeout_sec):
+            calls.append(timeout_sec)
+            end = clock['ns'] + round(timeout_sec * 1_000_000_000)
+            if self.pending and self.pending[0][0] <= end:
+                row = self.pending.pop(0); clock['ns'] = max(clock['ns'], row[0])
+                return Handler(row), None, None
+            clock['ns'] = end; timeouts.append(clock['ns'])
+            raise TimeoutException()
+
+    spin_backend_status_executor_until_stopped(Executor(), stop, yield_fn=lambda _: None)
+    assert delivered == [(sequence, identity, at) for at, sequence, identity in expected]
+    assert len(timeouts) <= 4 and len(calls) <= 8
+    assert runner_module.WORKER_EXECUTOR_WAIT_S == .002
+
+
+@pytest.mark.parametrize('failure_site', ['wait', 'handler'])
+def test_backend_executor_callback_error_remains_latched(failure_site):
+    """Lỗi thật của handler vẫn tới pump, không bị timeout ẩn."""
+    worker = object.__new__(TrainingWorkerIO)
+    worker.backend_status_executor_stop = threading.Event()
+    worker.backend_status_executor_error = None
+    worker._gil_cond_probe = None
+
+    class Executor:
+        def wait_for_ready_callbacks(self, *, timeout_sec):
+            if failure_site == 'wait':
+                raise ValueError('backend fixture failure')
+            class Handler:
+                def __call__(self): raise ValueError('backend fixture failure')
+            return Handler(), None, None
+
+    worker.backend_status_executor = Executor()
+    worker._spin_backend_status_executor()
+    assert isinstance(worker.backend_status_executor_error, ValueError)
+    assert str(worker.backend_status_executor_error) == 'backend fixture failure'
+
+
 def test_ready_callback_batch_drains_until_empty_or_monotonic_budget():
     from rclpy.executors import TimeoutException
     now = {'ns':0}
