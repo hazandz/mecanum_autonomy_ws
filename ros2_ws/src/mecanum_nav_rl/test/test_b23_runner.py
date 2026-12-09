@@ -17195,7 +17195,7 @@ def test_safety_timing_whitelist_retains_queue_error(tmp_path):
 
 def test_r01a_ingress_lock_capture_is_opt_in_and_closes_on_failure():
     from mecanum_nav_rl.runtime_simulation.b23_runner import oracle_lock_attribution_enabled, r01a_ingress_lock_capture
-    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock, BoundedEmitLock
     assert oracle_lock_attribution_enabled({'case':'R01a'}) is False
     assert oracle_lock_attribution_enabled({'case':'R01a', 'oracle_lock_attribution':True}) is True
     with pytest.raises(ValueError, match='R01a only'):
@@ -17203,18 +17203,28 @@ def test_r01a_ingress_lock_capture_is_opt_in_and_closes_on_failure():
     with pytest.raises(ValueError, match='R01a only'):
         oracle_lock_attribution_enabled({'case':'R01a', 'oracle_lock_attribution':1})
     probe = BoundedIngressLock()
-    io = NS(ingress=NS(lock=probe))
+    emit_probe = BoundedEmitLock()
+    io = NS(ingress=NS(lock=probe), _emit_lock=emit_probe)
     with pytest.raises(ValueError, match='reset failed'):
         with r01a_ingress_lock_capture(io):
             raise ValueError('reset failed')
     assert probe.report()['window']['end_ns'] is not None
+    assert emit_probe.report()['window']['end_ns'] is not None
+
+    class BrokenEmit(BoundedEmitLock):
+        def close_window(self): raise OSError('probe clock failure')
+    io._emit_lock = BrokenEmit()
+    with pytest.raises(ValueError, match='reset failed'):
+        with r01a_ingress_lock_capture(io):
+            raise ValueError('reset failed')
+    assert io._emit_lock._metadata_errors
 
 
 def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkeypatch):
     """Pump lỗi vẫn được báo; chỉ xuất probe khi mọi writer thật đã dừng."""
     import asyncio
     from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO, BoundedPhysicsWakeProbe
-    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock, BoundedEmitLock
 
     async def exercise(writer_alive):
         class Gate:
@@ -17234,6 +17244,8 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkey
             raise RuntimeError('oracle executor failed')
         io = TrainingWorkerIO.__new__(TrainingWorkerIO)
         io._lock_attribution = True
+        io._emit_lock = BoundedEmitLock()
+        io._emit_lock.open_window()
         io._physics_wake_probe = BoundedPhysicsWakeProbe()
         io._physics_wake_probe.open()
         io.safety = NS(local_training=Gate(), _local_training_timer_thread=Thread(),
@@ -17259,16 +17271,20 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkey
     report = tmp_path / 'ingress-lock-probe.json'
     assert report.exists()
     assert json.loads(report.read_text())['run_id'] == 'run'
+    emit_report = tmp_path / 'emit-lock-probe.json'
+    assert json.loads(emit_report.read_text())['session_id'] == 'session'
     scan_report = tmp_path / 'scan-split-probe.json'
     assert json.loads(scan_report.read_text())['invocation_id'] == 'inv'
     assert json.loads(scan_report.read_text())['records'] == []
     wake_report = tmp_path / 'physics-wake-probe.json'
     assert json.loads(wake_report.read_text())['session_id'] == 'session'
     report.unlink()
+    emit_report.unlink()
     scan_report.unlink()
     wake_report.unlink()
     errors = asyncio.run(exercise(True))
     assert not report.exists()
+    assert not emit_report.exists()
     assert not scan_report.exists()
     assert not wake_report.exists()
     assert 'ingress_lock_probe_not_drained_after_unclean_join' in errors
@@ -17282,7 +17298,7 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkey
     errors = asyncio.run(exercise(False))
     assert any('scan_split_probe_write:' in error for error in errors)
     assert not scan_report.exists()
-    for artifact in ('ingress-lock-probe.json', 'oracle-dispatch-probe.json', 'physics-wake-probe.json'):
+    for artifact in ('ingress-lock-probe.json', 'emit-lock-probe.json', 'oracle-dispatch-probe.json', 'physics-wake-probe.json'):
         (tmp_path / artifact).unlink()
     def fail_wake_write(path, data):
         if path.name == 'physics-wake-probe.json':
@@ -17293,6 +17309,18 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkey
     assert any('physics_wake_probe_write:' in error for error in errors)
     assert not wake_report.exists()
     assert scan_report.exists()
+    for artifact in ('ingress-lock-probe.json', 'emit-lock-probe.json',
+                     'oracle-dispatch-probe.json', 'scan-split-probe.json'):
+        (tmp_path / artifact).unlink()
+    def fail_emit_write(path, data):
+        if path.name == 'emit-lock-probe.json':
+            raise OSError('synthetic emit report failure')
+        return original_write(path, data)
+    monkeypatch.setattr(runner_module, 'write_record_once', fail_emit_write)
+    errors = asyncio.run(exercise(False))
+    assert any('emit_lock_probe_write:' in error for error in errors)
+    assert any('pump_join:' in error and 'oracle executor failed' in error for error in errors)
+    assert not emit_report.exists()
 
 
 @pytest.mark.parametrize('lock_attribution', [False, True])
@@ -18725,3 +18753,109 @@ def test_bounded_physics_wake_probe_metadata_failure_preserves_set():
     io._notify_physics_pair_waiter(7, 70)
     assert io._physics_pair_event.is_set()
     assert io._physics_wake_probe.metadata_error
+
+
+@pytest.mark.parametrize('oracle_probe', [False, True])
+def test_emit_lock_probe_records_actual_holder_and_waiter_with_identity(oracle_probe):
+    """Outer hold thật và wait bracket cùng RLock, không suy holder từ snapshot."""
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedEmitLock
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    rows = []
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None): rows.append((event, facts))
+        def sync(self): pass
+        def close(self): pass
+    queue = QueuedRunEvidence(Sink(), capacity=16)
+    worker = object.__new__(TrainingWorkerIO)
+    worker._emit_lock = BoundedEmitLock()
+    worker._event_sink_owner = queue
+    worker._oracle_lock_probe = threading.local()
+    worker.events = []
+    def sink(event, facts):
+        if event == 'HOLDER':
+            entered.set()
+            assert release.wait(1.)
+        queue.record(event, facts)
+    worker._event_sink = sink
+    worker._emit_lock.open_window()
+    holder = threading.Thread(target=lambda:worker._emit('HOLDER', {'iteration':87}))
+    def produce():
+        if oracle_probe:
+            worker._oracle_lock_probe.current = {}
+        worker._emit('PHYSICS_PAIR', {'iteration':88, 'stamp_ns':880000000,
+            'identity':[1, 2, 3], 'oracle_sha256':'a'*64, 'backend_sha256':'b'*64})
+        finished.set()
+    waiter = threading.Thread(target=produce)
+    holder.start()
+    assert entered.wait(1.)
+    waiter.start()
+    try:
+        assert not finished.wait(.02)
+    finally:
+        release.set()
+    holder.join(1.)
+    waiter.join(1.)
+    assert not holder.is_alive() and not waiter.is_alive()
+    worker._emit_lock.close_window()
+    queue.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    report = worker._emit_lock.report()
+    entries = [row for slot in report['threads'] for row in slot['rows']]
+    h = next(row for row in entries if row[4].get('event') == 'HOLDER')
+    w = next(row for row in entries if row[4].get('event') == 'PHYSICS_PAIR')
+    assert h[1] <= w[0] < h[6] <= w[1]
+    assert w[4]['iteration'] == 88 and w[4]['stamp_ns'] == 880000000
+    assert w[4]['identity'] == (1, 2, 3) and w[4]['oracle_sha256'] == 'a'*64
+    assert [name for name, _ in rows if name in ('HOLDER', 'PHYSICS_PAIR')] == [
+        'HOLDER', 'PHYSICS_PAIR']
+    assert all(slot['dropped'] == 0 for slot in report['threads'])
+
+
+def test_emit_lock_probe_nested_failed_try_overflow_and_exception():
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedEmitLock
+    lock = BoundedEmitLock()
+    lock._rows_per_slot = 1
+    lock.open_window()
+    attempted = []
+    with lock:
+        with lock:
+            thread = threading.Thread(target=lambda:attempted.append(lock.acquire(False)))
+            thread.start()
+            thread.join(1.)
+            assert not thread.is_alive()
+        assert attempted == [False]
+    try:
+        with lock:
+            raise ValueError('original failure')
+    except ValueError as error:
+        assert str(error) == 'original failure'
+    assert lock.acquire(False)
+    lock.release()
+    lock.close_window()
+    report = lock.report()
+    slot = next(slot for slot in report['threads'] if slot['tid'] == threading.get_native_id())
+    assert len(slot['rows']) == 1 and slot['rows'][0][5] == 1
+    assert slot['dropped'] == 2
+    assert len(report['threads']) == 1
+
+
+def test_emit_lock_probe_sink_failure_releases_lock_without_masking_error():
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedEmitLock
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = BoundedEmitLock()
+    io._event_sink_owner = None
+    io.events = []
+    def fail(_name, _facts):
+        raise ValueError('original sink error')
+    io._event_sink = fail
+    io._emit_lock.open_window()
+    with pytest.raises(ValueError, match='original sink error'):
+        io._emit('PHYSICS_PAIR', {'iteration':88})
+    acquired = []
+    def other_thread():
+        acquired.append(io._emit_lock.acquire(False))
+        if acquired[-1]: io._emit_lock.release()
+    thread = threading.Thread(target=other_thread)
+    thread.start()
+    thread.join(1.)
+    assert not thread.is_alive() and acquired == [True]
+    io._emit_lock.close_window()

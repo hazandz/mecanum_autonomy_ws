@@ -162,3 +162,48 @@ class BoundedIngressLock:
             'columns':['wait_started_ns','acquired_ns','wait_cpu_started_ns',
                 'wait_cpu_acquired_ns','callsite','nested_count','pre_release_ns','pre_release_cpu_ns'],
             'threads':[slot for slot in self._slots if slot['tid'] is not None]}
+
+
+class BoundedEmitLock(BoundedIngressLock):
+    """Đo outer hold của emit RLock trong cửa sổ R01a, không đổi FIFO evidence."""
+    def __init__(self):
+        super().__init__(slot_count=16, rows_per_slot=2048)
+
+    def __repr__(self):
+        return repr(self._raw)
+
+    def _frame_identity(self, frame):
+        try:
+            event = None
+            for _ in range(6):
+                if frame is None:
+                    break
+                name = frame.f_code.co_name
+                if name == 'observed_emit_lock':
+                    event = frame.f_locals.get('event')
+                elif name == '_emit':
+                    event = frame.f_locals.get('name', event)
+                    facts = frame.f_locals.get('facts')
+                    result = {'function':'_emit', 'event':event[:96] if isinstance(event, str) else 'UNKNOWN'}
+                    if isinstance(facts, dict):
+                        for key in ('iteration', 'stamp_ns', 'sample_sequence', 'source_stamp_ns'):
+                            value = facts.get(key)
+                            if type(value) is int:
+                                result[key] = value
+                        if event == 'PHYSICS_PAIR':
+                            identity = facts.get('identity')
+                            if (isinstance(identity, (list, tuple)) and len(identity) == 3
+                                    and all(type(value) is int for value in identity)):
+                                result['identity'] = tuple(identity)
+                            for key in ('oracle_sha256', 'backend_sha256'):
+                                value = facts.get(key)
+                                if isinstance(value, str) and len(value) == 64:
+                                    result[key] = value
+                    return result
+                elif name == 'retry_live_policy_cutoff_if_due':
+                    return {'function':name, 'event':'DIRECT_EVENT_SNAPSHOT'}
+                frame = frame.f_back
+            return {'function':'UNKNOWN', 'event':event[:96] if isinstance(event, str) else 'UNKNOWN'}
+        except Exception:
+            self._metadata_errors = True
+            return {'function':'UNKNOWN', 'event':'UNKNOWN'}

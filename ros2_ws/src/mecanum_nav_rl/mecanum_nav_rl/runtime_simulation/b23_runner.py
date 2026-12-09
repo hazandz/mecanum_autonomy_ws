@@ -1455,6 +1455,12 @@ def r01a_clock_catchup_capture(io):
 def r01a_ingress_lock_capture(io):
     """Giới hạn probe trong reset đầu, kể cả khi reset thất bại."""
     io.ingress.lock.open_window()
+    emit_probe = getattr(io, '_emit_lock', None)
+    if hasattr(emit_probe, 'open_window'):
+        try:
+            emit_probe.open_window()
+        except Exception:
+            emit_probe._metadata_errors = True
     wake_probe = getattr(io, '_physics_wake_probe', None)
     if wake_probe is not None:
         wake_probe.open()
@@ -1463,6 +1469,11 @@ def r01a_ingress_lock_capture(io):
     finally:
         if wake_probe is not None:
             wake_probe.close()
+        if hasattr(emit_probe, 'close_window'):
+            try:
+                emit_probe.close_window()
+            except Exception:
+                emit_probe._metadata_errors = True
         io.ingress.lock.close_window()
 
 
@@ -6456,7 +6467,11 @@ class TrainingWorkerIO:
         self.worker_executor_stop = threading.Event()
         self.worker_executor_thread = None
         self.worker_executor_error = None
-        self._emit_lock = threading.RLock()
+        if lock_attribution:
+            from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedEmitLock
+            self._emit_lock = BoundedEmitLock()
+        else:
+            self._emit_lock = threading.RLock()
         self.pump_task = None
         self.pump_error = None
         self.stop_requested = False
@@ -10009,6 +10024,20 @@ class TrainingWorkerIO:
                     report.update(run_id=self.descriptor['run_id'],
                         invocation_id=self.descriptor['invocation_id'])
                     write_record_once(Path(self.descriptor['run_root'])/'ingress-lock-probe.json', report)
+                    try:
+                        from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedEmitLock
+                        emit_probe = getattr(self, '_emit_lock', None)
+                        if not isinstance(emit_probe, BoundedEmitLock):
+                            raise RuntimeError('emit lock probe missing')
+                        emit_probe.close_window()
+                        emit_report = emit_probe.report()
+                        emit_report.update(schema='b23_emit_lock_probe/v1',
+                            run_id=self.descriptor['run_id'], invocation_id=self.descriptor['invocation_id'],
+                            session_id=self.descriptor['session_id'],
+                            overlap_semantics='known holder interval intersects acquire bracket; not proof of continuous blocking')
+                        write_record_once(Path(self.descriptor['run_root'])/'emit-lock-probe.json', emit_report)
+                    except Exception as error:
+                        errors.append('emit_lock_probe_write:' + repr(error))
                     wake_probe = getattr(self, '_physics_wake_probe', None)
                     if wake_probe is not None:
                         try:
