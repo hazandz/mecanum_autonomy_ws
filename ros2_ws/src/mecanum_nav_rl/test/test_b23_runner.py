@@ -469,7 +469,50 @@ def test_safety_executor_waits_for_ready_timer_instead_of_zero_timeout_polling(m
 
     TrainingWorkerIO._spin_safety_executor(worker)
 
-    assert calls == [0.001]
+    assert calls == [runner_module.SAFETY_EXECUTOR_WAIT_S]
+
+
+def test_safety_executor_idle_wait_preserves_ready_delivery_and_identity(monkeypatch):
+    """Mô phỏng wait-set đánh thức ngay khi callback thực sự ready."""
+    clock = {'ns': 0}
+    expected = [(25_000_000, 1, 101), (35_000_000, 2, 102), (45_000_000, 3, 103)]
+    delivered, timeouts = [], []
+
+    class Executor:
+        def __init__(self): self.pending = list(expected)
+        def spin_once(self, *, timeout_sec):
+            end = clock['ns'] + round(timeout_sec * 1_000_000_000)
+            if self.pending and self.pending[0][0] <= end:
+                when, sequence, identity = self.pending.pop(0)
+                clock['ns'] = max(clock['ns'], when)
+                delivered.append((sequence, identity, clock['ns']))
+                if not self.pending: worker.stop_requested = True
+                return
+            clock['ns'] = end
+            timeouts.append(end)
+
+    worker = NS(stop_requested=False, safety_executor_error=None,
+        safety_executor=Executor(), emit=lambda *_args: None)
+    monkeypatch.setattr(runner_module.time, 'sleep', lambda _seconds: None)
+    TrainingWorkerIO._spin_safety_executor(worker)
+    assert worker.safety_executor_error is None
+    assert delivered == [(seq, identity, at) for at, seq, identity in expected]
+    assert len(timeouts) <= 4
+
+
+def test_safety_executor_error_remains_latched(monkeypatch):
+    class Executor:
+        def spin_once(self, *, timeout_sec):
+            def handler():
+                raise ValueError('Safety fixture callback failure')
+            handler()
+    worker = NS(stop_requested=False, safety_executor_error=None,
+        safety_executor=Executor(), emit=lambda *_args: None, now=lambda: 1)
+    monkeypatch.setattr(runner_module.time, 'sleep', lambda _seconds: None)
+    TrainingWorkerIO._spin_safety_executor(worker)
+    assert isinstance(worker.safety_executor_error, ValueError)
+    assert str(worker.safety_executor_error) == 'Safety fixture callback failure'
+    assert worker.abort_requested == 'SAFETY_EXECUTOR_FAILED'
 
 
 def test_safety_executor_yields_briefly_after_dispatch(monkeypatch):
@@ -1696,7 +1739,7 @@ def test_worker_safety_timer_executor_runs_independently_and_joins():
     assert observed['main_thread'] == 'b23-worker-ingress-executor'
     assert observed['main_thread'] != observed['safety_thread']
     assert observed['main_timeout'] == runner_module.COORDINATOR_EXECUTOR_WAIT_S
-    assert observed['safety_timeout'] == 0.001
+    assert observed['safety_timeout'] == runner_module.SAFETY_EXECUTOR_WAIT_S
     assert observed['safety_shutdown_timeout'] == 1.0
     assert observed['context_shutdown'] is True
     assert observed['safety_liveness_started'] is True
