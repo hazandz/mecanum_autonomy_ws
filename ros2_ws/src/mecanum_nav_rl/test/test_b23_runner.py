@@ -1020,7 +1020,17 @@ def test_exact_ingress_executor_nodes_do_not_subscribe_to_sim_clock():
             and isinstance(keyword.value, ast.Name)
             and keyword.value.id == 'steady_ingress_params'
             for keyword in node.keywords)]
-    assert len(node_calls) == 3
+    assert {node.args[0].value for node in node_calls} == {
+        'b23_oracle_ingress', 'b23_backend_status_ingress',
+        'b23_receipt_ingress', 'b23_backend_control_client'}
+    coordinator = next(node for node in ast.walk(initializer)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == 'Node' and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value == 'b23_coordinator_ingress')
+    assert any(keyword.arg == 'parameter_overrides'
+        and isinstance(keyword.value, ast.Name) and keyword.value.id == 'base_params'
+        for keyword in coordinator.keywords)
     params = next(node for node in ast.walk(initializer)
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name)

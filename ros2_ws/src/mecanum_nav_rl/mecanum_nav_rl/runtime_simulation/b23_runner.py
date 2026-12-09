@@ -6565,7 +6565,7 @@ class TrainingWorkerIO:
             # admission, or cutoff rule.
             self.control_executor_node = Node(
                 'b23_backend_control_client', context=self.context,
-                parameter_overrides=base_params)
+                parameter_overrides=steady_ingress_params)
             self.nodes.append(self.control_executor_node)
             self.control_executor = SingleThreadedExecutor(context=self.context)
             self.control_executor.add_node(self.control_executor_node)
