@@ -6532,12 +6532,13 @@ class TrainingWorkerIO:
                     or (name == 'INGRESS_WIRE_RECEIVED'
                         and facts.get('topic') == '/mecanum/internal/ground_truth/odom'))):
             return self._event_sink(name, facts)
-        # Các dòng đo thời gian này không có consumer điều khiển hoặc nghiệm thu.
+        # Các dòng đo thời gian vẫn là evidence, không có consumer điều khiển.
         # Ghi qua queue để Safety và reset không đợi khóa _emit chung.
-        # Their order relative to other producers is the queue's enqueue order.
+        # Thứ tự giữa các producer theo thứ tự enqueue vào queue.
         if name in ('SAFETY_CALLBACK_QUEUE_DELAY_SNAPSHOT',
                     'SAFETY_TIMER_CALLBACK_SLOW', 'SAFETY_TIMER_OVERRUN',
-                    'SAFETY_STATE_PUBLICATION_SERIALIZATION_HOLD', 'RESET_PHYSICS_JOIN_PROFILE'):
+                    'SAFETY_STATE_PUBLICATION_SERIALIZATION_HOLD', 'RESET_PHYSICS_JOIN_PROFILE',
+                    'RESET_MEASUREMENT'):
             return self._event_sink(name, facts)
         # A native SAFE_STOP receipt revokes the currently open POLICY
         # admission. Keep the local selector from re-issuing that cached

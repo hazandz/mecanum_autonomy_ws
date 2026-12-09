@@ -17878,3 +17878,74 @@ def test_delayed_ingress_dispatch_does_not_capture_python_stacks(monkeypatch, to
         row = next(facts for event, facts in events if event == 'B23_EXACT_INGRESS_CALLBACK')
         assert row['physics_iteration'] == 42 and row['status_sequence'] == 77
         assert row['publication_sequence_number'] == 17
+
+
+def test_reset_measurement_evidence_does_not_wait_for_emit_lock(tmp_path):
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner = sink
+    io._event_sink = sink.record
+    io.events = []
+    completed = threading.Event()
+    errors = []
+    facts = {'iteration':60, 'stamp_ns':600_000_000, 'steady_ns':123456}
+    def produce():
+        try:
+            io._emit('RESET_MEASUREMENT', facts)
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            completed.set()
+    thread = threading.Thread(target=produce)
+    try:
+        with io._emit_lock:
+            thread.start()
+            returned_while_locked = completed.wait(.3)
+    finally:
+        thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+    assert returned_while_locked, 'measurement evidence delayed reset on unrelated emit lock'
+    assert not errors and io.events == []
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    assert [(row['event'], row['facts']) for row in rows] == [('RESET_MEASUREMENT', facts)]
+
+
+def test_reset_measurement_evidence_preserves_queue_failure(tmp_path):
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner = sink
+    io._event_sink = sink.record
+    io.events = []
+    sink._error = RuntimeError('synthetic writer failure')
+    try:
+        with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+            io._emit('RESET_MEASUREMENT', {'iteration':60})
+    finally:
+        with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+            sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+
+
+def test_reset_measurement_evidence_queue_capacity_fails_closed():
+    started, release = threading.Event(), threading.Event()
+    def write(*_args, **_kwargs):
+        started.set()
+        assert release.wait(2.)
+    sink = QueuedRunEvidence(NS(record=write), capacity=1)
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner = sink
+    io._event_sink = sink.record
+    io.events = []
+    try:
+        sink.record('first', {})
+        assert started.wait(1.)
+        sink.record('second', {})
+        with pytest.raises(RuntimeError, match='capacity exceeded'):
+            io._emit('RESET_MEASUREMENT', {'iteration':60})
+        assert sink.error is not None
+    finally:
+        release.set()
+        with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+            sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
