@@ -1075,3 +1075,35 @@ def test_async_reset_w1_first_failure_and_external_cancel(kind):
 
     asyncio.run(exercise())
     assert not services.calls and not pauses
+
+
+@pytest.mark.parametrize('outcome', ['raise', 'return'])
+def test_async_reset_sync_w1_invoked_before_monitor_scheduled(outcome):
+    """Callback W1 đồng bộ chạy ngay, trước monitor vừa tạo."""
+    import asyncio
+    clock, services, pauses = ResetStreamClock(), Services(), []
+    adapter, _ = async_reset_fixture(clock, services, pauses)
+    order = []
+
+    async def measured():
+        for sample in clock.stream(1, 300_000_000):
+            await asyncio.sleep(0)
+            yield sample
+        order.append('monitor')
+        await asyncio.Event().wait()
+
+    def w1():
+        order.append('w1')
+        if outcome == 'raise':
+            raise RuntimeError('sync W1')
+        return None
+
+    async def exercise():
+        with pytest.raises(RuntimeError if outcome == 'raise' else ValueError):
+            await adapter.execute_async(
+                target=ResetTarget(0, 0, .1, 0), measured_standstill=measured(),
+                applied_zero_receipt=w1, reset_emulator_and_buffers=lambda: None,
+                reset_deadline=clock.now()+15)
+
+    asyncio.run(exercise())
+    assert order[0] == 'w1'
