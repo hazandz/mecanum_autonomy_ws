@@ -147,6 +147,8 @@ class _MeasuredAdapterRLock:
         wait_ns = completed_ns - started_ns
         depth = getattr(self._local, 'depth', 0)
         if depth == 0:
+            self._local.pending_waits = None
+            self._local.wait_dropped = 0
             with self._owner_lock:
                 self._owner = threading.get_ident()
                 self._owner_started_ns = completed_ns
@@ -157,14 +159,21 @@ class _MeasuredAdapterRLock:
         if wait_ns >= self._threshold_ns:
             try:
                 caller = sys._getframe(1).f_code.co_name
-                self._emit('SAFETY_ADAPTER_LOCK_WAIT', {
+                facts = {
                     'caller': caller, 'started_ns': started_ns,
                     'completed_ns': completed_ns, 'wait_ns': wait_ns,
                     'thread_cpu_ns':time.thread_time_ns()-thread_cpu_started_ns,
                     'thread_name':threading.current_thread().name,
                     'thread_native_id':threading.get_native_id(),
                     'holder_at_wait':holder,
-                })
+                }
+                pending = self._local.pending_waits
+                if pending is None:
+                    pending = self._local.pending_waits = []
+                if len(pending) < 128:
+                    pending.append(facts)
+                else:
+                    self._local.wait_dropped += 1
             except BaseException:
                 # Diagnostic delivery cannot change the Safety decision path.
                 pass
@@ -191,6 +200,21 @@ class _MeasuredAdapterRLock:
                 self._owner = self._owner_started_ns = self._owner_caller = None
                 self._owner_thread_name = self._owner_native_id = None
         self._lock.release()
+        if depth == 0:
+            pending = self._local.pending_waits
+            dropped = self._local.wait_dropped
+            self._local.pending_waits = None
+            self._local.wait_dropped = 0
+            for facts in pending or ():
+                try:
+                    self._emit('SAFETY_ADAPTER_LOCK_WAIT', facts)
+                except BaseException:
+                    pass
+            if dropped:
+                try:
+                    self._emit('SAFETY_ADAPTER_LOCK_WAIT_DROPPED', {'count':dropped})
+                except BaseException:
+                    pass
         if hold is not None and hold['hold_ns'] >= self._threshold_ns:
             try:
                 self._emit('SAFETY_ADAPTER_LOCK_HOLD', hold)

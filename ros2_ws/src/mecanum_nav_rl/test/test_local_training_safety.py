@@ -1589,3 +1589,97 @@ def test_liveness_monitor_stack_capture_does_not_read_source_lines(monkeypatch):
     assert facts['observed_ns'] <= facts['capture_started_ns'] <= facts['capture_completed_ns']
     assert all(len(thread['stack']) <= 8 for thread in facts['executor_threads'])
     assert not node._local_training_liveness_thread.is_alive()
+
+
+def test_adapter_wait_diagnostic_does_not_hold_real_lock():
+    import threading
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import _MeasuredAdapterRLock
+    sink_entered, sink_release, second_entered = threading.Event(), threading.Event(), threading.Event()
+    records = []
+    def sink(name, facts):
+        records.append((threading.current_thread().name, name, facts))
+        if name == 'SAFETY_ADAPTER_LOCK_WAIT' and threading.current_thread().name == 'waiter':
+            sink_entered.set()
+            if not sink_release.wait(2): raise RuntimeError('sink timeout')
+    lock = _MeasuredAdapterRLock(threading.RLock(), emit=sink, threshold_ns=0)
+    def waiter():
+        with lock:
+            pass
+    def second():
+        with lock:
+            second_entered.set()
+    first = threading.Thread(target=waiter, name='waiter')
+    other = threading.Thread(target=second, name='second')
+    try:
+        first.start()
+        assert sink_entered.wait(1)
+        other.start()
+        progressed = second_entered.wait(.2)
+    finally:
+        sink_release.set()
+        first.join(2)
+        if other.ident is not None: other.join(2)
+    assert not first.is_alive() and not other.is_alive()
+    assert progressed
+    own = [name for thread_name, name, _ in records if thread_name == 'waiter']
+    assert own == ['SAFETY_ADAPTER_LOCK_WAIT', 'SAFETY_ADAPTER_LOCK_HOLD']
+
+
+def test_adapter_wait_staged_nested_order_overflow_and_root_exception():
+    import threading
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import _MeasuredAdapterRLock
+    events = []
+    lock = _MeasuredAdapterRLock(threading.RLock(), emit=lambda *item: events.append(item), threshold_ns=0)
+    with lock:
+        with lock:
+            assert events == []
+        assert events == []
+    assert [name for name, _ in events] == ['SAFETY_ADAPTER_LOCK_WAIT',
+        'SAFETY_ADAPTER_LOCK_WAIT', 'SAFETY_ADAPTER_LOCK_HOLD']
+    events.clear()
+    with lock:
+        for _ in range(132):
+            with lock:
+                pass
+    assert sum(name == 'SAFETY_ADAPTER_LOCK_WAIT' for name, _ in events) == 128
+    assert [facts['count'] for name, facts in events if name == 'SAFETY_ADAPTER_LOCK_WAIT_DROPPED'] == [5]
+    assert events[-1][0] == 'SAFETY_ADAPTER_LOCK_HOLD'
+    def broken_sink(*_args):
+        raise RuntimeError('sink error')
+    lock._emit = broken_sink
+    with pytest.raises(ValueError, match='original failure'):
+        with lock:
+            raise ValueError('original failure')
+    acquired = threading.Event()
+    def acquire_after_error():
+        with lock:
+            acquired.set()
+    thread = threading.Thread(target=acquire_after_error)
+    thread.start(); thread.join(1)
+    assert acquired.is_set() and not thread.is_alive()
+
+
+def test_adapter_wait_sink_does_not_block_real_stream_control(local_adapter):
+    import threading
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import _MeasuredAdapterRLock
+    adapter = local_adapter.adapter
+    entered, release, completed = threading.Event(), threading.Event(), threading.Event()
+    def sink(name, _facts):
+        if name == 'SAFETY_ADAPTER_LOCK_WAIT' and threading.current_thread().name == 'waiter':
+            entered.set()
+            if not release.wait(2): raise RuntimeError('test sink timeout')
+    adapter.lock = _MeasuredAdapterRLock(adapter.lock, emit=sink, threshold_ns=0)
+    first = threading.Thread(target=lambda: adapter.set_stream_enabled(False), name='waiter')
+    second = threading.Thread(target=lambda: (adapter.set_stream_enabled(True), completed.set()), name='second')
+    try:
+        first.start()
+        assert entered.wait(1)
+        second.start()
+        assert completed.wait(.2)
+        assert adapter.stream_enabled is True
+        assert adapter.policy_hold is True
+    finally:
+        release.set()
+        first.join(2)
+        if second.ident is not None: second.join(2)
+    assert not first.is_alive() and not second.is_alive()
