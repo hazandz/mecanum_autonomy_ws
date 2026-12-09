@@ -1156,13 +1156,31 @@ def ingress_receipt_snapshot(ingress):
         return tuple(ingress.receipts)
 
 
-def ingress_scan_snapshot(ingress):
+def ingress_scan_snapshot(ingress, *, _scan_probe=None):
     """Chụp lịch sử scan trong lock của callback ghi."""
     lock = getattr(ingress, 'lock', None)
     if lock is None:
         return tuple(ingress.scans.items())
+    if _scan_probe is not None:
+        _scan_split_mark(_scan_probe, 'snapshot_lock_started')
+        with lock:
+            _scan_split_mark(_scan_probe, 'snapshot_lock_acquired')
+            result = tuple(ingress.scans.items())
+            _scan_split_mark(_scan_probe, 'snapshot_copy_completed')
+        _scan_split_mark(_scan_probe, 'snapshot_lock_released')
+        return result
     with lock:
         return tuple(ingress.scans.items())
+
+
+def _scan_split_mark(record, name):
+    """Ghi mốc chẩn đoán vào bộ nhớ, không ảnh hưởng đường điều khiển."""
+    if record is None:
+        return
+    try:
+        record['marks'][name] = [time.monotonic_ns(), time.thread_time_ns()]
+    except Exception:
+        record['metadata_errors'] += 1
 
 
 def native_safe_stop_receive_ns(fields):
@@ -6156,6 +6174,8 @@ class TrainingWorkerIO:
         self._clock_catchup_probe = BoundedClockCatchupProbe() if clock_catchup_probe else None
         self._oracle_dispatch_records = []
         self._oracle_dispatch_dropped = 0
+        self._scan_split_records = []
+        self._scan_split_dropped = 0
         import rclpy
         from rclpy.context import Context
         from rclpy.node import Node
@@ -9735,6 +9755,15 @@ class TrainingWorkerIO:
                         'window':report['window'], 'max_callbacks':32,
                         'threshold_ns':50_000_000, 'dropped':getattr(self, '_oracle_dispatch_dropped', 0),
                         'records':getattr(self, '_oracle_dispatch_records', [])})
+                    try:
+                        write_record_once(Path(self.descriptor['run_root'])/'scan-split-probe.json', {
+                            'schema':'b23_scan_split_probe/v1',
+                            'run_id':self.descriptor['run_id'], 'invocation_id':self.descriptor['invocation_id'],
+                            'window':report['window'], 'max_records':64,
+                            'dropped':getattr(self, '_scan_split_dropped', 0),
+                            'records':getattr(self, '_scan_split_records', [])})
+                    except Exception as error:
+                        errors.append('scan_split_probe_write:' + repr(error))
                 except Exception as error:
                     errors.append('ingress_lock_probe_write:' + repr(error))
         clock_probe = getattr(self, '_clock_catchup_probe', None)
@@ -10045,13 +10074,21 @@ class TrainingWorkerIO:
                     self.emit('CONTACT_ABORT_ERROR', {'error': repr(error), 'steady_ns': self.now()})
 
     def fresh_reset_scan(self, *, now_ros_ns, now_steady_ns, at_or_before_ns=None,
-                         at_or_after_ns=None):
+                         at_or_after_ns=None, _scan_probe=None):
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
         from mecanum_nav_rl.simulation.local_training_io import validate_dual_clock_freshness
         if self.ingress.lifecycle is None:
             return None
         barrier = max(stamp_ns(self.ingress.lifecycle.barrier_stamp), self.ingress.scan_reset_stamp_ns)
-        for stamp, sample in reversed(ingress_scan_snapshot(self.ingress)):
+        if _scan_probe is not None:
+            _scan_split_mark(_scan_probe, 'snapshot_started')
+        if _scan_probe is None:
+            scans = ingress_scan_snapshot(self.ingress)
+        else:
+            scans = ingress_scan_snapshot(self.ingress, _scan_probe=_scan_probe)
+        if _scan_probe is not None:
+            _scan_split_mark(_scan_probe, 'snapshot_completed')
+        for stamp, sample in reversed(scans):
             if at_or_before_ns is not None and stamp > at_or_before_ns:
                 continue
             if at_or_after_ns is not None and stamp < at_or_after_ns:
@@ -10067,28 +10104,88 @@ class TrainingWorkerIO:
             return sample
         return None
 
-    def scan_clearance(self, *, now_ros_ns, now_steady_ns):
+    def scan_clearance(self, *, now_ros_ns, now_steady_ns, _scan_probe=None):
         from sensor_msgs.msg import LaserScan
         from rclpy.serialization import deserialize_message
         from rclpy.time import Time
         from mecanum_nav_rl.simulation.local_training_io import validate_dual_clock_freshness
-        saved = self.fresh_reset_scan(now_ros_ns=now_ros_ns, now_steady_ns=now_steady_ns)
+        if _scan_probe is not None:
+            _scan_split_mark(_scan_probe, 'fresh_started')
+        if _scan_probe is None:
+            saved = self.fresh_reset_scan(now_ros_ns=now_ros_ns, now_steady_ns=now_steady_ns)
+        else:
+            saved = self.fresh_reset_scan(now_ros_ns=now_ros_ns, now_steady_ns=now_steady_ns,
+                _scan_probe=_scan_probe)
+            _scan_split_mark(_scan_probe, 'fresh_completed')
         if saved is None:
             raise RuntimeError('reset has no fresh post-barrier scan for clearance')
+        if _scan_probe is not None:
+            try:
+                _scan_probe['scan_stamp_ns'] = saved.stamp_ns
+                _scan_probe['scan_received_steady_ns'] = saved.received_steady_ns
+            except Exception:
+                _scan_probe['metadata_errors'] += 1
         validate_dual_clock_freshness(source_ros_ns=saved.stamp_ns, now_ros_ns=now_ros_ns,
             receive_steady_ns=saved.received_steady_ns, now_steady_ns=now_steady_ns,
             max_age_ns=self.ingress.profile['scan_max_age_ms'] * 1_000_000)
+        if _scan_probe is not None:
+            _scan_split_mark(_scan_probe, 'deserialize_started')
         scan = deserialize_message(saved.message_bytes, LaserScan)
+        if _scan_probe is not None:
+            _scan_split_mark(_scan_probe, 'deserialize_completed')
+            _scan_split_mark(_scan_probe, 'tf_started')
         transform = self.safety._tf_buffer.lookup_transform('base_link', 'lidar_frame', Time())
+        if _scan_probe is not None:
+            _scan_split_mark(_scan_probe, 'tf_lookup_completed')
         t, q = transform.transform.translation, transform.transform.rotation
         expected = self.asset['sensor']['extrinsic_xyz_m']
         if (any(abs(a - b) > 1e-9 for a, b in zip((t.x, t.y, t.z), expected))
                 or any(abs(value) > 1e-9 for value in (q.x, q.y, q.z)) or abs(abs(q.w) - 1.) > 1e-9):
             raise RuntimeError('reset scan transform differs from asset')
+        if _scan_probe is not None:
+            _scan_split_mark(_scan_probe, 'tf_validated')
+            _scan_split_mark(_scan_probe, 'geometry_started')
         points = ((t.x + (scan.range_max if value == math.inf else value) * math.cos(scan.angle_min + i * scan.angle_increment),
                    t.y + (scan.range_max if value == math.inf else value) * math.sin(scan.angle_min + i * scan.angle_increment))
                   for i, value in enumerate(scan.ranges))
-        return min(math.hypot(x, y) for x, y in points) - self.ingress.profile['robot_bounding_radius_m']
+        result = min(math.hypot(x, y) for x, y in points) - self.ingress.profile['robot_bounding_radius_m']
+        if _scan_probe is not None:
+            _scan_split_mark(_scan_probe, 'geometry_completed')
+        return result
+
+    def _reset_scan_clearance(self, pair):
+        """Đo giai đoạn scan chỉ trong cửa sổ probe của reset đầu."""
+        scan_probe = None
+        if getattr(self, '_lock_attribution', False):
+            try:
+                window = getattr(getattr(self.ingress, 'lock', None), '_window', None)
+                if (isinstance(window, dict) and window.get('end_ns') is None
+                        and time.monotonic_ns() < window['deadline_ns']):
+                    if len(self._scan_split_records) < 64:
+                        scan_probe = {'iteration':pair.iteration, 'stamp_ns':pair.stamp_ns,
+                            'thread_native_id':threading.get_native_id(),
+                            'marks':{}, 'metadata_errors':0, 'success':False}
+                    else:
+                        self._scan_split_dropped += 1
+            except Exception:
+                self._scan_split_dropped += 1
+        if scan_probe is None:
+            clearance = self.scan_clearance(now_ros_ns=self.ros_now(), now_steady_ns=self.now())
+        else:
+            _scan_split_mark(scan_probe, 'clocks_started')
+            try:
+                scan_ros_now, scan_steady_now = self.ros_now(), self.now()
+                _scan_split_mark(scan_probe, 'clocks_completed')
+                clearance = self.scan_clearance(now_ros_ns=scan_ros_now, now_steady_ns=scan_steady_now,
+                    _scan_probe=scan_probe)
+                scan_probe['success'] = True
+            finally:
+                _scan_split_mark(scan_probe, 'clearance_finished')
+                try:
+                    self._scan_split_records.append(scan_probe)
+                except Exception:
+                    self._scan_split_dropped += 1
+        return clearance
 
     async def measurements(self, *, deadline_ns, after_iteration):
         from nav_msgs.msg import Odometry
@@ -10150,7 +10247,7 @@ class TrainingWorkerIO:
             pose, twist = oracle.pose.pose, oracle.twist.twist
             roll, pitch, yaw = quaternion_rpy(pose.orientation)
             decode_completed_ns = self.now()
-            clearance = self.scan_clearance(now_ros_ns=self.ros_now(), now_steady_ns=self.now())
+            clearance = self._reset_scan_clearance(pair)
             clearance_completed_ns = self.now()
             sample = ResetMeasurement(pair.iteration, pair.stamp_ns, pose.position.x, pose.position.y,
                 pose.position.z, roll, pitch, yaw, (twist.linear.x, twist.linear.y, twist.linear.z),

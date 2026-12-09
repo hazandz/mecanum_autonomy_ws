@@ -16858,7 +16858,7 @@ def test_r01a_ingress_lock_capture_is_opt_in_and_closes_on_failure():
     assert probe.report()['window']['end_ns'] is not None
 
 
-def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path):
+def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkeypatch):
     """Pump lỗi vẫn được báo; chỉ xuất probe khi mọi writer thật đã dừng."""
     import asyncio
     from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
@@ -16905,10 +16905,25 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path):
     report = tmp_path / 'ingress-lock-probe.json'
     assert report.exists()
     assert json.loads(report.read_text())['run_id'] == 'run'
+    scan_report = tmp_path / 'scan-split-probe.json'
+    assert json.loads(scan_report.read_text())['invocation_id'] == 'inv'
+    assert json.loads(scan_report.read_text())['records'] == []
     report.unlink()
+    scan_report.unlink()
     errors = asyncio.run(exercise(True))
     assert not report.exists()
+    assert not scan_report.exists()
     assert 'ingress_lock_probe_not_drained_after_unclean_join' in errors
+    (tmp_path / 'oracle-dispatch-probe.json').unlink()
+    original_write = runner_module.write_record_once
+    def fail_scan_write(path, data):
+        if path.name == 'scan-split-probe.json':
+            raise OSError('synthetic scan report failure')
+        return original_write(path, data)
+    monkeypatch.setattr(runner_module, 'write_record_once', fail_scan_write)
+    errors = asyncio.run(exercise(False))
+    assert any('scan_split_probe_write:' in error for error in errors)
+    assert not scan_report.exists()
 
 
 @pytest.mark.parametrize('lock_attribution', [False, True])
@@ -18129,3 +18144,90 @@ def test_admission_lock_timing_evidence_does_not_wait_for_emit_lock(tmp_path, mo
     facts = next(row['facts'] for row in rows if row['event']=='INGRESS_LOCK_TIMING')
     assert facts['section']=='admission_publication' and facts['identity']==identity
     assert facts['lock_wait_ns']==100_000 and facts['lock_hold_ns']==6_000_000
+
+
+def test_scan_split_production_clearance_identity_failures_and_cap(monkeypatch):
+    from collections import OrderedDict
+    from sensor_msgs.msg import LaserScan
+    from rclpy.serialization import serialize_message
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import ReceivedScan
+
+    class WindowLock:
+        def __init__(self):
+            self.raw = threading.RLock()
+            self.attempt = threading.Event()
+            self._window = {'start_ns':time.monotonic_ns(),
+                'deadline_ns':time.monotonic_ns()+10_000_000_000, 'end_ns':None}
+        def __enter__(self): self.attempt.set(); self.raw.acquire(); return self
+        def __exit__(self, *_args): self.raw.release()
+    now = time.monotonic_ns()
+    scan = LaserScan()
+    scan.range_min, scan.range_max = .1, 12.
+    scan.angle_min, scan.angle_increment = -2.35, .0094
+    scan.ranges = [2.0] * 500
+    saved = ReceivedScan(900_000_000, now, serialize_message(scan))
+    io = object.__new__(TrainingWorkerIO)
+    io._lock_attribution = True
+    io._scan_split_records, io._scan_split_dropped = [], 0
+    io.ingress = NS(lock=WindowLock(), scans=OrderedDict([(saved.stamp_ns, saved)]),
+        lifecycle=NS(barrier_stamp=NS(sec=0,nanosec=0)), scan_reset_stamp_ns=0,
+        profile={'scan_max_age_ms':250, 'robot_bounding_radius_m':.18})
+    io.now, io.ros_now = lambda: now + 1_000_000, lambda: 1_000_000_000
+    tf = NS(transform=NS(translation=NS(x=0.,y=0.,z=.14),rotation=NS(x=0.,y=0.,z=0.,w=1.)))
+    io.safety = NS(_tf_buffer=NS(lookup_transform=lambda *_args:tf))
+    io.asset = {'sensor':{'extrinsic_xyz_m':[0.,0.,.14]}}
+    pair = NS(iteration=61, stamp_ns=610_000_000)
+    actual = io._reset_scan_clearance(pair)
+    assert actual == pytest.approx(1.82, abs=1e-6)
+    record = io._scan_split_records[-1]
+    assert (record['iteration'], record['stamp_ns']) == (61, 610_000_000)
+    assert record['thread_native_id'] == threading.get_native_id()
+    assert (record['scan_stamp_ns'], record['scan_received_steady_ns']) == (saved.stamp_ns, now)
+    assert record['success'] and record['metadata_errors']==0
+    marks = record['marks']
+    names = ('clocks_started','clocks_completed','fresh_started','snapshot_started',
+        'snapshot_lock_started','snapshot_lock_acquired','snapshot_copy_completed',
+        'snapshot_lock_released','snapshot_completed','fresh_completed','deserialize_started','deserialize_completed',
+        'tf_started','tf_lookup_completed','tf_validated','geometry_started','geometry_completed','clearance_finished')
+    assert all(marks[a][0] <= marks[b][0] and marks[a][1] <= marks[b][1]
+        for a,b in zip(names,names[1:]))
+    io.now = lambda: now + 1_000_000_000
+    with pytest.raises(RuntimeError, match='no fresh post-barrier scan'):
+        io._reset_scan_clearance(pair)
+    assert not io._scan_split_records[-1]['success']
+    io.now = lambda: now + 1_000_000
+    io.safety._tf_buffer.lookup_transform = lambda *_: (_ for _ in ()).throw(RuntimeError('TF missing'))
+    with pytest.raises(RuntimeError, match='TF missing'):
+        io._reset_scan_clearance(pair)
+    assert not io._scan_split_records[-1]['success']
+    assert 'tf_started' in io._scan_split_records[-1]['marks']
+    assert 'tf_validated' not in io._scan_split_records[-1]['marks']
+    io.safety._tf_buffer.lookup_transform = lambda *_:tf
+    io._scan_split_records = [record] * 64
+    assert io._reset_scan_clearance(pair) == pytest.approx(actual)
+    assert len(io._scan_split_records)==64 and io._scan_split_dropped==1
+    io._lock_attribution = False
+    assert io._reset_scan_clearance(pair) == pytest.approx(actual)
+    assert len(io._scan_split_records)==64 and io._scan_split_dropped==1
+    io._lock_attribution = True
+    io._scan_split_records = []
+    io.ingress.lock.attempt.clear()
+    io.ingress.lock.raw.acquire()
+    results = []
+    thread = threading.Thread(target=lambda: results.append(io._reset_scan_clearance(pair)))
+    try:
+        thread.start()
+        assert io.ingress.lock.attempt.wait(1.)
+    finally:
+        io.ingress.lock.raw.release()
+        thread.join(2.)
+    assert results == [pytest.approx(actual)]
+    contended = io._scan_split_records[-1]
+    assert contended['thread_native_id'] == thread.native_id
+    assert contended['marks']['snapshot_lock_started'][0] <= contended['marks']['snapshot_lock_acquired'][0]
+    io._scan_split_records = []
+    monkeypatch.setattr(runner_module.time, 'thread_time_ns',
+        lambda: (_ for _ in ()).throw(RuntimeError('observer clock failed')))
+    assert io._reset_scan_clearance(pair) == pytest.approx(actual)
+    assert io._scan_split_records[-1]['success']
+    assert io._scan_split_records[-1]['metadata_errors'] > 0
