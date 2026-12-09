@@ -902,11 +902,12 @@ class LocalTrainingIngress:
             received_steady_ns=None):
         if not isinstance(msg, SimulationContactState):
             self._fail('backend state type mismatch')
-        with self._timed_ingress_lock('backend_status', {
-                'status_sequence':int(msg.status_sequence),
-                'physics_iteration':int(msg.physics_iteration),
-                'stamp_ns':stamp_ns(msg.header.stamp)}):
-            raw = serialize_message(msg)
+        lock_identity = {'status_sequence':int(msg.status_sequence),
+            'physics_iteration':int(msg.physics_iteration),
+            'stamp_ns':stamp_ns(msg.header.stamp)}
+        # CDR chỉ đọc message đầu vào; giữ mọi xác thực/state dưới khóa.
+        raw = serialize_message(msg)
+        with self._timed_ingress_lock('backend_status', lock_identity):
             received = self.now() if received_steady_ns is None else received_steady_ns
             if type(received) is not int or received < 0 or received > self.now():
                 self._fail('backend receive timestamp is invalid')

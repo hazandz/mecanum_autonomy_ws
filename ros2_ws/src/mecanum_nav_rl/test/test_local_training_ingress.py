@@ -2758,3 +2758,115 @@ def test_oracle_serializer_failure_does_not_mutate_ingress(source, monkeypatch):
     assert not source.ingress.physics_pairs
     assert not source.ingress._oracles
     assert not source.sent
+
+
+def test_backend_serialization_does_not_hold_oracle_ingress_lock(source, monkeypatch):
+    """Chuẩn bị CDR chậm không được giữ khóa physics."""
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    f = source
+    backend = f.backend(iteration=1, sequence=1)
+    oracle = f.gt()
+    received = f.clock.steady
+    entered, release, oracle_done = threading.Event(), threading.Event(), threading.Event()
+    serialized = []
+    errors = []
+    serialize = module.serialize_message
+    def intercepted_serialize(value):
+        if value is backend:
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError('backend serializer release timed out')
+        raw = serialize(value)
+        if value is backend:
+            serialized.append(raw)
+        return raw
+    def backend_callback():
+        try:
+            f.ingress.on_backend(backend, received_steady_ns=received)
+        except BaseException as error:
+            errors.append(error)
+    def oracle_callback():
+        try:
+            f.ingress.on_ground_truth(oracle)
+            oracle_done.set()
+        except BaseException as error:
+            errors.append(error)
+    monkeypatch.setattr(module, 'serialize_message', intercepted_serialize)
+    backend_thread = threading.Thread(target=backend_callback, daemon=True)
+    oracle_thread = threading.Thread(target=oracle_callback, daemon=True)
+    backend_thread.start()
+    try:
+        assert entered.wait(1)
+        oracle_thread.start()
+        assert oracle_done.wait(0.1), 'backend serializer giữ khóa physics'
+    finally:
+        release.set()
+        backend_thread.join(1)
+        if oracle_thread.ident is not None:
+            oracle_thread.join(1)
+    assert not backend_thread.is_alive() and not oracle_thread.is_alive() and not errors
+    assert len(serialized) == 1 and len(f.ingress.physics_pairs) == 1
+    assert f.ingress.physics_pairs[0].backend_bytes == serialized[0]
+    assert f.ingress.physics_pairs[0].backend_received_steady_ns == received
+    assert f.ingress.backend_state == backend and f.ingress.backend_state is not backend
+
+
+def test_backend_duplicate_does_not_prepare_new_snapshot(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    f = source
+    message = f.backend(iteration=1, sequence=1)
+    f.ingress.on_backend(message)
+    original_state = f.ingress.backend_state
+    same_bytes = f.ingress._last_status_bytes
+    def fixed_serialize(value):
+        assert value is message
+        return same_bytes
+    original_deepcopy = module.copy.deepcopy
+    def reject_snapshot(value, *args, **kwargs):
+        if value is message:
+            raise AssertionError('DDS duplicate không được copy snapshot mới')
+        return original_deepcopy(value, *args, **kwargs)
+    monkeypatch.setattr(module, 'serialize_message', fixed_serialize)
+    monkeypatch.setattr(module.copy, 'deepcopy', reject_snapshot)
+    f.ingress.on_backend(message)
+    assert f.ingress.backend_state is original_state
+    assert f.ingress.fault is None
+
+
+def test_backend_lifecycle_revalidated_after_serialization(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    f = source
+    backend = f.backend(iteration=1, sequence=1)
+    entered, release = threading.Event(), threading.Event()
+    errors = []
+    original = module.serialize_message
+    def blocked_serialize(value):
+        if value is backend:
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError('backend serializer release timed out')
+        return original(value)
+    def produce():
+        try:
+            f.ingress.on_backend(backend)
+        except BaseException as error:
+            errors.append(error)
+    monkeypatch.setattr(module, 'serialize_message', blocked_serialize)
+    thread = threading.Thread(target=produce, daemon=True)
+    thread.start()
+    try:
+        assert entered.wait(1)
+        life = copy.deepcopy(f.life)
+        life.sequence += 1
+        life.episode_generation += 1
+        life.barrier_stamp = stamp(f.clock.ros)
+        f.ingress.bind_lifecycle(life)
+    finally:
+        release.set()
+        thread.join(1)
+    assert not thread.is_alive() and not errors
+    assert any(event == 'BACKEND_OLD_CONTEXT' for event, _ in f.events)
+    assert not f.ingress.physics_pairs
