@@ -2870,3 +2870,106 @@ def test_backend_lifecycle_revalidated_after_serialization(source, monkeypatch):
     assert not thread.is_alive() and not errors
     assert any(event == 'BACKEND_OLD_CONTEXT' for event, _ in f.events)
     assert not f.ingress.physics_pairs
+
+
+def test_receipt_serialization_does_not_hold_oracle_ingress_lock(source, monkeypatch):
+    """Serializer receipt chậm không được chặn oracle trên khóa chung."""
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    f = source
+    receipt = f.receipt(1)
+    oracle = f.gt()
+    received = f.clock.steady
+    entered, release, oracle_done = threading.Event(), threading.Event(), threading.Event()
+    serialized, errors = [], []
+    original = module.serialize_message
+    def blocked_serialize(value):
+        if value is receipt:
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError('receipt serializer release timed out')
+        raw = original(value)
+        if value is receipt:
+            serialized.append(raw)
+        return raw
+    def produce_receipt():
+        try:
+            f.ingress.on_receipt(receipt, received_ns=received)
+        except BaseException as error:
+            errors.append(error)
+    def produce_oracle():
+        try:
+            f.ingress.on_ground_truth(oracle)
+            oracle_done.set()
+        except BaseException as error:
+            errors.append(error)
+    monkeypatch.setattr(module, 'serialize_message', blocked_serialize)
+    receipt_thread = threading.Thread(target=produce_receipt, daemon=True)
+    oracle_thread = threading.Thread(target=produce_oracle, daemon=True)
+    receipt_thread.start()
+    try:
+        assert entered.wait(1)
+        oracle_thread.start()
+        assert oracle_done.wait(0.1), 'receipt serializer giữ khóa physics'
+    finally:
+        release.set()
+        receipt_thread.join(1)
+        if oracle_thread.ident is not None:
+            oracle_thread.join(1)
+    assert not receipt_thread.is_alive() and not oracle_thread.is_alive() and not errors
+    assert len(serialized) == 1
+    assert f.ingress._receipt_bytes[receipt.final_publish_sequence] == serialized[0]
+    assert f.ingress.receipts[-1].received_steady_ns == received
+
+
+def test_receipt_serializer_failure_does_not_mutate_ingress(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    receipt = source.receipt(1)
+    def fail_serialize(value):
+        if value is receipt:
+            raise RuntimeError('receipt serialization failed')
+        raise AssertionError('unexpected serialization')
+    monkeypatch.setattr(module, 'serialize_message', fail_serialize)
+    with pytest.raises(RuntimeError, match='receipt serialization failed'):
+        source.ingress.on_receipt(receipt)
+    assert not source.ingress.receipts and not source.ingress._receipt_bytes
+    assert source.ingress._last_receipt_sequence == 0
+
+
+def test_receipt_lifecycle_revalidated_after_serialization(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
+
+    f = source
+    receipt = f.receipt(1)
+    entered, release = threading.Event(), threading.Event()
+    errors = []
+    original = module.serialize_message
+    def blocked_serialize(value):
+        if value is receipt:
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError('receipt serializer release timed out')
+        return original(value)
+    def produce():
+        try:
+            f.ingress.on_receipt(receipt)
+        except BaseException as error:
+            errors.append(error)
+    monkeypatch.setattr(module, 'serialize_message', blocked_serialize)
+    thread = threading.Thread(target=produce, daemon=True)
+    thread.start()
+    try:
+        assert entered.wait(1)
+        life = copy.deepcopy(f.life)
+        life.sequence += 1
+        life.episode_generation += 1
+        life.barrier_stamp = stamp(f.clock.ros)
+        f.ingress.bind_lifecycle(life)
+    finally:
+        release.set()
+        thread.join(1)
+    assert not thread.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], ValueError)
+    assert 'receipt publication source/order/context mismatch' in str(errors[0])
+    assert not f.ingress.receipts and not f.ingress._receipt_bytes

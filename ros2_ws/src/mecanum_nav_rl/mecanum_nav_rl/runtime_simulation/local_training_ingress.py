@@ -1117,12 +1117,13 @@ class LocalTrainingIngress:
         if not isinstance(msg, FinalIssuedCommandReceipt):
             self._fail('receipt generated type mismatch')
         deferred_events = []
-        with self._timed_ingress_lock('receipt', {
-                'final_publish_sequence':int(msg.final_publish_sequence),
-                'source':int(msg.source), 'source_sequence':int(msg.sequence),
-                'step_index':int(msg.step_index),
-                'transition_id':str(msg.transition_id)}):
-            raw = serialize_message(msg)
+        lock_identity = {'final_publish_sequence':int(msg.final_publish_sequence),
+            'source':int(msg.source), 'source_sequence':int(msg.sequence),
+            'step_index':int(msg.step_index),
+            'transition_id':str(msg.transition_id)}
+        # Chỉ chuẩn bị CDR đầu vào; thứ tự và kiểm tra state giữ dưới khóa.
+        raw = serialize_message(msg)
+        with self._timed_ingress_lock('receipt', lock_identity):
             if msg.final_publish_sequence in self._receipt_bytes:
                 if self._receipt_bytes[msg.final_publish_sequence] != raw:
                     self._fail('receipt same publication key changed bytes')
