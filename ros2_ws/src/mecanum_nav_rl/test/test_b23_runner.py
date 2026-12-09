@@ -1695,7 +1695,7 @@ def test_worker_safety_timer_executor_runs_independently_and_joins():
     assert observed['safety_thread'] == 'b23-safety-steady-executor'
     assert observed['main_thread'] == 'b23-worker-ingress-executor'
     assert observed['main_thread'] != observed['safety_thread']
-    assert observed['main_timeout'] == runner_module.WORKER_EXECUTOR_WAIT_S
+    assert observed['main_timeout'] == runner_module.COORDINATOR_EXECUTOR_WAIT_S
     assert observed['safety_timeout'] == 0.001
     assert observed['safety_shutdown_timeout'] == 1.0
     assert observed['context_shutdown'] is True
@@ -7999,6 +7999,67 @@ def test_worker_executor_spin_runs_until_owned_stop_and_propagates_failure():
     with pytest.raises(RuntimeError, match='worker executor fake failure'):
         spin_worker_executor_until_stopped(FailedExecutor(), threading.Event(),
             yield_fn=lambda _duration: None)
+
+
+def test_worker_executor_idle_wait_preserves_ready_delivery_and_identity():
+    """Wait-set đánh thức callback ngay khi ready, kể cả giữa hai timeout."""
+    from rclpy.executors import TimeoutException
+    worker = object.__new__(TrainingWorkerIO)
+    worker.worker_executor_stop = threading.Event()
+    worker.worker_executor_error = None
+    clock = {'ns': 0}
+    expected = [(25_000_000, 1, 101), (35_000_000, 2, 102), (45_000_000, 3, 103)]
+    delivered, timeouts = [], []
+
+    class Handler:
+        def __init__(self, row): self.row = row
+        def __call__(self):
+            delivered.append((self.row[1], self.row[2], clock['ns']))
+            if len(delivered) == len(expected): worker.worker_executor_stop.set()
+        def exception(self): return None
+        def result(self): return None
+
+    class Executor:
+        def __init__(self): self.pending = list(expected)
+        def wait_for_ready_callbacks(self, *, timeout_sec):
+            end = clock['ns'] + round(timeout_sec * 1_000_000_000)
+            if self.pending and self.pending[0][0] <= end:
+                row = self.pending.pop(0)
+                clock['ns'] = max(clock['ns'], row[0])
+                return Handler(row), None, None
+            clock['ns'] = end
+            timeouts.append(end)
+            raise TimeoutException()
+
+    worker.executor = Executor()
+    worker._spin_worker_executor()
+    assert worker.worker_executor_error is None
+    assert delivered == [(sequence, identity, at) for at, sequence, identity in expected]
+    assert len(timeouts) <= 4
+    assert runner_module.WORKER_EXECUTOR_WAIT_S == .002
+
+
+@pytest.mark.parametrize('failure_site', ['wait', 'handler'])
+def test_worker_executor_failure_remains_latched(failure_site):
+    worker = object.__new__(TrainingWorkerIO)
+    worker.worker_executor_stop = threading.Event()
+    worker.worker_executor_error = None
+    worker.emit = lambda *_: None
+    worker.now = lambda: 1
+
+    class Executor:
+        def wait_for_ready_callbacks(self, *, timeout_sec):
+            if failure_site == 'wait':
+                raise ValueError('worker fixture failure')
+            class Handler:
+                def __call__(self): raise ValueError('worker fixture failure')
+            return Handler(), None, None
+
+    worker.executor = Executor()
+    worker._spin_worker_executor()
+    assert isinstance(worker.worker_executor_error, ValueError)
+    assert str(worker.worker_executor_error) == 'worker fixture failure'
+    assert worker.abort_requested == 'WORKER_EXECUTOR_FAILED'
 
 
 def test_backend_status_executor_drains_ready_application_rows_in_bounded_batches():

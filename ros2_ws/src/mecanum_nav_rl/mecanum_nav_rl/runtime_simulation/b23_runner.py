@@ -5945,6 +5945,8 @@ def instrument_executor_waits(executor, *, now_ns=time.monotonic_ns,
 WORKER_CALLBACK_BATCH_BUDGET_NS = 2_000_000
 WORKER_CALLBACK_BATCH_MAX = 64
 WORKER_EXECUTOR_WAIT_S = 0.002
+# Wait-set vẫn đánh thức khi ready; giá trị này không phải sleep cố định.
+COORDINATOR_EXECUTOR_WAIT_S = 0.010
 BACKEND_STATUS_EXECUTOR_WAIT_S = 0.010
 _B23_EXECUTOR_DISPATCH = threading.local()
 
@@ -7827,7 +7829,8 @@ class TrainingWorkerIO:
 
     def _spin_worker_executor(self):
         try:
-            spin_worker_executor_until_stopped(self.executor, self.worker_executor_stop)
+            spin_worker_executor_until_stopped(self.executor, self.worker_executor_stop,
+                timeout_s=COORDINATOR_EXECUTOR_WAIT_S)
             if not self.worker_executor_stop.is_set():
                 raise RuntimeError('LOCAL_TRAINING worker executor stopped unexpectedly')
         except BaseException as error:
