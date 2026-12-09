@@ -936,3 +936,142 @@ def test_measurement_validator_trace_records_success_and_preserves_failure():
     adapter._validation_trace = lambda *_args: (_ for _ in ()).throw(RuntimeError('trace failed'))
     with pytest.raises(ValueError, match='shape/iteration'):
         adapter._validate_async_sample_traced(bad, after_steady_s=0)
+
+
+@pytest.mark.parametrize('w1_failure', ['error', 'timeout', 'invalid_result'])
+def test_async_reset_surfaces_monitor_failure_before_pending_w1_error(w1_failure):
+    """Giữ lỗi tail đầu tiên và chờ W1 kết thúc trong deadline gốc."""
+    import asyncio
+    clock, services, pauses = ResetStreamClock(), Services(), []
+    adapter, _ = async_reset_fixture(clock, services, pauses)
+    async def exercise():
+        w1_started, invalid_sent, w1_finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        async def measured():
+            for sample in clock.stream(1, 300_000_000):
+                await asyncio.sleep(0)
+                yield sample
+            await w1_started.wait()
+            sample = next(clock.stream(22, 510_000_000))
+            invalid_sent.set()
+            yield replace(sample, receive_steady_ns=clock.ns-200_000_001)
+        async def delayed_zero():
+            w1_started.set()
+            try:
+                await invalid_sent.wait()
+                if w1_failure == 'timeout':
+                    await asyncio.Event().wait()
+                await asyncio.sleep(.03)
+                if w1_failure == 'invalid_result':
+                    return None
+                raise RuntimeError('later native fault flags=4')
+            finally:
+                w1_finished.set()
+        with pytest.raises(ValueError, match='receive freshness') as failure:
+            await asyncio.wait_for(adapter.execute_async(
+                target=ResetTarget(0,0,.1,0), measured_standstill=measured(),
+                applied_zero_receipt=delayed_zero, reset_emulator_and_buffers=lambda:None,
+                reset_deadline=clock.now()+15, stop_deadline=clock.now()+.26), timeout=.2)
+        assert w1_finished.is_set()
+        if w1_failure != 'invalid_result':
+            expected = 'later native fault flags=4' if w1_failure == 'error' else 'TimeoutError'
+            assert any(expected in note for note in failure.value.__notes__)
+            seen = set()
+            current = failure.value
+            while current is not None and id(current) not in seen:
+                seen.add(id(current))
+                assert 'later native fault flags=4' not in str(current)
+                assert not isinstance(current, asyncio.TimeoutError)
+                current = current.__cause__ or current.__context__
+    asyncio.run(exercise())
+    assert not services.calls and not pauses
+
+
+def test_async_reset_first_w1_error_wins_over_monitor_error_same_turn(monkeypatch):
+    """Hai lỗi gần nhau giữ thứ tự ghi nhận ở callback thực thi trước."""
+    import asyncio
+    clock, services, pauses = ResetStreamClock(), Services(), []
+    adapter, _ = async_reset_fixture(clock, services, pauses)
+    async def exercise():
+        release_monitor = asyncio.Event()
+        monitor_failed = asyncio.Event()
+        original_await = LocalTrainingResetAdapter._await_bounded
+
+        def trace(sample, start, end, success):
+            if not success:
+                monitor_failed.set()
+
+        adapter._validation_trace = trace
+
+        async def gated_await(self, invoke, **kwargs):
+            try:
+                return await original_await(self, invoke, **kwargs)
+            except RuntimeError:
+                if kwargs['phase'] == 'W1 acquisition':
+                    await asyncio.wait_for(monitor_failed.wait(), timeout=.1)
+                raise
+
+        monkeypatch.setattr(LocalTrainingResetAdapter, '_await_bounded', gated_await)
+
+        async def measured():
+            for sample in clock.stream(1, 300_000_000):
+                await asyncio.sleep(0)
+                yield sample
+            await release_monitor.wait()
+            sample = next(clock.stream(22, 510_000_000))
+            yield replace(sample, receive_steady_ns=clock.ns-200_000_001)
+
+        async def w1():
+            release_monitor.set()
+            raise RuntimeError('first W1 failure')
+
+        with pytest.raises(RuntimeError, match='first W1 failure'):
+            await adapter.execute_async(
+                target=ResetTarget(0, 0, .1, 0), measured_standstill=measured(),
+                applied_zero_receipt=w1, reset_emulator_and_buffers=lambda: None,
+                reset_deadline=clock.now()+15)
+        assert monitor_failed.is_set()
+
+    asyncio.run(exercise())
+    assert not services.calls and not pauses
+
+
+@pytest.mark.parametrize('kind', ['sync', 'async', 'cancel'])
+def test_async_reset_w1_first_failure_and_external_cancel(kind):
+    """Lỗi W1 quan sát trước và hủy từ ngoài giữ nguyên semantics."""
+    import asyncio
+    clock, services, pauses = ResetStreamClock(), Services(), []
+    adapter, _ = async_reset_fixture(clock, services, pauses)
+
+    async def exercise():
+        entered = asyncio.Event()
+
+        async def measured():
+            for sample in clock.stream(1, 300_000_000):
+                await asyncio.sleep(0)
+                yield sample
+            await asyncio.Event().wait()
+
+        def sync_w1():
+            raise RuntimeError('first W1 failure')
+
+        async def async_w1():
+            entered.set()
+            if kind == 'cancel':
+                await asyncio.Event().wait()
+            raise RuntimeError('first W1 failure')
+
+        task = asyncio.create_task(adapter.execute_async(
+            target=ResetTarget(0, 0, .1, 0), measured_standstill=measured(),
+            applied_zero_receipt=sync_w1 if kind == 'sync' else async_w1,
+            reset_emulator_and_buffers=lambda: None, reset_deadline=clock.now()+15))
+        if kind == 'cancel':
+            await entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(RuntimeError, match='first W1 failure'):
+                await task
+
+    asyncio.run(exercise())
+    assert not services.calls and not pauses

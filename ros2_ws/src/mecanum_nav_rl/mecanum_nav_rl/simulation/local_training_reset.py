@@ -807,6 +807,7 @@ class LocalTrainingResetAdapter:
         window = list(measured)
         changed = asyncio.Event()
         monitor_error = []
+        first_failure = []
         braking_origin = (braking_start_stamp_ns if braking_start_stamp_ns is not None
                           else measured[0].stamp_ns)
 
@@ -840,14 +841,41 @@ class LocalTrainingResetAdapter:
                 return
             except BaseException as error:
                 monitor_error.append(error)
+                if not isinstance(error, asyncio.CancelledError) and not first_failure:
+                    first_failure.append(error)
                 changed.set()
 
         monitor_task = asyncio.create_task(monitor_standstill_tail(),
             name='b23-reset-standstill-freshness-monitor')
         try:
             if callable(applied_zero_receipt):
-                applied_zero_receipt = await self._await_bounded(applied_zero_receipt,
-                    deadline=stop_end, cap_s=5., phase='W1 acquisition')
+                import inspect
+                async def acquire_w1():
+                    try:
+                        value = applied_zero_receipt()
+                        return await value if inspect.isawaitable(value) else value
+                    except asyncio.CancelledError:
+                        raise
+                    except BaseException as error:
+                        if not first_failure:
+                            first_failure.append(error)
+                        raise
+                w1_error = None
+                try:
+                    applied_zero_receipt = await self._await_bounded(acquire_w1,
+                        deadline=stop_end, cap_s=5., phase='W1 acquisition')
+                except asyncio.CancelledError:
+                    raise
+                except BaseException as error:
+                    w1_error = error
+                if w1_error is not None:
+                    if first_failure and first_failure[0] is not w1_error:
+                        first_failure[0].add_note(
+                            f'W1 secondary error: {type(w1_error).__name__}: {w1_error}')
+                        raise first_failure[0]
+                    raise w1_error
+            if monitor_error:
+                raise monitor_error[0]
             self._validate_applied_zero_receipt(applied_zero_receipt)
             while True:
                 if monitor_error:
