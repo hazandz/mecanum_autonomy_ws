@@ -17715,3 +17715,95 @@ def test_clock_probe_deferred_fifo_keeps_original_receive_and_expiry():
         worker._deliver_future_ground_truth_after_clock()
     assert delivered == [('a', b'a', 1), ('b', b'b', 2)]
     assert len(worker._clock_catchup_probe.deferred_rows) == 2
+
+
+def test_reset_join_profile_does_not_wait_for_emit_lock(tmp_path):
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    worker = object.__new__(TrainingWorkerIO)
+    worker._emit_lock = threading.RLock()
+    worker._event_sink_owner = sink
+    worker._event_sink = sink.record
+    worker.emit = worker._emit
+    worker.events = []
+    worker.now = time.monotonic_ns
+    worker.deadline_ns = time.monotonic_ns() + 5_000_000_000
+    worker.check = lambda **_kwargs: None
+    pair = NS(iteration=57)
+    completed = threading.Event()
+    results = []
+    errors = []
+
+    def run():
+        try:
+            results.append(asyncio.run(worker.until(lambda: pair, deadline_ns=worker.deadline_ns,
+                phase='fresh reset physics pair')))
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            completed.set()
+
+    thread = threading.Thread(target=run)
+    try:
+        with worker._emit_lock:
+            thread.start()
+            returned_while_locked = completed.wait(.3)
+    finally:
+        thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+    assert returned_while_locked, 'join profile delayed the selected physics pair'
+    assert not errors and results == [pair] and worker.events == []
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    profile = next(row['facts'] for row in rows if row['event'] == 'RESET_PHYSICS_JOIN_PROFILE')
+    assert profile['iteration'] == 57 and profile['polls'] == 1
+    assert profile['started_ns'] <= profile['completed_ns']
+
+
+def test_reset_join_profile_preserves_queue_failure(tmp_path):
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    worker = object.__new__(TrainingWorkerIO)
+    worker._emit_lock = threading.RLock()
+    worker._event_sink_owner = sink
+    worker._event_sink = sink.record
+    worker.emit = worker._emit
+    worker.now = time.monotonic_ns
+    worker.deadline_ns = time.monotonic_ns() + 5_000_000_000
+    worker.check = lambda **_kwargs: None
+    sink._error = RuntimeError('synthetic writer failure')
+    try:
+        with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+            asyncio.run(worker.until(lambda: NS(iteration=57), deadline_ns=worker.deadline_ns,
+                phase='fresh reset physics pair'))
+    finally:
+        with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+            sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+
+
+def test_reset_join_profile_queue_capacity_fails_closed():
+    started = threading.Event()
+    release = threading.Event()
+
+    def write(*_args, **_kwargs):
+        started.set()
+        assert release.wait(2.)
+
+    sink = QueuedRunEvidence(NS(record=write), capacity=1)
+    worker = object.__new__(TrainingWorkerIO)
+    worker._emit_lock = threading.RLock()
+    worker._event_sink_owner = sink
+    worker._event_sink = sink.record
+    worker.emit = worker._emit
+    worker.now = time.monotonic_ns
+    worker.deadline_ns = time.monotonic_ns() + 5_000_000_000
+    worker.check = lambda **_kwargs: None
+    try:
+        sink.record('first', {})
+        assert started.wait(1.)
+        sink.record('second', {})
+        with pytest.raises(RuntimeError, match='capacity exceeded'):
+            asyncio.run(worker.until(lambda: NS(iteration=57), deadline_ns=worker.deadline_ns,
+                phase='fresh reset physics pair'))
+        assert sink.error is not None
+    finally:
+        release.set()
+        with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+            sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
