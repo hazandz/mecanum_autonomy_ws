@@ -3161,3 +3161,25 @@ def test_reset_scan_view_changed_fallback_is_bounded(source, monkeypatch):
     assert result.stamp_ns == f.clock.ros and len(calls) == 1
     assert all('view_changed_lock_' + stage in probe['marks']
         for stage in ('started', 'acquired', 'released'))
+
+
+@pytest.mark.parametrize('backend_first', [False, True])
+def test_wake_probe_records_actual_physics_pair_retain_before_notify(source, backend_first):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedPhysicsWakeProbe
+    f = source
+    probe = BoundedPhysicsWakeProbe()
+    probe.open()
+    f.ingress._physics_wake_probe = probe
+    f.ingress.physics_pair_ready_callback = lambda iteration, stamp_ns: probe.record('notify', iteration, stamp_ns)
+    backend = f.backend(iteration=1, sequence=1)
+    if backend_first:
+        f.ingress.on_backend(backend)
+        f.ingress.on_ground_truth(f.gt())
+    else:
+        f.ingress.on_ground_truth(f.gt())
+        f.ingress.on_backend(backend)
+    rows = list(probe.channels['MainThread']['rows'])
+    assert [row['stage'] for row in rows] == ['retained', 'notify']
+    assert rows[0]['iteration'] == rows[1]['iteration'] == 1
+    assert rows[0]['stamp_ns'] == rows[1]['stamp_ns'] == f.clock.ros
+    assert rows[0]['mono_ns'] <= rows[1]['mono_ns']

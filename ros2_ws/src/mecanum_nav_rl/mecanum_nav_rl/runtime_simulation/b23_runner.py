@@ -1455,10 +1455,71 @@ def r01a_clock_catchup_capture(io):
 def r01a_ingress_lock_capture(io):
     """Giới hạn probe trong reset đầu, kể cả khi reset thất bại."""
     io.ingress.lock.open_window()
+    wake_probe = getattr(io, '_physics_wake_probe', None)
+    if wake_probe is not None:
+        wake_probe.open()
     try:
         yield
     finally:
+        if wake_probe is not None:
+            wake_probe.close()
         io.ingress.lock.close_window()
+
+
+class BoundedPhysicsWakeProbe:
+    """Ba writer đã biết, buffer giới hạn; chỉ đọc sau khi writer đã join."""
+    def __init__(self, capacity=4096):
+        self.capacity = capacity
+        self.channels = {name: {'tid': None, 'rows': deque(maxlen=capacity), 'dropped': 0}
+            for name in ('b23-oracle-ingress', 'b23-backend-status-ingress', 'MainThread')}
+        self.start_ns = self.end_ns = self.deadline_ns = None
+        self.unknown_writer = False
+        self.metadata_error = False
+
+    def open(self):
+        try:
+            self.start_ns = time.monotonic_ns()
+            self.deadline_ns = self.start_ns + 3_000_000_000
+        except Exception:
+            self.metadata_error = True
+
+    def close(self):
+        try:
+            if self.end_ns is None and self.deadline_ns is not None:
+                self.end_ns = min(time.monotonic_ns(), self.deadline_ns)
+        except Exception:
+            self.metadata_error = True
+            self.end_ns = self.start_ns
+
+    def record(self, stage, iteration=None, stamp_ns=None, **facts):
+        try:
+            if self.start_ns is None or self.end_ns is not None:
+                return
+            now = time.monotonic_ns()
+            if now >= self.deadline_ns:
+                return
+            name = threading.current_thread().name
+            slot = self.channels.get(name)
+            tid = threading.get_native_id()
+            if slot is None or (slot['tid'] is not None and slot['tid'] != tid):
+                self.unknown_writer = True
+                return
+            slot['tid'] = tid
+            if len(slot['rows']) >= self.capacity:
+                slot['dropped'] += 1
+            slot['rows'].append({'stage':stage, 'mono_ns':now,
+                'thread_cpu_ns':time.thread_time_ns(), 'tid':tid,
+                'iteration':iteration, 'stamp_ns':stamp_ns, **facts})
+        except Exception:
+            self.metadata_error = True
+
+    def active(self):
+        try:
+            return (self.start_ns is not None and self.end_ns is None
+                and time.monotonic_ns() < self.deadline_ns)
+        except Exception:
+            self.metadata_error = True
+            return False
 
 
 async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None, **kwargs):
@@ -6171,6 +6232,7 @@ class TrainingWorkerIO:
     def __init__(self, descriptor, document, asset_manifest, emit, *, lock_attribution=False,
                  clock_catchup_probe=False):
         self._lock_attribution = lock_attribution
+        self._physics_wake_probe = BoundedPhysicsWakeProbe() if lock_attribution else None
         self._clock_catchup_probe = BoundedClockCatchupProbe() if clock_catchup_probe else None
         self._oracle_dispatch_records = []
         self._oracle_dispatch_dropped = 0
@@ -6364,6 +6426,7 @@ class TrainingWorkerIO:
                 emit=emit_ingress_evidence, now_ros_ns=self.ros_now, lock_attribution=lock_attribution)
             if lock_attribution:
                 self.ingress._producer_timing_owner = self._event_sink_owner
+                self.ingress._physics_wake_probe = self._physics_wake_probe
             self.ingress.application_ready_callback = self._notify_backend_application_waiter
             self.ingress.physics_pair_ready_callback = self._notify_physics_pair_waiter
             self.final.ingress = self.ingress
@@ -8126,6 +8189,10 @@ class TrainingWorkerIO:
                 stage_end = self.now()
                 predicate_ns += stage_end - stage_start
                 polls += 1
+                probe = getattr(self, '_physics_wake_probe', None)
+                if probe is not None:
+                    probe.record('predicate', getattr(value, 'iteration', None),
+                        getattr(value, 'stamp_ns', None), poll=polls, wait_group=profile_start)
             if value:
                 if self.now() >= deadline_ns:
                     raise TimeoutError(phase + ': observation completed late')
@@ -8148,10 +8215,22 @@ class TrainingWorkerIO:
                 else:
                     import asyncio
                     timed_out = False
+                    wait_outcome = 'event'
+                    probe = getattr(self, '_physics_wake_probe', None)
+                    if probe is not None:
+                        probe.record('wait_start', poll=polls, wait_group=profile_start)
                     try:
                         await asyncio.wait_for(pair_event.wait(), timeout=duration)
                     except asyncio.TimeoutError:
                         timed_out = True
+                        wait_outcome = 'timeout'
+                    except BaseException:
+                        wait_outcome = 'exception_or_cancel'
+                        raise
+                    finally:
+                        if probe is not None:
+                            probe.record('wait_resume', poll=polls, outcome=wait_outcome,
+                                wait_group=profile_start)
                     trace = getattr(self, '_reset_wake_trace_state', None)
                     if trace is not None and trace['wait_remaining'] > 0:
                         wake_completed_ns = self.now()
@@ -8185,6 +8264,20 @@ class TrainingWorkerIO:
     def _notify_physics_pair_waiter(self, iteration, stamp_ns):
         """Wake the reset waiter only after a real physics pair was retained."""
         if not getattr(self, '_physics_pair_waiters', 0):
+            return
+        probe = getattr(self, '_physics_wake_probe', None)
+        if probe is not None and probe.active():
+            probe.record('notify_entry', iteration, stamp_ns)
+            set_event = self._physics_pair_event.set
+            def set_with_probe():
+                probe.record('loop_set_entry', iteration, stamp_ns)
+                set_event()
+                probe.record('loop_set_return', iteration, stamp_ns)
+            probe.record('enqueue_entry', iteration, stamp_ns)
+            try:
+                self._policy_input_loop.call_soon_threadsafe(set_with_probe)
+            finally:
+                probe.record('enqueue_return', iteration, stamp_ns)
             return
         trace = getattr(self, '_reset_wake_trace_state', None)
         wake_id = None
@@ -9749,6 +9842,24 @@ class TrainingWorkerIO:
                     report.update(run_id=self.descriptor['run_id'],
                         invocation_id=self.descriptor['invocation_id'])
                     write_record_once(Path(self.descriptor['run_root'])/'ingress-lock-probe.json', report)
+                    wake_probe = getattr(self, '_physics_wake_probe', None)
+                    if wake_probe is not None:
+                        try:
+                            wake_probe.close()
+                            write_record_once(Path(self.descriptor['run_root'])/'physics-wake-probe.json', {
+                                'schema':'b23_physics_wake_probe/v1',
+                                'run_id':self.descriptor['run_id'],
+                                'invocation_id':self.descriptor['invocation_id'],
+                                'session_id':self.descriptor['session_id'],
+                                'window':{'start_ns':wake_probe.start_ns, 'end_ns':wake_probe.end_ns,
+                                    'deadline_ns':wake_probe.deadline_ns},
+                                'capacity_per_writer':wake_probe.capacity,
+                                'unknown_writer':wake_probe.unknown_writer,
+                                'metadata_error':wake_probe.metadata_error,
+                                'channels':{name: {**slot, 'rows':list(slot['rows'])}
+                                    for name, slot in wake_probe.channels.items()}})
+                        except Exception as error:
+                            errors.append('physics_wake_probe_write:' + repr(error))
                     write_record_once(Path(self.descriptor['run_root'])/'oracle-dispatch-probe.json', {
                         'schema':'b23_oracle_dispatch_probe/v1',
                         'run_id':self.descriptor['run_id'], 'invocation_id':self.descriptor['invocation_id'],

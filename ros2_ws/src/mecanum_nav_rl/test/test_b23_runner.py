@@ -16861,7 +16861,7 @@ def test_r01a_ingress_lock_capture_is_opt_in_and_closes_on_failure():
 def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkeypatch):
     """Pump lỗi vẫn được báo; chỉ xuất probe khi mọi writer thật đã dừng."""
     import asyncio
-    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO, BoundedPhysicsWakeProbe
     from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
 
     async def exercise(writer_alive):
@@ -16882,6 +16882,8 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkey
             raise RuntimeError('oracle executor failed')
         io = TrainingWorkerIO.__new__(TrainingWorkerIO)
         io._lock_attribution = True
+        io._physics_wake_probe = BoundedPhysicsWakeProbe()
+        io._physics_wake_probe.open()
         io.safety = NS(local_training=Gate(), _local_training_timer_thread=Thread(),
             _local_training_cutoff_retry_threads=set(),
             _stop_local_training_periodic_timer=lambda: None)
@@ -16895,7 +16897,7 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkey
         io.close_context = lambda: []
         io._stop_worker_executor_thread = lambda **kwargs: True
         io.emit = lambda *args: None
-        io.descriptor = {'run_id':'run', 'invocation_id':'inv', 'run_root':str(tmp_path)}
+        io.descriptor = {'run_id':'run', 'invocation_id':'inv', 'session_id':'session', 'run_root':str(tmp_path)}
         result = await io.stop(deadline_ns=1_000_000_000)
         assert not result
         assert any('pump_join:' in error and 'oracle executor failed' in error for error in io.cleanup_errors)
@@ -16908,11 +16910,15 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkey
     scan_report = tmp_path / 'scan-split-probe.json'
     assert json.loads(scan_report.read_text())['invocation_id'] == 'inv'
     assert json.loads(scan_report.read_text())['records'] == []
+    wake_report = tmp_path / 'physics-wake-probe.json'
+    assert json.loads(wake_report.read_text())['session_id'] == 'session'
     report.unlink()
     scan_report.unlink()
+    wake_report.unlink()
     errors = asyncio.run(exercise(True))
     assert not report.exists()
     assert not scan_report.exists()
+    assert not wake_report.exists()
     assert 'ingress_lock_probe_not_drained_after_unclean_join' in errors
     (tmp_path / 'oracle-dispatch-probe.json').unlink()
     original_write = runner_module.write_record_once
@@ -16924,6 +16930,17 @@ def test_probe_drain_after_failed_pump_only_when_writers_joined(tmp_path, monkey
     errors = asyncio.run(exercise(False))
     assert any('scan_split_probe_write:' in error for error in errors)
     assert not scan_report.exists()
+    for artifact in ('ingress-lock-probe.json', 'oracle-dispatch-probe.json', 'physics-wake-probe.json'):
+        (tmp_path / artifact).unlink()
+    def fail_wake_write(path, data):
+        if path.name == 'physics-wake-probe.json':
+            raise OSError('synthetic wake report failure')
+        return original_write(path, data)
+    monkeypatch.setattr(runner_module, 'write_record_once', fail_wake_write)
+    errors = asyncio.run(exercise(False))
+    assert any('physics_wake_probe_write:' in error for error in errors)
+    assert not wake_report.exists()
+    assert scan_report.exists()
 
 
 @pytest.mark.parametrize('lock_attribution', [False, True])
@@ -18231,3 +18248,123 @@ def test_scan_split_production_clearance_identity_failures_and_cap(monkeypatch):
     assert io._reset_scan_clearance(pair) == pytest.approx(actual)
     assert io._scan_split_records[-1]['success']
     assert io._scan_split_records[-1]['metadata_errors'] > 0
+
+
+def test_bounded_physics_wake_probe_real_wait_and_closed_callback():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedPhysicsWakeProbe
+    async def exercise():
+        io = object.__new__(TrainingWorkerIO)
+        io.now = time.monotonic_ns
+        io.pause = asyncio.sleep
+        io.deadline_ns = io.now() + 1_000_000_000
+        io.check = lambda **_: None
+        io.emit = lambda *_: None
+        io._physics_pair_event = asyncio.Event()
+        io._physics_wake_probe = BoundedPhysicsWakeProbe(capacity=32)
+        io._physics_wake_probe.open()
+        callbacks = []
+        loop = asyncio.get_running_loop()
+        io._policy_input_loop = NS(call_soon_threadsafe=lambda callback: callbacks.append(callback))
+        retained = []
+        task = asyncio.create_task(io.until(lambda: retained[0] if retained else None,
+            deadline_ns=io.deadline_ns, phase='fresh reset physics pair'))
+        await asyncio.sleep(0)
+        pair = NS(iteration=4, stamp_ns=40)
+        def produce():
+            retained.append(pair)
+            io._physics_wake_probe.record('retained', pair.iteration, pair.stamp_ns)
+            io._notify_physics_pair_waiter(pair.iteration, pair.stamp_ns)
+        thread = threading.Thread(target=produce, name='b23-oracle-ingress')
+        thread.start(); thread.join(1)
+        assert not thread.is_alive() and len(callbacks) == 1
+        callbacks.pop()()
+        assert await task is pair
+        channels = io._physics_wake_probe.channels
+        oracle = channels['b23-oracle-ingress']['rows']
+        assert [x['stage'] for x in oracle] == ['retained','notify_entry','enqueue_entry','enqueue_return']
+        assert all(x['iteration'] == 4 and x['stamp_ns'] == 40 for x in oracle)
+        loop_rows = channels['MainThread']['rows']
+        assert {'wait_start','wait_resume','loop_set_entry','loop_set_return','predicate'} <= {x['stage'] for x in loop_rows}
+        io._physics_pair_event.clear()
+        io._physics_pair_waiters = 1
+        io._notify_physics_pair_waiter(5, 50)
+        assert len(callbacks) == 1
+        queued_event = io._physics_pair_event
+        io._physics_pair_event = asyncio.Event()
+        io._physics_wake_probe.close()
+        count = sum(len(v['rows']) for v in channels.values())
+        callbacks.pop()()
+        assert queued_event.is_set() and not io._physics_pair_event.is_set()
+        assert count == sum(len(v['rows']) for v in channels.values())
+    asyncio.run(exercise())
+
+
+def test_bounded_physics_wake_probe_capacity_and_cancel():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedPhysicsWakeProbe
+    async def exercise():
+        io = object.__new__(TrainingWorkerIO)
+        io.now = time.monotonic_ns; io.pause = asyncio.sleep
+        io.deadline_ns = io.now() + 1_000_000_000
+        io.check = lambda **_: None; io.emit = lambda *_: None
+        io._physics_pair_event = asyncio.Event()
+        io._physics_wake_probe = BoundedPhysicsWakeProbe(capacity=3)
+        io._physics_wake_probe.open()
+        task = asyncio.create_task(io.until(lambda: None, deadline_ns=io.deadline_ns,
+            phase='fresh reset physics pair'))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError): await task
+        rows = io._physics_wake_probe.channels['MainThread']['rows']
+        assert any(x.get('outcome') == 'exception_or_cancel' for x in rows)
+        for _ in range(8): io._physics_wake_probe.record('overflow')
+        assert len(rows) == 3 and io._physics_wake_probe.channels['MainThread']['dropped'] > 0
+        assert all(row['stage'] == 'overflow' for row in rows)
+        assert io._physics_pair_waiters == 0
+    asyncio.run(exercise())
+
+
+def test_bounded_physics_wake_probe_distinguishes_blocked_enqueue_from_delayed_loop():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedPhysicsWakeProbe
+    io = object.__new__(TrainingWorkerIO)
+    io._physics_pair_waiters = 1
+    io._physics_pair_event = threading.Event()
+    io._physics_wake_probe = BoundedPhysicsWakeProbe()
+    io._physics_wake_probe.open()
+    entered, release = threading.Event(), threading.Event()
+    callbacks = []
+    def blocked_enqueue(callback):
+        entered.set()
+        if not release.wait(1): raise RuntimeError('test enqueue timeout')
+        callbacks.append(callback)
+    io._policy_input_loop = NS(call_soon_threadsafe=blocked_enqueue)
+    thread = threading.Thread(target=lambda: io._notify_physics_pair_waiter(7, 70),
+        name='b23-oracle-ingress')
+    try:
+        thread.start()
+        assert entered.wait(1)
+        rows = io._physics_wake_probe.channels['b23-oracle-ingress']['rows']
+        assert [x['stage'] for x in rows] == ['notify_entry','enqueue_entry']
+    finally:
+        release.set(); thread.join(1)
+    assert not thread.is_alive()
+    assert rows[-1]['stage'] == 'enqueue_return'
+    assert not io._physics_pair_event.is_set()
+    callbacks[0]()
+    assert io._physics_pair_event.is_set()
+    loop_rows = io._physics_wake_probe.channels['MainThread']['rows']
+    assert [x['stage'] for x in loop_rows] == ['loop_set_entry','loop_set_return']
+    assert rows[-1]['mono_ns'] <= loop_rows[0]['mono_ns']
+
+
+def test_bounded_physics_wake_probe_metadata_failure_preserves_set():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedPhysicsWakeProbe
+    io = object.__new__(TrainingWorkerIO)
+    io._physics_pair_waiters = 1
+    io._physics_pair_event = threading.Event()
+    io._physics_wake_probe = BoundedPhysicsWakeProbe()
+    io._physics_wake_probe.open()
+    io._physics_wake_probe.deadline_ns = None
+    io._policy_input_loop = NS(call_soon_threadsafe=lambda cb: cb())
+    io._notify_physics_pair_waiter(7, 70)
+    assert io._physics_pair_event.is_set()
+    assert io._physics_wake_probe.metadata_error

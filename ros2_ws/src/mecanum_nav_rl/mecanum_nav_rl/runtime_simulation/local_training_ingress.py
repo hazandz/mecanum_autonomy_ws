@@ -1054,6 +1054,9 @@ class LocalTrainingIngress:
         finally:
             _producer_span_end(timing_owner, timing_start, 'physics_retain',
                 iteration=int(pair.iteration), stamp_ns=int(stamp))
+        wake_probe = getattr(self, '_physics_wake_probe', None)
+        if wake_probe is not None:
+            wake_probe.record('retained', int(pair.iteration), int(stamp))
         trace = getattr(self, '_reset_pair_trace_state', None)
         retained_ns = None
         if trace is not None and trace['remaining'] > 0:
