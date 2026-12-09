@@ -17372,3 +17372,94 @@ def test_oracle_executor_yields_after_two_nonempty_batches_and_when_idle(monkeyp
         yield_fn=lambda seconds: yields.append((len(callbacks), seconds)),
         max_nonempty_batches_per_yield=2)
     assert yields == [(2, 0), (3, 0)]
+
+
+@pytest.mark.parametrize('replacement', [False, True])
+@pytest.mark.parametrize('reply', [True, False])
+def test_cleanup_does_not_restart_failed_training_pump_for_control_ack(replacement, reply):
+    """ACK giả nhưng session/control production thật; giữ lỗi oracle gốc."""
+    import asyncio
+    import concurrent.futures
+    from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
+    from mecanum_nav_rl.runtime_simulation.local_training_ports import LocalTrainingBackendControlPort
+    from mecanum_nav_rl.runtime_simulation.local_training_coordinator import BackendSessionIdentity, BackendControlSession
+
+    async def exercise():
+        timers = []
+        requests = []
+        class Client:
+            def call_async(self, request):
+                requests.append(request)
+                future = concurrent.futures.Future()
+                if reply:
+                    answer = Control.Response()
+                    answer.schema_version = answer.RESPONSE_SCHEMA_VERSION
+                    answer.backend_instance_id = request.expected_backend_instance_id
+                    answer.request_sequence = request.request_sequence
+                    answer.result = answer.RESULT_APPLIED
+                    answer.reason_code = answer.REASON_NONE
+                    answer.binding_revision = request.expected_binding_revision + 1
+                    answer.applied_binding_revision = answer.binding_revision
+                    answer.applied_physics_iteration = 100
+                    answer.applied_sim_stamp.sec = 1
+                    timer = threading.Timer(0.01, future.set_result, args=(answer,))
+                    timers.append(timer)
+                    timer.start()
+                return future
+        class Gate:
+            def set_policy_hold(self, value): pass
+            def set_stream_enabled(self, value): pass
+        class Ingress:
+            def inhibit(self): pass
+            def pause_admission_publication(self): pass
+        events = []
+        def session(backend):
+            return BackendControlSession(LocalTrainingBackendControlPort(Client()),
+                BackendSessionIdentity('session', 'a'*64, 'b'*64, 7, backend),
+                emit=lambda name, facts: events.append((name, facts)))
+        io = TrainingWorkerIO.__new__(TrainingWorkerIO)
+        io.now = time.monotonic_ns
+        io.pause = asyncio.sleep
+        io.emit = lambda name, facts: events.append((name, facts))
+        io.safety = NS(local_training=Gate())
+        io.ingress = Ingress()
+        io.subscriptions = []
+        io.calls = []
+        io.control = session(8)
+        io._r07b_cleanup_control = session(9) if replacement else None
+        io.stop_requested = False
+        io.pump_error = None
+        io.safety_executor_error = None
+        io.worker_executor_error = None
+        io.oracle_executor_error = ValueError('exact oracle join gap')
+        io._stop_worker_executor_thread = lambda **kwargs: True
+        restarts = []
+        io.executor = object()
+        io._restart_worker_executor_thread = lambda: restarts.append(True) or True
+        io.close_context = lambda: []
+        io.pump_task = asyncio.create_task(io._pump())
+        try:
+            await io.pump_task
+        except RuntimeError:
+            pass
+        assert io.pump_task.done()
+        result = await io.stop(deadline_ns=io.now() + (1_000_000_000 if reply else 80_000_000))
+        for timer in timers:
+            timer.join()
+        assert not result
+        assert restarts == [True]  # Executor rclpy của replacement vẫn được phục hồi.
+        assert any('original_pump_error:' in e and 'oracle executor failed' in e for e in io.cleanup_errors)
+        assert not any('pump_join:' in e for e in io.cleanup_errors)
+        assert any('oracle_executor_error:' in e and 'exact oracle join gap' in e for e in io.cleanup_errors)
+        assert requests and requests[0].operation == Control.Request.OP_INHIBIT
+        assert requests[0].expected_backend_instance_id == (9 if replacement else 8)
+        if reply:
+            assert any(name == 'ACK_OBSERVED' for name, _ in events)
+            assert not any('inhibit:' in e for e in io.cleanup_errors)
+        else:
+            assert any('inhibit:' in e for e in io.cleanup_errors)
+            assert not any(name == 'ACK_OBSERVED' for name, _ in events)
+        cleanup = next(facts for name, facts in events if name == 'WORKER_CLEANUP')
+        assert cleanup['pump_joined'] is True
+        assert cleanup['owned_calls_pending'] == 0 and cleanup['rpc_pending'] == 0
+    asyncio.run(exercise())

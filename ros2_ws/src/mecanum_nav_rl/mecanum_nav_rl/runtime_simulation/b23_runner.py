@@ -9607,8 +9607,9 @@ class TrainingWorkerIO:
                 self.pump_task.result()
             except BaseException as error:
                 errors.append('original_pump_error:' + repr(error))
-            # Chỉ còn RPC callbacks; thu ACK thực trước khi đóng executor.
-            self.pump_task = asyncio.create_task(self._pump(), name='b23-owned-cleanup-rpc-pump')
+            # ACK do executor control riêng, hoặc worker executor đã khởi động
+            # lại cho replacement xử lý; không chạy lại pump training đã kết thúc.
+            self.pump_task = None
         cleanup_control = self._r07b_cleanup_control or self.control
         try:
             await cleanup_control.inhibit(deadline_ns=min(deadline_ns, self.now() + 1_000_000_000))
@@ -9643,7 +9644,7 @@ class TrainingWorkerIO:
         context_errors = self.close_context()
         errors.extend(context_errors)
         oracle_error = getattr(self, 'oracle_executor_error', None)
-        if oracle_error is not None and not any('oracle executor failed' in item for item in errors):
+        if oracle_error is not None:
             errors.append('oracle_executor_error:' + repr(oracle_error))
         if getattr(self, '_lock_attribution', False):
             probe = getattr(getattr(self, 'ingress', None), 'lock', None)
