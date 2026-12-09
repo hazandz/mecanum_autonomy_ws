@@ -17912,7 +17912,7 @@ def test_reset_measurement_evidence_does_not_wait_for_emit_lock(tmp_path):
 
 
 @pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK',
-    'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT'])
+    'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', 'INGRESS_LOCK_TIMING'])
 def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
     sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
     io = object.__new__(TrainingWorkerIO)
@@ -17930,7 +17930,7 @@ def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
 
 
 @pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK',
-    'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT'])
+    'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', 'INGRESS_LOCK_TIMING'])
 def test_reset_measurement_evidence_queue_capacity_fails_closed(event):
     started, release = threading.Event(), threading.Event()
     def write(*_args, **_kwargs):
@@ -18086,3 +18086,46 @@ def test_snapshot_wait_evidence_does_not_wait_for_emit_lock(tmp_path):
     facts = next(row['facts'] for row in rows if row['event']=='RESET_PHYSICS_SNAPSHOT_LOCK_WAIT')
     assert facts['pair_count'] == 2 and facts['stack_capture_once'] is None
     assert facts['started_ns'] <= facts['acquired_ns']
+
+
+def test_admission_lock_timing_evidence_does_not_wait_for_emit_lock(tmp_path, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation import local_training_ingress as ingress_module
+    ticks = iter((100_000_000, 100_100_000, 106_100_000))
+    monkeypatch.setattr(ingress_module, 'time', NS(monotonic_ns=lambda: next(ticks)))
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner = sink
+    io._event_sink = sink.record
+    io.events = []
+    ingress = object.__new__(ingress_module.LocalTrainingIngress)
+    ingress.lock = threading.Lock()
+    ingress.emit = io._emit
+    finished = threading.Event()
+    errors, updates = [], []
+    identity = {'sample_sequence':17, 'source_stamp_ns':610_000_000}
+    def run():
+        try:
+            with ingress._timed_ingress_lock('admission_publication', identity):
+                updates.append('committed under ingress lock')
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            finished.set()
+    thread = threading.Thread(target=run)
+    try:
+        with io._emit_lock:
+            thread.start()
+            returned_while_locked = finished.wait(.3)
+            ingress_lock_free = ingress.lock.acquire(blocking=False)
+            if ingress_lock_free:
+                ingress.lock.release()
+    finally:
+        thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+    assert returned_while_locked, 'ingress timing evidence delayed the producer'
+    assert ingress_lock_free and not errors and updates == ['committed under ingress lock']
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    facts = next(row['facts'] for row in rows if row['event']=='INGRESS_LOCK_TIMING')
+    assert facts['section']=='admission_publication' and facts['identity']==identity
+    assert facts['lock_wait_ns']==100_000 and facts['lock_hold_ns']==6_000_000
