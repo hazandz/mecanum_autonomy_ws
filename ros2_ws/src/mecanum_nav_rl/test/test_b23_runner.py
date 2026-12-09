@@ -12928,6 +12928,50 @@ def test_reset_prescan_batch_never_skips_first_eligible_or_invalid_pair():
             check=lambda:(_ for _ in ()).throw(RuntimeError('stop requested')),deadline_ns=200)
 
 
+def test_physics_pair_notifier_only_wakes_during_real_reset_wait():
+    async def exercise():
+        io = object.__new__(TrainingWorkerIO)
+        io.now = time.monotonic_ns
+        io.pause = asyncio.sleep
+        io.deadline_ns = io.now() + 1_000_000_000
+        io.check = lambda **_kwargs: None
+        io.emit = lambda *_args: None
+        io._physics_pair_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        calls = []
+        def record_wake(callback):
+            calls.append(callback)
+            return loop.call_soon_threadsafe(callback)
+        io._policy_input_loop = NS(call_soon_threadsafe=record_wake)
+        first, second = NS(iteration=1), NS(iteration=2)
+        retained = [first]
+        selected = await io.until(lambda: retained[-1], deadline_ns=io.deadline_ns,
+            phase='fresh reset physics pair')
+        assert selected is first
+        # Cặp được giữ giữa hai lần until, giống cửa sổ validator đang xử lý.
+        retained.append(second)
+        io._notify_physics_pair_waiter(2, 20)
+        assert calls == []
+        selected = await io.until(lambda: retained[-1], deadline_ns=io.deadline_ns,
+            phase='fresh reset physics pair')
+        assert selected is second
+        assert calls == []
+        # Wake cross-thread vẫn cần thiết khi predicate chưa có pair mới.
+        task = asyncio.create_task(io.until(lambda: retained[-1] if len(retained) > 2 else None,
+            deadline_ns=io.deadline_ns, phase='fresh reset physics pair'))
+        await asyncio.sleep(0)
+        third = NS(iteration=3)
+        def produce():
+            retained.append(third)
+            io._notify_physics_pair_waiter(3, 30)
+        thread = threading.Thread(target=produce)
+        thread.start()
+        thread.join()
+        assert await task is third
+        assert len(calls) == 1
+    asyncio.run(exercise())
+
+
 def test_reset_physics_wait_rechecks_clear_race_thread_wakeup_deadline_and_cancel():
     async def exercise():
         io=object.__new__(TrainingWorkerIO)
@@ -12973,11 +13017,13 @@ def test_reset_physics_wait_rechecks_clear_race_thread_wakeup_deadline_and_cance
         io._physics_pair_event=asyncio.Event()
         with pytest.raises(TimeoutError,match='deadline expired'):
             await io.until(predicate,deadline_ns=io.now()+8_000_000,phase='fresh reset physics pair')
+        assert io._physics_pair_waiters == 0
         task=asyncio.create_task(io.until(predicate,deadline_ns=io.deadline_ns,
             phase='fresh reset physics pair'))
         await asyncio.sleep(0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError): await task
+        assert io._physics_pair_waiters == 0
     asyncio.run(exercise())
 
 

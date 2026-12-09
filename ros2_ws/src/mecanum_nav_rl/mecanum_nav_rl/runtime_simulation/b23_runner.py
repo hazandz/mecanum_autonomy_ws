@@ -8166,6 +8166,19 @@ class TrainingWorkerIO:
 
     async def until(self, predicate, *, deadline_ns, phase, expected_native_fault_flags=None,
             poll_interval_s=0.002):
+        if phase != 'fresh reset physics pair':
+            return await self._until_impl(predicate, deadline_ns=deadline_ns, phase=phase,
+                expected_native_fault_flags=expected_native_fault_flags, poll_interval_s=poll_interval_s)
+        # Đăng ký trước khi clear và đọc pair đã giữ để không bỏ lỡ wake.
+        self._physics_pair_waiters = getattr(self, '_physics_pair_waiters', 0) + 1
+        try:
+            return await self._until_impl(predicate, deadline_ns=deadline_ns, phase=phase,
+                expected_native_fault_flags=expected_native_fault_flags, poll_interval_s=poll_interval_s)
+        finally:
+            self._physics_pair_waiters -= 1
+
+    async def _until_impl(self, predicate, *, deadline_ns, phase, expected_native_fault_flags=None,
+            poll_interval_s=0.002):
         if (type(poll_interval_s) not in (int, float) or poll_interval_s <= 0
                 or not math.isfinite(poll_interval_s)):
             raise ValueError('worker polling interval must be finite and positive')
@@ -8252,6 +8265,8 @@ class TrainingWorkerIO:
 
     def _notify_physics_pair_waiter(self, iteration, stamp_ns):
         """Wake the reset waiter only after a real physics pair was retained."""
+        if not getattr(self, '_physics_pair_waiters', 0):
+            return
         trace = getattr(self, '_reset_wake_trace_state', None)
         wake_id = None
         if trace is not None:
