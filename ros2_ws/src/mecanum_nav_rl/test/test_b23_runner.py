@@ -17463,3 +17463,255 @@ def test_cleanup_does_not_restart_failed_training_pump_for_control_ack(replaceme
         assert cleanup['pump_joined'] is True
         assert cleanup['owned_calls_pending'] == 0 and cleanup['rpc_pending'] == 0
     asyncio.run(exercise())
+
+
+def test_clock_catchup_probe_is_scoped_to_r01a_and_exclusive():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import clock_catchup_probe_enabled
+    assert not clock_catchup_probe_enabled({'case':'R01b'})
+    assert clock_catchup_probe_enabled({'case':'R01a', 'clock_catchup_probe':True})
+    with pytest.raises(ValueError):
+        clock_catchup_probe_enabled({'case':'R01b', 'clock_catchup_probe':True})
+    with pytest.raises(ValueError):
+        clock_catchup_probe_enabled({'case':'R01a', 'clock_catchup_probe':True,
+            'oracle_lock_attribution':True})
+    with pytest.raises(ValueError):
+        clock_catchup_probe_enabled({'case':'R01a', 'clock_catchup_probe':'true'})
+
+
+def test_clock_catchup_probe_real_jazzy_timesource_preserves_subscription():
+    import rclpy
+    from rclpy.context import Context
+    from rclpy.node import Node
+    from rclpy.parameter import Parameter
+    from rclpy.executors import SingleThreadedExecutor
+    from rosgraph_msgs.msg import Clock
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedClockCatchupProbe, install_clock_catchup_probe
+
+    context = Context()
+    rclpy.init(context=context)
+    node = None
+    executor = None
+    try:
+        node = Node('b23_clock_probe_offline', context=context,
+            parameter_overrides=[Parameter('use_sim_time', value=True)])
+        executor = SingleThreadedExecutor(context=context)
+        sub = node._time_source._clock_sub
+        original_group, original_qos, original_handle = sub.callback_group, sub.qos_profile, sub.handle
+        probe = BoundedClockCatchupProbe()
+        assert install_clock_catchup_probe(node, executor, probe) is sub
+        assert sub.callback_group is original_group and sub.qos_profile is original_qos and sub.handle is original_handle
+        from rclpy.subscription import Subscription
+        from rclpy.clock import JumpThreshold
+        from rclpy.duration import Duration
+        assert sub._callback_type == Subscription.CallbackType.WithMessageInfo
+        jumps = []
+        jump_handle = node.get_clock().create_jump_callback(
+            JumpThreshold(min_forward=None, min_backward=Duration(nanoseconds=-1),
+                on_clock_change=False), post_callback=lambda jump: jumps.append(jump.delta.nanoseconds))
+        probe.open()
+        message = Clock()
+        message.clock.sec, message.clock.nanosec = 2, 500_000_000
+        sub.callback(message, {'source_timestamp':12, 'received_timestamp':15})
+        assert node.get_clock().now().nanoseconds == 2_500_000_000
+        assert len(probe.clock_rows) == 1
+        row = probe.clock_rows[0]
+        assert row['stamp_ns'] == 2_500_000_000 and row['received_system_ns'] == 15
+        assert row['clock_before_ns'] <= row['clock_after_ns'] <= row['override_completed_ns']
+        assert row['callback_succeeded'] is True
+        message.clock.sec = 1
+        sub.callback(message, {'source_timestamp':13, 'received_timestamp':16})
+        assert jumps and jumps[-1] == -1_000_000_000
+        assert node.get_clock().now().nanoseconds == 1_500_000_000
+        probe.close()
+        sub.callback(message, {'source_timestamp':12, 'received_timestamp':15})
+        assert len(probe.clock_rows) == 2
+        jump_handle.unregister()
+    finally:
+        if executor is not None:
+            executor.shutdown(timeout_sec=1.0)
+        if node is not None:
+            node.destroy_node()
+        rclpy.shutdown(context=context)
+
+
+def test_clock_catchup_probe_bound_and_preserves_callback_exception():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedClockCatchupProbe, install_clock_catchup_probe
+    from rosgraph_msgs.msg import Clock
+    class Source:
+        def clock_callback(self, message):
+            raise ValueError('original clock failure')
+    source = Source()
+    sub = NS(topic_name='/clock', callback=source.clock_callback)
+    source._clock_sub = sub
+    probe = BoundedClockCatchupProbe()
+    install_clock_catchup_probe(NS(_time_source=source), NS(), probe)
+    probe.open()
+    with pytest.raises(ValueError, match='original clock failure'):
+        sub.callback(Clock(), {'source_timestamp':0, 'received_timestamp':0})
+    assert len(probe.clock_rows) == 1 and probe.clock_rows[0]['callback_succeeded'] is False
+    for i in range(520):
+        probe.append('deferred', {'n':i})
+    assert len(probe.deferred_rows) == 512 and probe.dropped['deferred'] == 8
+
+
+def test_clock_catchup_probe_records_deferred_failure_without_masking():
+    from collections import deque
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedClockCatchupProbe
+    worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 200_000_000
+    worker.fault_hooks = set()
+    worker.now = lambda: 100_000_000
+    worker.ros_now = lambda: 1_000_000_000
+    worker.emit = lambda *args: None
+    worker._clock_catchup_probe = BoundedClockCatchupProbe()
+    worker._clock_catchup_probe.open()
+    def fail(message, raw, received):
+        raise ValueError('original deferred failure')
+    worker._pending_future_ground_truth = deque([(100, 1, fail, 'x', b'x')])
+    with pytest.raises(ValueError, match='original deferred failure'):
+        worker._deliver_future_ground_truth_after_clock()
+    row = worker._clock_catchup_probe.deferred_rows[0]
+    assert row['source_stamp_ns'] == 100 and row['received_steady_ns'] == 1
+    assert row['ros_now_ns'] == 1_000_000_000 and row['completed_ns'] >= row['started_ns']
+    assert row['process_succeeded'] is False
+
+
+def test_clock_probe_real_jazzy_executor_delivers_message_info():
+    """DDS và TimeSource thật trong context/domain riêng, không dùng Gazebo."""
+    import rclpy
+    from rclpy.context import Context
+    from rclpy.node import Node
+    from rclpy.parameter import Parameter
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import QoSProfile, ReliabilityPolicy
+    from rosgraph_msgs.msg import Clock
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedClockCatchupProbe, install_clock_catchup_probe
+    context = Context()
+    rclpy.init(context=context, domain_id=193)
+    subscriber = publisher_node = executor = None
+    try:
+        subscriber = Node('b23_clock_sub_offline', context=context,
+            parameter_overrides=[Parameter('use_sim_time', value=True)])
+        publisher_node = Node('b23_clock_pub_offline', context=context)
+        publisher = publisher_node.create_publisher(Clock, '/clock',
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+        executor = SingleThreadedExecutor(context=context)
+        probe = BoundedClockCatchupProbe()
+        sub = install_clock_catchup_probe(subscriber, executor, probe)
+        executor.add_node(subscriber)
+        probe.open()
+        deadline = time.monotonic() + 2.0
+        msg = Clock()
+        msg.clock.sec, msg.clock.nanosec = 3, 250_000_000
+        while not probe.clock_rows and time.monotonic() < deadline:
+            publisher.publish(msg)
+            executor.spin_once(timeout_sec=0.02)
+        assert probe.clock_rows, 'isolated DDS clock callback was not delivered'
+        row = probe.clock_rows[0]
+        assert row['stamp_ns'] == 3_250_000_000 and row['callback_succeeded'] is True
+        assert type(row['source_system_ns']) is int and type(row['received_system_ns']) is int
+        assert subscriber.get_clock().now().nanoseconds == 3_250_000_000
+        assert sub.callback_group is subscriber.default_callback_group
+    finally:
+        if executor is not None:
+            executor.shutdown(timeout_sec=1.0)
+        if subscriber is not None:
+            subscriber.destroy_node()
+        if publisher_node is not None:
+            publisher_node.destroy_node()
+        rclpy.shutdown(context=context)
+
+
+def test_clock_probe_export_only_after_writer_threads_join(tmp_path):
+    import asyncio
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedClockCatchupProbe
+
+    async def exercise(writer_alive):
+        class Gate:
+            def set_policy_hold(self, value): pass
+            def set_stream_enabled(self, value): pass
+        class Ingress:
+            def inhibit(self): pass
+            def pause_admission_publication(self): pass
+        class Control:
+            owned_calls = []
+            async def inhibit(self, *, deadline_ns): await asyncio.sleep(0)
+            def cancel_pending_calls(self): pass
+        class Thread:
+            def is_alive(self): return writer_alive
+        io = TrainingWorkerIO.__new__(TrainingWorkerIO)
+        io.safety = NS(local_training=Gate())
+        io.ingress = Ingress()
+        io.subscriptions = []
+        io.pump_task = None
+        io.calls = []
+        io.control = Control()
+        io._r07b_cleanup_control = None
+        io.now = time.monotonic_ns
+        io.close_context = lambda: []
+        io._stop_worker_executor_thread = lambda **kwargs: True
+        io.oracle_executor_thread = Thread()
+        io.emit = lambda *args: None
+        io.descriptor = {'run_id':'run', 'invocation_id':'inv', 'run_root':str(tmp_path)}
+        io._clock_catchup_probe = BoundedClockCatchupProbe()
+        io._clock_catchup_probe.open()
+        ok = await io.stop(deadline_ns=io.now()+1_000_000_000)
+        return ok, io.cleanup_errors
+    ok, errors = asyncio.run(exercise(False))
+    report = tmp_path/'clock-catchup-probe.json'
+    assert ok and not errors and report.exists()
+    data = json.loads(report.read_text())
+    assert data['run_id'] == 'run' and data['window']['end_ns'] is not None
+    report.unlink()
+    ok, errors = asyncio.run(exercise(True))
+    assert not ok and 'clock_catchup_probe_not_drained_after_unclean_join' in errors
+    assert not report.exists()
+
+
+def test_clock_probe_preserves_previous_executor_entity():
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedClockCatchupProbe, spin_ready_callback_batch
+    probe = BoundedClockCatchupProbe()
+    probe.open()
+    class Handler:
+        def __call__(self): pass
+        def exception(self): return None
+        def result(self): return None
+    class Executor:
+        _b23_clock_probe = probe
+        def wait_for_ready_callbacks(self, **kwargs):
+            return Handler(), NS(topic_name='/mecanum/safety_state'), NS(get_name=lambda: 'worker')
+    assert spin_ready_callback_batch(Executor(), max_callbacks=1) == 1
+    assert probe.previous_entity['topic'] == '/mecanum/safety_state'
+    assert probe.previous_entity['node'] == 'worker'
+    assert probe.previous_entity['completed_ns'] >= probe.previous_entity['started_ns']
+
+
+def test_clock_probe_deferred_fifo_keeps_original_receive_and_expiry():
+    from collections import deque
+    from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedClockCatchupProbe
+    worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    worker._pending_future_ground_truth_lock = threading.Lock()
+    worker._ground_truth_max_age_ns = 200
+    worker.fault_hooks = set()
+    worker.now = lambda: 100
+    worker.ros_now = lambda: 1000
+    worker.emit = lambda *args: None
+    worker._clock_catchup_probe = BoundedClockCatchupProbe()
+    worker._clock_catchup_probe.open()
+    delivered = []
+    def receive(message, raw, steady_ns):
+        delivered.append((message, raw, steady_ns))
+    worker._pending_future_ground_truth = deque([
+        (10, 1, receive, 'a', b'a'), (20, 2, receive, 'b', b'b')])
+    worker._deliver_future_ground_truth_after_clock()
+    worker._deliver_future_ground_truth_after_clock()
+    assert delivered == [('a', b'a', 1), ('b', b'b', 2)]
+    assert [(r['source_stamp_ns'], r['received_steady_ns'], r['process_succeeded'])
+        for r in worker._clock_catchup_probe.deferred_rows] == [(10, 1, True), (20, 2, True)]
+    worker.now = lambda: 300
+    worker._pending_future_ground_truth.append((30, 3, receive, 'c', b'c'))
+    with pytest.raises(TimeoutError, match='original receive freshness age'):
+        worker._deliver_future_ground_truth_after_clock()
+    assert delivered == [('a', b'a', 1), ('b', b'b', 2)]
+    assert len(worker._clock_catchup_probe.deferred_rows) == 2

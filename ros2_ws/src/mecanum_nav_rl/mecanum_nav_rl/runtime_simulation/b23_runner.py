@@ -1376,6 +1376,103 @@ def bounded_worker_thread_handoff(interval_s=0.001):
 _RESET_HANDOFF_LOCK = threading.Lock()
 
 
+class BoundedClockCatchupProbe:
+    """Đo clock và deferred trong reset đầu, mỗi producer tối đa 512 dòng."""
+    def __init__(self):
+        self.window = None
+        self.clock_rows = []
+        self.deferred_rows = []
+        self.dropped = {'clock':0, 'deferred':0}
+        self.metadata_errors = {'clock':0, 'deferred':0}
+        self.previous_entity = None
+        self.provenance = None
+
+    def open(self):
+        now = time.monotonic_ns()
+        self.window = {'start_ns':now, 'deadline_ns':now + 3_000_000_000, 'end_ns':None}
+
+    def close(self):
+        if self.window is not None and self.window['end_ns'] is None:
+            self.window['end_ns'] = min(time.monotonic_ns(), self.window['deadline_ns'])
+
+    def active(self):
+        window = self.window
+        return (window is not None and window['end_ns'] is None
+                and time.monotonic_ns() < window['deadline_ns'])
+
+    def append(self, producer, record):
+        rows = self.clock_rows if producer == 'clock' else self.deferred_rows
+        if len(rows) >= 512:
+            self.dropped[producer] += 1
+        else:
+            rows.append(record)
+
+
+def install_clock_catchup_probe(node, executor, probe):
+    """Bọc đúng subscription TimeSource hiện có, không tạo DDS subscriber."""
+    source = getattr(node, '_time_source', None)
+    subscription = getattr(source, '_clock_sub', None)
+    if subscription is None or subscription.topic_name != '/clock':
+        raise RuntimeError('coordinator TimeSource clock subscription unavailable')
+    original = subscription.callback
+    if getattr(original, '__self__', None) is not source:
+        raise RuntimeError('coordinator TimeSource clock callback mismatch')
+    import rclpy.time_source
+    import rclpy.subscription
+    paths = [Path(module.__file__).resolve(strict=True) for module in
+        (rclpy.time_source, rclpy.subscription)]
+    probe.provenance = {'python_version':sys.version,
+        'files':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}}
+
+    def observed_clock(message, info):
+        record = None
+        try:
+            if probe.active():
+                before = time.monotonic_ns()
+                system_ns = time.time_ns()
+                after = time.monotonic_ns()
+                record = {'stamp_ns':int(message.clock.sec)*1_000_000_000 + int(message.clock.nanosec),
+                    'publication_sequence_number':info.get('publication_sequence_number'),
+                    'source_system_ns':info.get('source_timestamp'),
+                    'received_system_ns':info.get('received_timestamp'),
+                    'message_info_status':('available' if
+                        type(info.get('received_timestamp')) is int
+                        and info.get('received_timestamp') > 0 else 'UNKNOWN'),
+                    'callback_system_ns':system_ns, 'clock_before_ns':before,
+                    'clock_after_ns':after, 'callback_cpu_ns':time.thread_time_ns(),
+                    'previous_entity':probe.previous_entity,
+                    'thread_native_id':threading.get_native_id()}
+        except BaseException:
+            probe.metadata_errors['clock'] += 1
+        completed = False
+        try:
+            result = original(message)
+            completed = True
+            return result
+        finally:
+            if record is not None:
+                try:
+                    record['callback_succeeded'] = completed
+                    record['override_completed_ns'] = time.monotonic_ns()
+                    record['override_completed_cpu_ns'] = time.thread_time_ns()
+                    probe.append('clock', record)
+                except BaseException:
+                    probe.metadata_errors['clock'] += 1
+
+    subscription.callback = observed_clock
+    executor._b23_clock_probe = probe
+    return subscription
+
+
+@contextlib.contextmanager
+def r01a_clock_catchup_capture(io):
+    io._clock_catchup_probe.open()
+    try:
+        yield
+    finally:
+        io._clock_catchup_probe.close()
+
+
 @contextlib.contextmanager
 def r01a_ingress_lock_capture(io):
     """Giới hạn probe trong reset đầu, kể cả khi reset thất bại."""
@@ -5874,6 +5971,7 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
         raise ValueError('worker callback batch limits or wait timeout are invalid')
     started_ns = now_ns()
     count = 0
+    clock_probe = getattr(executor, '_b23_clock_probe', None)
     while count < max_callbacks:
         if count and now_ns() - started_ns >= budget_ns:
             break
@@ -5904,6 +6002,13 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
             diagnostics['wait_wall_ns'] += elapsed
             diagnostics['wait_max_wall_ns'] = max(diagnostics['wait_max_wall_ns'], elapsed)
         callback_started_ns = now_ns()
+        prior_cpu = None
+        if clock_probe is not None:
+            try:
+                if clock_probe.active():
+                    prior_cpu = time.thread_time_ns()
+            except BaseException:
+                clock_probe.metadata_errors['clock'] += 1
         if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap_enabled', False):
             record_oracle_gap_interval('wait', wait_started_ns, callback_started_ns)
         _B23_EXECUTOR_DISPATCH.current = {
@@ -5920,6 +6025,16 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
                 raise handler.exception()
             handler.result()
         finally:
+            if clock_probe is not None and prior_cpu is not None:
+                try:
+                    current = _B23_EXECUTOR_DISPATCH.current
+                    clock_probe.previous_entity = {
+                        'topic':current['entity_topic'], 'node':current['node_name'],
+                        'entity_type':current['entity_type'], 'started_ns':callback_started_ns,
+                        'completed_ns':time.monotonic_ns(), 'started_cpu_ns':prior_cpu,
+                        'completed_cpu_ns':time.thread_time_ns()}
+                except BaseException:
+                    clock_probe.metadata_errors['clock'] += 1
             _B23_EXECUTOR_DISPATCH.current = None
             if diagnostics is not None:
                 elapsed = now_ns() - callback_started_ns
@@ -6075,8 +6190,10 @@ def enqueue_ros_clock_catchup(queue, lock, *, source_stamp_ns, ros_now_ns,
 class TrainingWorkerIO:
     """ROS I/O của một worker sở hữu riêng context, nodes, executor và RPC."""
 
-    def __init__(self, descriptor, document, asset_manifest, emit, *, lock_attribution=False):
+    def __init__(self, descriptor, document, asset_manifest, emit, *, lock_attribution=False,
+                 clock_catchup_probe=False):
         self._lock_attribution = lock_attribution
+        self._clock_catchup_probe = BoundedClockCatchupProbe() if clock_catchup_probe else None
         self._oracle_dispatch_records = []
         self._oracle_dispatch_dropped = 0
         import rclpy
@@ -6216,6 +6333,8 @@ class TrainingWorkerIO:
             mode_params = base_params + [Parameter('navigation_mode', value='LOCAL_TRAINING')]
             self.node = Node('b23_coordinator_ingress', context=self.context, parameter_overrides=base_params)
             self.nodes.append(self.node)
+            if self._clock_catchup_probe is not None:
+                install_clock_catchup_probe(self.node, self.executor, self._clock_catchup_probe)
             ros_clock = self.node.get_clock()
             if ros_clock.clock_type != ClockType.ROS_TIME:
                 raise RuntimeError('R07b requires the worker node ROS clock')
@@ -7628,7 +7747,31 @@ class TrainingWorkerIO:
                 if source_stamp_ns > ros_now_ns:
                     return
                 self._pending_future_ground_truth.popleft()
-                process(message, wire, received_ns)
+                probe = getattr(self, '_clock_catchup_probe', None)
+                record = None
+                if probe is not None:
+                    try:
+                        if probe.active():
+                            record = {'source_stamp_ns':source_stamp_ns,
+                                'received_steady_ns':received_ns, 'ros_now_ns':ros_now_ns,
+                                'started_ns':time.monotonic_ns(),
+                                'started_cpu_ns':time.thread_time_ns(),
+                                'thread_native_id':threading.get_native_id()}
+                    except BaseException:
+                        probe.metadata_errors['deferred'] += 1
+                completed = False
+                try:
+                    process(message, wire, received_ns)
+                    completed = True
+                finally:
+                    if record is not None:
+                        try:
+                            record['process_succeeded'] = completed
+                            record['completed_ns'] = time.monotonic_ns()
+                            record['completed_cpu_ns'] = time.thread_time_ns()
+                            probe.append('deferred', record)
+                        except BaseException:
+                            probe.metadata_errors['deferred'] += 1
 
     def ros_now(self):
         return self.node.get_clock().now().nanoseconds
@@ -9680,6 +9823,33 @@ class TrainingWorkerIO:
                         'records':getattr(self, '_oracle_dispatch_records', [])})
                 except Exception as error:
                     errors.append('ingress_lock_probe_write:' + repr(error))
+        clock_probe = getattr(self, '_clock_catchup_probe', None)
+        if clock_probe is not None:
+            writers = [getattr(self, name, None) for name in
+                ('worker_executor_thread', 'oracle_executor_thread')]
+            joined = (final_worker_joined and all(
+                thread is None or not thread.is_alive() for thread in writers)
+                and not any('executor_shutdown' in error or 'executor_thread_not_joined' in error
+                    or error == 'nodes_retained_until_owned_process_reap' for error in context_errors))
+            if not joined:
+                errors.append('clock_catchup_probe_not_drained_after_unclean_join')
+            else:
+                try:
+                    clock_probe.close()
+                    write_record_once(Path(self.descriptor['run_root'])/'clock-catchup-probe.json', {
+                        'schema':'b23_clock_catchup_probe/v1',
+                        'run_id':self.descriptor['run_id'],
+                        'invocation_id':self.descriptor['invocation_id'],
+                        'window':clock_probe.window, 'provenance':clock_probe.provenance,
+                        'rows_per_producer':512,
+                        'clock_rows':clock_probe.clock_rows,
+                        'deferred_rows':clock_probe.deferred_rows,
+                        'dropped':clock_probe.dropped,
+                        'metadata_errors':clock_probe.metadata_errors,
+                        'missing_or_uncovered':'UNKNOWN',
+                        'boundary_crossing':'clip_to_window_or_UNKNOWN'})
+                except Exception as error:
+                    errors.append('clock_catchup_probe_write:' + repr(error))
         if self.now() > deadline_ns:
             errors.append('worker_cleanup_deadline_exceeded')
         self.emit('WORKER_CLEANUP', {'errors': errors, 'owned_calls_pending': len(self.control.owned_calls),
@@ -14787,6 +14957,7 @@ async def training_child(path):
     from mecanum_nav_rl.simulation.local_training_reset import ResetTarget
     descriptor, packet = load_child_descriptor(path, 'worker')
     lock_attribution = oracle_lock_attribution_enabled(packet)
+    clock_probe_enabled = clock_catchup_probe_enabled(packet)
     sink = QueuedRunEvidence(RunEvidence(descriptor['run_root'], 'worker',
         run_id=descriptor['run_id'], invocation_id=descriptor['invocation_id']))
     io = None
@@ -14801,6 +14972,8 @@ async def training_child(path):
             expected_world_file_sha256=asset['world_file_sha256']).load(Path(packet['scenario']).read_text())
         if lock_attribution:
             io = TrainingWorkerIO(descriptor, document, asset, sink.record, lock_attribution=True)
+        elif clock_probe_enabled:
+            io = TrainingWorkerIO(descriptor, document, asset, sink.record, clock_catchup_probe=True)
         else:
             io = TrainingWorkerIO(descriptor, document, asset, sink.record)
         io.fault_hooks = set(packet['fault_hooks'])
@@ -15951,6 +16124,9 @@ async def training_child(path):
             if packet.get('oracle_lock_attribution', False):
                 with r01a_ingress_lock_capture(io):
                     await io.reset_episode(b1, seed=packet['episode_seeds'][0], target=target, paused_hold_s=.250)
+            elif packet.get('clock_catchup_probe', False):
+                with r01a_clock_catchup_capture(io):
+                    await io.reset_episode(b1, seed=packet['episode_seeds'][0], target=target, paused_hold_s=.250)
             else:
                 await io.reset_episode(b1, seed=packet['episode_seeds'][0], target=target, paused_hold_s=.250)
             transition = await io.policy_step(b1, (0.4, 0., 0.))
@@ -16057,6 +16233,14 @@ def oracle_lock_attribution_enabled(packet):
     return enabled
 
 
+def clock_catchup_probe_enabled(packet):
+    enabled = packet.get('clock_catchup_probe', False)
+    if (type(enabled) is not bool or (enabled and packet.get('case') != 'R01a')
+            or (enabled and packet.get('oracle_lock_attribution', False))):
+        raise ValueError('clock catch-up probe is exclusive and opt-in for R01a only')
+    return enabled
+
+
 def verify_packet(path, expected_sha256):
     """Pin mọi input trước spawn; packet không tự cấp thêm phase/hook."""
     import os
@@ -16085,6 +16269,7 @@ def verify_packet(path, expected_sha256):
         packet.get('case'), 'B2_SOAK_V1')
     expected_runtime_parameters = case_runtime_parameters(packet.get('case'))
     oracle_lock_attribution_enabled(packet)
+    clock_catchup_probe_enabled(packet)
     if packet.get('case_runtime_parameters') != expected_runtime_parameters:
         raise ValueError('case-specific runtime parameters differ from source-pinned authority')
     if packet.get('case') == 'R09b':
@@ -17039,6 +17224,9 @@ def prepare_packet(args):
     from mecanum_nav_bringup.local_training_launch_contract import build_launch_plan, write_bound_world, load_bound_config
     from mecanum_nav_bringup.local_training_process_supervisor import _physics_engine_plugin_path
     lock_attribution = getattr(args, 'oracle_lock_attribution', False)
+    clock_probe = getattr(args, 'clock_catchup_probe', False)
+    clock_catchup_probe_enabled({'case':args.case, 'clock_catchup_probe':clock_probe,
+        'oracle_lock_attribution':lock_attribution})
     if type(lock_attribution) is not bool or (lock_attribution and args.case != 'R01a'):
         raise ValueError('oracle lock attribution is opt-in for R01a only')
     prefix, repo = Path(args.install).resolve(strict=True), Path(args.repo).resolve(strict=True)
@@ -17168,6 +17356,8 @@ def prepare_packet(args):
         'source_preflight':[commit_record,branch,dirty]}
     if lock_attribution:
         packet['oracle_lock_attribution'] = True
+    if clock_probe:
+        packet['clock_catchup_probe'] = True
     if args.case == 'R09b':
         packet['task_fixture'] = dict(R09B_TASK_FIXTURE)
     runtime_parameters = case_runtime_parameters(args.case)
@@ -17513,6 +17703,7 @@ def main(argv=None):
     prepare.add_argument('--evidence-root')
     prepare.add_argument('--case', choices=tuple(CASE_HOOKS), default='R01a')
     prepare.add_argument('--oracle-lock-attribution', action='store_true')
+    prepare.add_argument('--clock-catchup-probe', action='store_true')
     prepare.add_argument('--fault-hook', choices=tuple(sorted({hook for hooks in CASE_HOOKS.values() for hook in hooks})))
     prepare.add_argument('--junit', action='append', required=True)
     for role in ('launch','parent'):
