@@ -47,8 +47,6 @@ from mecanum_nav_rl.runtime_simulation.b23_runner import (
     exception_cause_chain,
     safety_executor_cycle_diagnostic,
     parse_worker_scheduler_snapshot, worker_thread_identity_snapshot,
-    reserve_oracle_callback_delay_snapshot,
-    reserve_backend_status_callback_delay_snapshot,
     worker_async_task_snapshot, spin_ready_callback_batch,
     spin_worker_executor_until_stopped, spin_receipt_executor_until_stopped,
     spin_backend_status_executor_until_stopped,
@@ -869,34 +867,6 @@ def test_worker_scheduler_snapshot_binds_cgroup_and_normalizes_cpu_pressure():
         schedstat_text='',cpu_stat_text='',cpu_max_text='bad',cpu_pressure_text='')
     assert incomplete['cgroup_path'] is None
     assert set(incomplete['errors']) == {'cgroup','schedstat','cpu_stat','cpu_max','cpu_pressure'}
-
-
-def test_oracle_delay_thread_snapshot_is_bounded_at_watchdog_age():
-    owner = type('Owner', (), {})()
-    assert [reserve_oracle_callback_delay_snapshot(owner, delay_ns=value)
-        for value in (99_999_999, 100_000_000, 150_000_000)] == [False, True, False]
-    assert owner._oracle_callback_delay_snapshots == 1
-
-
-def test_oracle_delay_thread_snapshot_rejects_invalid_delay():
-    owner = type('Owner', (), {})()
-    assert reserve_oracle_callback_delay_snapshot(owner, delay_ns=None) is False
-    assert reserve_oracle_callback_delay_snapshot(owner, delay_ns=-1) is False
-    assert getattr(owner, '_oracle_callback_delay_snapshots', 0) == 0
-
-
-def test_backend_status_delay_snapshot_is_bounded_and_scoped_to_watchdog_path():
-    owner = type('Owner', (), {})()
-    assert [reserve_backend_status_callback_delay_snapshot(owner, delay_ns=value)
-        for value in (19_999_999, 20_000_000, 100_000_000)] == [False, True, False]
-    assert owner._backend_status_callback_delay_snapshots == 1
-
-
-def test_backend_status_delay_snapshot_rejects_invalid_delay():
-    owner = type('Owner', (), {})()
-    assert reserve_backend_status_callback_delay_snapshot(owner, delay_ns=None) is False
-    assert reserve_backend_status_callback_delay_snapshot(owner, delay_ns=-1) is False
-    assert getattr(owner, '_backend_status_callback_delay_snapshots', 0) == 0
 
 
 def test_backend_control_client_uses_dedicated_executor_node():
@@ -12628,11 +12598,12 @@ def test_delayed_backend_diagnostic_does_not_read_scheduler_state_on_ingress_thr
         'received_timestamp':1_079_000_000})
 
     assert result.status_sequence == 77
-    delayed = next(facts for name, facts in events
-        if name == 'B23_BACKEND_STATUS_CALLBACK_DELAY_THREAD_SNAPSHOT')
-    assert delayed['status_sequence'] == 77
-    assert delayed['physics_iteration'] == 42
-    assert 'scheduler' not in delayed
+    exact = next(facts for name, facts in events
+        if name == 'B23_EXACT_INGRESS_CALLBACK')
+    assert exact['status_sequence'] == 77
+    assert exact['physics_iteration'] == 42
+    assert not any(name == 'B23_BACKEND_STATUS_CALLBACK_DELAY_THREAD_SNAPSHOT'
+        for name, _ in events)
 
 
 def test_future_receipt_drain_does_not_hold_queue_lock_while_processing_new_receipt(monkeypatch):
@@ -17853,3 +17824,57 @@ def test_reset_join_profile_queue_capacity_fails_closed():
         release.set()
         with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
             sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+
+
+@pytest.mark.parametrize('topic', ['oracle', 'backend'])
+def test_delayed_ingress_dispatch_does_not_capture_python_stacks(monkeypatch, topic):
+    from collections import deque
+    from nav_msgs.msg import Odometry
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    from rclpy.serialization import serialize_message
+    import hashlib
+
+    value, _clock = worker()
+    value._r07c_restart_started_ns = None
+    value.ingress = NS(r08_selected_application_sequence=9, _oracles={}, _states={})
+    value._pending_future_ground_truth = deque()
+    value._pending_future_ground_truth_lock = threading.Lock()
+    events, delivered = [], []
+    value.emit = lambda name, facts: events.append((name, facts))
+    monkeypatch.setattr(runner_module.time, 'time_ns', lambda: 1_200_000_000)
+    monkeypatch.setattr(runner_module, 'worker_thread_identity_snapshot',
+        lambda **_kwargs: pytest.fail('stack snapshot blocked ingress dispatch'))
+    if topic == 'oracle':
+        message = Odometry()
+        message.header.frame_id = 'world'
+        message.child_frame_id = 'base_link'
+        message.pose.pose.orientation.w = 1.0
+        name = '/mecanum/internal/ground_truth/odom'
+        message_type = Odometry
+    else:
+        message = SimulationContactState()
+        message.applied_receipt_valid = True
+        message.applied_final_publisher_instance_id = 123
+        message.applied_final_publish_sequence = 9
+        message.applied_physics_iteration = 42
+        message.status_sequence = 77
+        name = '/mecanum/local_training/backend_state'
+        message_type = SimulationContactState
+    wire = serialize_message(message)
+    def consume(msg, **kwargs):
+        delivered.append((msg, kwargs))
+        return 'consumed'
+    receive = value.observed_callback(message_type, name, consume)
+    assert receive(wire, {'source_timestamp':1_039_000_000,
+        'received_timestamp':1_040_000_000, 'publication_sequence_number':17}) == 'consumed'
+    assert len(delivered) == 1
+    assert delivered[0][1]['received_steady_ns'] == value.now() - 160_000_000
+    assert not any(name.endswith('CALLBACK_DELAY_THREAD_SNAPSHOT') for name, _ in events)
+    if topic == 'oracle':
+        row = next(facts for event, facts in events if event == 'INGRESS_WIRE_RECEIVED')
+        assert row['wire_sha256'] == hashlib.sha256(wire).hexdigest()
+        assert row['message_info']['publication_sequence_number'] == 17
+    else:
+        row = next(facts for event, facts in events if event == 'B23_EXACT_INGRESS_CALLBACK')
+        assert row['physics_iteration'] == 42 and row['status_sequence'] == 77
+        assert row['publication_sequence_number'] == 17
