@@ -17911,7 +17911,8 @@ def test_reset_measurement_evidence_does_not_wait_for_emit_lock(tmp_path):
     assert [(row['event'], row['facts']) for row in rows] == [('RESET_MEASUREMENT', facts)]
 
 
-@pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK'])
+@pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK',
+    'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT'])
 def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
     sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
     io = object.__new__(TrainingWorkerIO)
@@ -17928,7 +17929,8 @@ def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
             sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
 
 
-@pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK'])
+@pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK',
+    'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT'])
 def test_reset_measurement_evidence_queue_capacity_fails_closed(event):
     started, release = threading.Event(), threading.Event()
     def write(*_args, **_kwargs):
@@ -18031,3 +18033,56 @@ def test_exact_ingress_evidence_does_not_block_dispatch_on_emit_lock(tmp_path, m
     assert facts['publisher_instance_id'] == 123 and facts['final_publish_sequence'] == 26
     assert facts['publication_sequence_number'] == 17
     assert facts['dds_receive_steady_ns'] == clock.ns - 160_000_000
+
+
+def test_snapshot_wait_evidence_does_not_wait_for_emit_lock(tmp_path):
+    class ObservedLock:
+        def __init__(self):
+            self.raw = threading.Lock()
+            self.failed_try = threading.Event()
+        def acquire(self, blocking=True):
+            result = self.raw.acquire(blocking=blocking)
+            if not blocking and not result:
+                self.failed_try.set()
+            return result
+        def release(self):
+            self.raw.release()
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner = sink
+    io._event_sink = sink.record
+    io.events = []
+    lock = ObservedLock()
+    ingress = NS(lock=lock, physics_pairs=[1, 2])
+    completed = threading.Event()
+    results, errors = [], []
+    def snapshot():
+        try:
+            results.append(runner_module.reset_physics_pair_snapshot(ingress,
+                now_ns=time.monotonic_ns, emit=io._emit, profile={'captured':True}))
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            completed.set()
+    thread = threading.Thread(target=snapshot)
+    lock.acquire()
+    released = False
+    try:
+        thread.start()
+        assert lock.failed_try.wait(1.)
+        with io._emit_lock:
+            lock.release()
+            released = True
+            returned_while_locked = completed.wait(.3)
+    finally:
+        if not released:
+            lock.release()
+        thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+    assert returned_while_locked, 'snapshot diagnostic delayed retained pair on unrelated emit lock'
+    assert results == [(1, 2)] and not errors and io.events == []
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    facts = next(row['facts'] for row in rows if row['event']=='RESET_PHYSICS_SNAPSHOT_LOCK_WAIT')
+    assert facts['pair_count'] == 2 and facts['stack_capture_once'] is None
+    assert facts['started_ns'] <= facts['acquired_ns']
