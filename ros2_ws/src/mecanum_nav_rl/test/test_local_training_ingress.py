@@ -2447,11 +2447,81 @@ def test_oracle_producer_spans_cover_retain_wake_and_admission(source):
         spans = trace['records']
         names = [item['kind'] for item in spans]
         assert 'physics_retain' in names and 'physics_wake_enqueue' in names
+        assert {'oracle_ingress_hold', 'physics_join_total', 'physics_status_deserialize',
+                'physics_oracle_deserialize', 'physics_pair_evidence_build',
+                'oracle_noise_accept', 'oracle_admission_prepare'} <= set(names)
+        hold = next(item for item in spans if item['kind'] == 'oracle_ingress_hold')
+        status = next(item for item in spans if item['kind'] == 'physics_status_deserialize')
+        join = next(item for item in spans if item['kind'] == 'physics_join_total'
+                    and item['started_ns'] <= status['started_ns'] <= item['completed_ns'])
+        assert hold['started_ns'] <= join['started_ns'] <= status['started_ns']
+        assert status['completed_ns'] <= join['completed_ns'] <= hold['completed_ns']
+        assert all(item.get('stamp_ns') == wake[0][1] for item in spans
+                   if item['kind'] in ('oracle_ingress_hold', 'physics_status_deserialize',
+                       'physics_oracle_deserialize', 'physics_pair_evidence_build', 'oracle_noise_accept'))
         assert 'admission_cdr' in names and 'admission_decision' in names
         assert next(item for item in spans if item['kind'] == 'admission_decision')['outcome'] == 'published'
         assert wake and sample and f.sent
         assert next(item for item in spans if item['kind'] == 'physics_retain')['stamp_ns'] == wake[0][1]
         assert trace['omitted'] == 0
+    finally:
+        if previous is not None:
+            owner.end_producer_timing(previous)
+        owner.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+
+
+def test_oracle_join_leaf_probe_preserves_primary_deserialize_error(source, monkeypatch):
+    """Probe vẫn ghi leaf lỗi và không thay exception gốc."""
+    import time
+    import rclpy.serialization
+    from mecanum_nav_rl.runtime_simulation.b23_runner import QueuedRunEvidence
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None): pass
+        def sync(self): pass
+        def close(self): pass
+    owner = QueuedRunEvidence(Sink(), capacity=128)
+    source.ingress.on_backend(source.backend())
+    source.ingress._producer_timing_owner = owner
+    previous = owner.begin_producer_timing()
+    def broken(*args, **kwargs):
+        raise RuntimeError('fixture deserialize primary')
+    monkeypatch.setattr(rclpy.serialization, 'deserialize_message', broken)
+    try:
+        with pytest.raises(RuntimeError, match='fixture deserialize primary'):
+            source.ingress.on_ground_truth(source.gt())
+        trace = owner.end_producer_timing(previous)
+        previous = None
+        names = [row['kind'] for row in trace['records']]
+        assert 'physics_status_deserialize' in names and 'physics_join_total' in names
+        assert 'oracle_ingress_hold' in names and 'physics_retain' not in names
+    finally:
+        if previous is not None:
+            owner.end_producer_timing(previous)
+        owner.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+
+
+def test_oracle_join_leaf_probe_cap_does_not_change_pair(source):
+    """Hết slot ghi omitted, pair production vẫn đủ identity."""
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import QueuedRunEvidence
+    class Sink:
+        def record(self, event, facts, *, collected_ns=None): pass
+        def sync(self): pass
+        def close(self): pass
+    owner = QueuedRunEvidence(Sink(), capacity=128)
+    source.ingress.on_backend(source.backend())
+    source.ingress._producer_timing_owner = owner
+    previous = owner.begin_producer_timing()
+    try:
+        for _ in range(32):
+            owner.append_producer_timing({'kind':'fixture_full'})
+        source.ingress.on_ground_truth(source.gt())
+        trace = owner.end_producer_timing(previous)
+        previous = None
+        assert len(trace['records']) == 32 and trace['omitted'] > 0
+        pair = source.ingress.physics_pairs[-1]
+        assert pair.iteration == 1 and pair.stamp_ns == source.clock.ros
+        assert [event for event, _ in source.events].count('PHYSICS_PAIR') == 1
     finally:
         if previous is not None:
             owner.end_producer_timing(previous)

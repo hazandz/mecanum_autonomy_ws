@@ -17062,10 +17062,13 @@ def test_oracle_dispatch_capture_tracks_rising_age_and_caps():
             age = 10_000_000 if seq == 1 else 90_000_000
             receive(wire, {'publication_sequence_number':seq,
                 'source_timestamp':now-age, 'received_timestamp':now-age})
+            if seq == 1:
+                assert worker._oracle_dispatch_records[0]['publication_sequence_number'] == 1
+                assert worker._oracle_dispatch_records[0]['dds_to_callback_system_ns'] < 50_000_000
         lock.close_window()
         assert len(delivered) == 34
         assert len(worker._oracle_dispatch_records) == 32
-        assert worker._oracle_dispatch_dropped == 1
+        assert worker._oracle_dispatch_dropped == 2
         assert [row['publication_sequence_number'] for row in worker._oracle_dispatch_records] == list(range(3, 35))
         assert all(row['wire_sha256'] == hashlib.sha256(wire).hexdigest()
             and row['message_identity']['source_stamp_ns'] == 2_210_000_000

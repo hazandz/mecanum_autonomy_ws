@@ -567,6 +567,8 @@ class LocalTrainingIngress:
         lock_wait_started_ns = time.monotonic_ns()
         self.lock.acquire()
         lock_acquired_ns = time.monotonic_ns()
+        timing_owner = getattr(self, '_producer_timing_owner', None)
+        hold_timing = _producer_span_start(timing_owner)
         completed = False
         try:
             result = self._on_ground_truth(msg, pair_evidence, deferred_events,
@@ -575,6 +577,8 @@ class LocalTrainingIngress:
             completed = True
             return result
         finally:
+            _producer_span_end(timing_owner, hold_timing, 'oracle_ingress_hold',
+                               stamp_ns=stamp, received_ns=received)
             lock_released_ns = time.monotonic_ns()
             lock_hold_ns = lock_released_ns-lock_acquired_ns
             queue_state = {'pending_oracle_count':len(self._oracles),
@@ -704,9 +708,14 @@ class LocalTrainingIngress:
                 pair_evidence.append(joined)
             if not self._noise_ready or self.lifecycle is None:
                 return None
-            output = self.noise_port.accept_ground_truth(GroundTruthPortSample(
-                stamp, pose.position.x, pose.position.y, yaw,
-                twist.linear.x, twist.linear.y, twist.angular.z))
+            timing_owner = getattr(self, '_producer_timing_owner', None)
+            noise_timing = _producer_span_start(timing_owner)
+            try:
+                output = self.noise_port.accept_ground_truth(GroundTruthPortSample(
+                    stamp, pose.position.x, pose.position.y, yaw,
+                    twist.linear.x, twist.linear.y, twist.angular.z))
+            finally:
+                _producer_span_end(timing_owner, noise_timing, 'oracle_noise_accept', stamp_ns=stamp)
             sample = ReceivedNoisySample(output, received, lifecycle_identity(self.lifecycle))
             self._put(self.noisy_samples, stamp, sample, 'noisy', deferred_events)
             deferred_events.append(('SAMPLE_RECEIVED', {
@@ -716,7 +725,11 @@ class LocalTrainingIngress:
                     key: getattr(output.snapshot.measurement, key) for key in
                     ('x_m', 'y_m', 'yaw_rad', 'vx_mps', 'vy_mps', 'wz_radps')})}))
             if self.admission_publication_enabled:
-                self._publish_safety(sample, deferred_events, deferred_publications)
+                admission_timing = _producer_span_start(timing_owner)
+                try:
+                    self._publish_safety(sample, deferred_events, deferred_publications)
+                finally:
+                    _producer_span_end(timing_owner, admission_timing, 'oracle_admission_prepare', stamp_ns=stamp)
             return sample
 
     def _publish_safety(self, sample, deferred_events=None, deferred_publications=None):
@@ -1020,13 +1033,26 @@ class LocalTrainingIngress:
                 pair_evidence.append(joined)
 
     def _join_physics(self, stamp):
+        timing_owner = getattr(self, '_producer_timing_owner', None)
+        join_timing = _producer_span_start(timing_owner)
+        try:
+            return self._join_physics_timed(stamp)
+        finally:
+            _producer_span_end(timing_owner, join_timing, 'physics_join_total', stamp_ns=stamp)
+
+    def _join_physics_timed(self, stamp):
         from nav_msgs.msg import Odometry
         from rclpy.serialization import deserialize_message
         if stamp not in self._oracles or stamp not in self._states:
             return
         oracle, oracle_received = self._oracles.pop(stamp)
         backend, backend_received = self._states.pop(stamp)
-        status = deserialize_message(backend, SimulationContactState)
+        timing_owner = getattr(self, '_producer_timing_owner', None)
+        status_timing = _producer_span_start(timing_owner)
+        try:
+            status = deserialize_message(backend, SimulationContactState)
+        finally:
+            _producer_span_end(timing_owner, status_timing, 'physics_status_deserialize', stamp_ns=stamp)
         if status.physics_iteration == 0 or (self._last_join_iteration
                 and status.physics_iteration != self._last_join_iteration + 1):
             self.emit('PHYSICS_ITERATION_JOIN_GAP', {
@@ -1043,7 +1069,11 @@ class LocalTrainingIngress:
                 'steady_ns': int(self.now()),
             })
             self._fail('physics iteration missing or gap at exact oracle/status join')
-        oracle_message = deserialize_message(oracle, Odometry)
+        oracle_timing = _producer_span_start(timing_owner)
+        try:
+            oracle_message = deserialize_message(oracle, Odometry)
+        finally:
+            _producer_span_end(timing_owner, oracle_timing, 'physics_oracle_deserialize', stamp_ns=stamp)
         self._last_join_iteration = status.physics_iteration
         pair = TrustedPhysicsPair(stamp, status.physics_iteration, oracle, backend,
                                   oracle_received, backend_received)
@@ -1062,38 +1092,44 @@ class LocalTrainingIngress:
         if trace is not None and trace['remaining'] > 0:
             trace['remaining'] -= 1
             retained_ns = time.monotonic_ns()
-        return ('PHYSICS_PAIR', {
-            'iteration': pair.iteration, 'stamp_ns': stamp,
-            'reset_trace_retained_steady_ns': retained_ns,
-            'oracle_received_ns': oracle_received, 'backend_received_ns': backend_received,
-            'oracle_sha256': hashlib.sha256(oracle).hexdigest(),
-            'backend_sha256': hashlib.sha256(backend).hexdigest(),
-            'oracle_frame_id': oracle_message.header.frame_id,
-            'oracle_child_frame_id': oracle_message.child_frame_id,
-            'oracle_stamp_ns': stamp_ns(oracle_message.header.stamp),
-            'body_twist': [oracle_message.twist.twist.linear.x,
-                oracle_message.twist.twist.linear.y,
-                oracle_message.twist.twist.angular.z],
-            'backend_schema_version': int(status.schema_version),
-            'backend_frame_id': status.header.frame_id,
-            'backend_stamp_ns': stamp_ns(status.header.stamp),
-            'physics_iteration': int(status.physics_iteration),
-            'session_id': status.session_id, 'config_hash': status.config_hash,
-            'backend_instance_id': int(status.backend_instance_id),
-            'identity': [int(status.episode_generation), int(status.reset_epoch),
-                int(status.runtime_generation)],
-            'status_sequence': int(status.status_sequence),
-            'applied_receipt_valid': bool(status.applied_receipt_valid),
-            'applied_final_publisher_instance_id': int(
-                status.applied_final_publisher_instance_id),
-            'applied_final_publish_sequence': int(status.applied_final_publish_sequence),
-            'applied_physics_iteration': int(status.applied_physics_iteration),
-            'applied_sim_stamp_ns': stamp_ns(status.applied_sim_stamp),
-            'actuator_inhibited': bool(status.actuator_inhibited),
-            'local_zero_override': bool(status.local_zero_override),
-            'paused': bool(status.paused), 'contact_active': bool(status.contact_active),
-            'fault_flags': int(status.fault_flags),
-        })
+        evidence_timing = _producer_span_start(timing_owner)
+        try:
+            return ('PHYSICS_PAIR', {
+                'iteration': pair.iteration, 'stamp_ns': stamp,
+                'reset_trace_retained_steady_ns': retained_ns,
+                'oracle_received_ns': oracle_received, 'backend_received_ns': backend_received,
+                'oracle_sha256': hashlib.sha256(oracle).hexdigest(),
+                'backend_sha256': hashlib.sha256(backend).hexdigest(),
+                'oracle_frame_id': oracle_message.header.frame_id,
+                'oracle_child_frame_id': oracle_message.child_frame_id,
+                'oracle_stamp_ns': stamp_ns(oracle_message.header.stamp),
+                'body_twist': [oracle_message.twist.twist.linear.x,
+                    oracle_message.twist.twist.linear.y,
+                    oracle_message.twist.twist.angular.z],
+                'backend_schema_version': int(status.schema_version),
+                'backend_frame_id': status.header.frame_id,
+                'backend_stamp_ns': stamp_ns(status.header.stamp),
+                'physics_iteration': int(status.physics_iteration),
+                'session_id': status.session_id, 'config_hash': status.config_hash,
+                'backend_instance_id': int(status.backend_instance_id),
+                'identity': [int(status.episode_generation), int(status.reset_epoch),
+                    int(status.runtime_generation)],
+                'status_sequence': int(status.status_sequence),
+                'applied_receipt_valid': bool(status.applied_receipt_valid),
+                'applied_final_publisher_instance_id': int(
+                    status.applied_final_publisher_instance_id),
+                'applied_final_publish_sequence': int(status.applied_final_publish_sequence),
+                'applied_physics_iteration': int(status.applied_physics_iteration),
+                'applied_sim_stamp_ns': stamp_ns(status.applied_sim_stamp),
+                'actuator_inhibited': bool(status.actuator_inhibited),
+                'local_zero_override': bool(status.local_zero_override),
+                'paused': bool(status.paused), 'contact_active': bool(status.contact_active),
+                'fault_flags': int(status.fault_flags),
+            })
+
+        finally:
+            _producer_span_end(timing_owner, evidence_timing, 'physics_pair_evidence_build',
+                               iteration=int(pair.iteration), stamp_ns=int(stamp))
 
     def _retain_physics_pair(self, pair):
         """Retain a bounded pair and its exact-stamp index in lockstep."""

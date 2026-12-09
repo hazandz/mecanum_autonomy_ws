@@ -7136,7 +7136,6 @@ class TrainingWorkerIO:
                     and getattr(self, '_lock_attribution', False)
                     and isinstance(window, dict) and window.get('end_ns') is None
                     and window['start_ns'] <= received_ns < window['deadline_ns']
-                    and type(dds_to_callback_ns) is int and dds_to_callback_ns >= 50_000_000
                     and callable(getattr(timing_owner, 'begin_producer_timing', None))):
                 try:
                     callback_stages['_dispatch_previous'] = timing_owner.begin_producer_timing()
@@ -9904,7 +9903,7 @@ class TrainingWorkerIO:
                         'schema':'b23_oracle_dispatch_probe/v1',
                         'run_id':self.descriptor['run_id'], 'invocation_id':self.descriptor['invocation_id'],
                         'window':report['window'], 'max_callbacks':32,
-                        'threshold_ns':50_000_000, 'dropped':getattr(self, '_oracle_dispatch_dropped', 0),
+                        'threshold_ns':0, 'dropped':getattr(self, '_oracle_dispatch_dropped', 0),
                         'records':getattr(self, '_oracle_dispatch_records', [])})
                     try:
                         write_record_once(Path(self.descriptor['run_root'])/'scan-split-probe.json', {
