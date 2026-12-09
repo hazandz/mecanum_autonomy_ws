@@ -3183,3 +3183,97 @@ def test_wake_probe_records_actual_physics_pair_retain_before_notify(source, bac
     assert rows[0]['iteration'] == rows[1]['iteration'] == 1
     assert rows[0]['stamp_ns'] == rows[1]['stamp_ns'] == f.clock.ros
     assert rows[0]['mono_ns'] <= rows[1]['mono_ns']
+
+
+@pytest.mark.parametrize('target', ['ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING'])
+def test_oracle_post_lock_diagnostics_do_not_wait_for_shared_emitter(source, tmp_path, target):
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO, QueuedRunEvidence, RunEvidence
+    f = source
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner = sink
+    io._event_sink = sink.record
+    io.events = []
+    io._accepted_policy_event_keys = set()
+    def emit(name, facts):
+        if name in ('ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING') and name != target:
+            return sink.record(name, facts)
+        return io._emit(name, facts)
+    f.ingress.emit = emit
+    f.ingress._reset_pair_trace_state = {'remaining':0, 'remaining_oracle_locks':1}
+    finished = threading.Event()
+    failures = []
+    def receive():
+        try:
+            f.ingress.on_ground_truth(f.gt())
+        except BaseException as error:
+            failures.append(error)
+        finally:
+            finished.set()
+    thread = threading.Thread(target=receive, name='b23-oracle-ingress')
+    io.oracle_executor_thread = thread
+    try:
+        with io._emit_lock:
+            thread.start()
+            progressed = finished.wait(.2)
+    finally:
+        thread.join(2)
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert progressed and not thread.is_alive() and not failures
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').read_text().splitlines()]
+    names = [row['event'] for row in rows]
+    assert names.index('ORACLE_INGRESS_LOCK_WAIT') < names.index('RESET_ORACLE_POST_LOCK_TIMING')
+    for row in rows:
+        if row['event'] in ('ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING'):
+            assert row['facts']['source_stamp_ns'] == f.clock.ros
+
+
+def test_oracle_lock_wait_default_trace_emits_without_shared_emitter(source, tmp_path, monkeypatch):
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO, QueuedRunEvidence, RunEvidence
+    f = source
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner = sink
+    io._event_sink = sink.record
+    io.events = []
+    io._accepted_policy_event_keys = set()
+    f.ingress.emit = io._emit
+    f.ingress._reset_pair_trace_state = {'remaining':0, 'remaining_oracle_locks':0}
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    failures = []
+    original = f.ingress.noise_port.accept_ground_truth
+    def hold_real_ingress(sample):
+        entered.set()
+        if not release.wait(2):
+            raise TimeoutError('test ingress gate timed out')
+        return original(sample)
+    monkeypatch.setattr(f.ingress.noise_port, 'accept_ground_truth', hold_real_ingress)
+    def receive():
+        try:
+            f.ingress.on_ground_truth(f.gt())
+        except BaseException as error:
+            failures.append(error)
+        finally:
+            finished.set()
+    thread = threading.Thread(target=receive, name='b23-oracle-ingress')
+    io.oracle_executor_thread = thread
+    try:
+        thread.start()
+        assert entered.wait(1)
+        with io._emit_lock:
+            assert not finished.wait(.02)
+            release.set()
+            progressed = finished.wait(.2)
+    finally:
+        release.set()
+        thread.join(2)
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert progressed and not thread.is_alive() and not failures
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').read_text().splitlines()]
+    records = [row['facts'] for row in rows if row['event']=='ORACLE_INGRESS_LOCK_WAIT']
+    assert len(records) == 1 and records[0]['lock_hold_ns'] >= 5_000_000
+    assert records[0]['source_stamp_ns'] == f.clock.ros

@@ -17944,7 +17944,8 @@ def test_reset_measurement_evidence_does_not_wait_for_emit_lock(tmp_path):
 
 
 @pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK',
-    'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', 'INGRESS_LOCK_TIMING'])
+    'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', 'INGRESS_LOCK_TIMING',
+    'ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING'])
 def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
     sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
     io = object.__new__(TrainingWorkerIO)
@@ -17962,7 +17963,8 @@ def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
 
 
 @pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK',
-    'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', 'INGRESS_LOCK_TIMING'])
+    'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', 'INGRESS_LOCK_TIMING',
+    'ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING'])
 def test_reset_measurement_evidence_queue_capacity_fails_closed(event):
     started, release = threading.Event(), threading.Event()
     def write(*_args, **_kwargs):
