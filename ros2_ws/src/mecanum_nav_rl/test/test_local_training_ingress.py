@@ -2586,7 +2586,8 @@ def test_oracle_wire_direct_route_is_scoped_and_fails_closed():
     assert complete.is_set()
 
 
-def test_safety_state_snapshot_does_not_hold_physics_ingress_lock(source, monkeypatch):
+@pytest.mark.parametrize('blocked_stage', ['serialize', 'history_copy'])
+def test_safety_state_snapshot_does_not_hold_physics_ingress_lock(source, monkeypatch, blocked_stage):
     """Snapshot SafetyState chậm không nên giữ khóa physics shared."""
     from mecanum_nav_rl_interfaces.msg import SafetyState
     from mecanum_nav_rl.runtime_simulation import local_training_ingress as module
@@ -2600,13 +2601,25 @@ def test_safety_state_snapshot_does_not_hold_physics_ingress_lock(source, monkey
     entered, release, oracle_done = threading.Event(), threading.Event(), threading.Event()
     errors = []
     original = module.serialize_message
+    original_copy = module.copy.deepcopy
+    state_copies = 0
 
     def blocked_serialize(value):
-        if value is state:
+        if value is state and blocked_stage == 'serialize':
             entered.set()
             if not release.wait(2):
                 raise TimeoutError('serializer release timed out')
         return original(value)
+
+    def blocked_copy(value, *args, **kwargs):
+        nonlocal state_copies
+        if value is state:
+            state_copies += 1
+            if blocked_stage == 'history_copy' and state_copies == 2:
+                entered.set()
+                if not release.wait(2):
+                    raise TimeoutError('history snapshot release timed out')
+        return original_copy(value, *args, **kwargs)
 
     def safety_callback():
         try:
@@ -2622,6 +2635,7 @@ def test_safety_state_snapshot_does_not_hold_physics_ingress_lock(source, monkey
             errors.append(error)
 
     monkeypatch.setattr(module, 'serialize_message', blocked_serialize)
+    monkeypatch.setattr(module.copy, 'deepcopy', blocked_copy)
     safety = threading.Thread(target=safety_callback, daemon=True)
     oracle = threading.Thread(target=oracle_callback, daemon=True)
     safety.start()
@@ -2638,6 +2652,17 @@ def test_safety_state_snapshot_does_not_hold_physics_ingress_lock(source, monkey
     assert f.ingress.safety_state == state
     assert f.ingress.safety_state is not state
     assert f.ingress.safety_states[-1][2] is not f.ingress.safety_state
+    received = f.ingress.safety_received_ns
+    history_count = len(f.ingress.safety_states)
+    f.clock.steady += 10_000_000
+    f.ingress.on_safety_state(state)
+    assert f.ingress.safety_received_ns == received
+    assert len(f.ingress.safety_states) == history_count
+    state.header.frame_id = 'fixture mutation'
+    assert f.ingress.safety_state.header.frame_id == 'base_link'
+    assert f.ingress.safety_states[-1][2].header.frame_id == 'base_link'
+    f.ingress.safety_state.header.frame_id = 'latest only'
+    assert f.ingress.safety_states[-1][2].header.frame_id == 'base_link'
 
 
 def test_oracle_serialization_does_not_hold_physics_ingress_lock(source, monkeypatch):

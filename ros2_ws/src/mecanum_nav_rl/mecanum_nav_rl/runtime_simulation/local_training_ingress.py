@@ -1357,6 +1357,7 @@ class LocalTrainingIngress:
             raw, semantic = serialize_message(msg), safety_payload_bytes(msg)
             digest = hashlib.sha256(semantic).hexdigest()
             snapshot = copy.deepcopy(msg)
+            history_snapshot = copy.deepcopy(msg)
             payload_sha256, raw_hex = hashlib.sha256(raw).hexdigest(), raw.hex()
             with self._timed_ingress_lock('safety_state', {
                     'stamp_ns':stamp_ns(msg.header.stamp)}):
@@ -1369,7 +1370,7 @@ class LocalTrainingIngress:
                 self._record_receive_clock(self.safety_received_ns, self.ros_now())
                 self.safety_states.append((stamp_ns(msg.header.stamp),
                                            self.safety_received_ns,
-                                           copy.deepcopy(msg)))
+                                           history_snapshot))
                 self._last_safety_payload = digest
                 event_facts = {'semantic_payload_sha256': digest,
                     'payload_encoding':'SafetyState full fields canonical JSON/v1',
