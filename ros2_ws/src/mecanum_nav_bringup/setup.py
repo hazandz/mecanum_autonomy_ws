@@ -81,7 +81,12 @@ setup(
                 "launch/manual_slam_ydlidar_x3.launch.py",
                 "launch/manual_slam_bno055_i2c.launch.py",
                 "launch/manual_slam_mapping.launch.py",
+                "launch/manual_slam_rviz.launch.py",
             ],
+        ),
+        (
+            "share/" + package_name + "/rviz",
+            ["rviz/manual_slam_map.rviz"],
         ),
     ],
     install_requires=["setuptools"],

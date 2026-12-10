@@ -1,0 +1,327 @@
+{
+  "evidence_origin": "Kết quả đã ghi ở workspace nguồn trong phiên trước; đối chiếu hash source trước khi tạo snapshot, không chạy lại robot trong phiên Git delivery.",
+  "offline": {
+    "tests": 60,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.796,
+    "original_junit_sha256": "fc372cc0614654b953f1359deba9c9f135c40133a5c4ebeed6a81001e0fbe6e0",
+    "cases": [
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_launch",
+        "name": "test_manual_slam_launch_has_only_explicit_direct_joy_route"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_launch",
+        "name": "test_manual_slam_launch_requires_real_paths_and_measured_sensor_transforms"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_launch",
+        "name": "test_manual_slam_speed_candidate_and_unverified_button_indices_are_explicit"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_launch",
+        "name": "test_jazzy_actions_construct_with_lifecycle_namespace_and_joy_clock"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_launch",
+        "name": "test_bno055_wrapper_passes_exact_i2c_parameter_names_and_values"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_rviz_launch",
+        "name": "test_manual_slam_rviz_config_restores_three_displays_with_qos"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_rviz_launch",
+        "name": "test_manual_slam_rviz_launch_has_only_viewer_and_visual_tf"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_rviz_launch",
+        "name": "test_visual_model_preserves_cad_but_cannot_publish_hardware_or_localization_tf"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_rviz_launch",
+        "name": "test_missing_mesh_aborts_before_robot_state_publisher"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_startup_rejects_domain_42_before_loading_ros"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_startup_selects_the_same_rmw_for_the_viewer_profile"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_extrinsic_rejects_unresolved_or_nonfinite_values[None]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_extrinsic_rejects_unresolved_or_nonfinite_values[True]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_extrinsic_rejects_unresolved_or_nonfinite_values[nan]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_extrinsic_rejects_unresolved_or_nonfinite_values[inf]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_extrinsic_rejects_unresolved_or_nonfinite_values[0]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_extrinsic_preserves_confirmed_values_and_requires_all_axes"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_extrinsic_rejects_duplicate_coordinates"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_save_map_calls_installed_tool_and_resolves_image_without_overwrite"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_map_name_cannot_escape_or_inject_cli_arguments[../old]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_map_name_cannot_escape_or_inject_cli_arguments[/tmp/map]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_map_name_cannot_escape_or_inject_cli_arguments[]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_map_name_cannot_escape_or_inject_cli_arguments[a b]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_map_name_cannot_escape_or_inject_cli_arguments[-x]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_map_name_cannot_escape_or_inject_cli_arguments[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_save_failure_keeps_partial_output_and_blocks_reuse"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_tools",
+        "name": "test_saver_rejects_yaml_pointing_outside_reserved_directory"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_startup_orchestration_orders_lifecycle_health_neutral_rearm_and_enable"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_lifecycle_service_transitions_configure_then_activate_from_unconfigured"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_lifecycle_service_activates_inactive_node_and_rejects_failed_transition"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_dependency_timeout_stops_before_rearm_or_enable[slam_active]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_dependency_timeout_stops_before_rearm_or_enable[safety_active]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_dependency_timeout_stops_before_rearm_or_enable[hardware_ready]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_non_neutral_joy_timeout_prevents_rearm_and_mapper_enable"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_rearm_or_motion_permission_failure_prevents_mapper_enable"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_shutdown_requests_software_disarm"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_readiness_requires_all_live_dependencies_and_neutral_joy"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_joy_neutral_gate_rejects_invalid_shape_motion_and_pressed_buttons"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_mapper_enable_requires_new_fresh_neutral_joy_after_service_call"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_mapping_launch_creates_async_lifecycle_and_coordinator_with_timeouts"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_mapping_launch_duplicate_process_exits_emit_only_one_shutdown"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_coordinator_imu_topic_matches_bno055_wrapper_pi_topic_contract"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_monitor_rejects_slam_toolbox_leaving_active[2]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_monitor_rejects_slam_toolbox_leaving_active[4]"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_monitor_checks_slam_lifecycle_and_main_finally_requests_disarm"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_manual_mapping_parameters_match_existing_async_mapping_configuration"
+      },
+      {
+        "class": "src.mecanum_nav_bringup.test.test_manual_slam_mapping_orchestration",
+        "name": "test_orchestrator_ros_jazzy_constructor_creates_only_gates_and_services"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_valid_fault_bits_are_preserved_as_mcu_measurements"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_pi_loss_and_stale_report_do_not_fabricate_mcu_faults"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_reserved_fault_and_invalid_estop_are_rejected"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_unknown_estop_is_fresh_diagnostic_with_unhealthy_heartbeat_and_faults_preserved"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_unmonitored_estop_unknown_is_truthful_but_mode_scoped"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_tracking_diagnostic_is_preserved_and_nonfatal_only_for_manual_bench"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_unknown_estop_through_session_is_not_transport_loss_and_preserves_fault"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_node_heartbeat_preserves_fresh_mcu_fault_after_session_invalidation[1]"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_node_heartbeat_preserves_fresh_mcu_fault_after_session_invalidation[256]"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_node_heartbeat_drops_stale_mcu_report_after_invalidation"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_tracking_diagnostic_survives_real_bridge_session_and_is_bench_warning"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_tracking_diagnostic_does_not_mask_transport_or_hard_motor_fault"
+      },
+      {
+        "class": "src.mecanum_base_bridge.test.test_heartbeat",
+        "name": "test_node_heartbeat_does_not_relabel_old_epoch_after_owner_change_and_reconnect"
+      }
+    ],
+    "build_laptop_seconds_recorded": 1.09,
+    "build_pi_seconds_recorded": 2.48
+  },
+  "runtime_reported": {
+    "stationary": true,
+    "baseline_seconds": 60.178025786,
+    "viewer_monitor_seconds": 180.046865258,
+    "viewer_open_wall_ns": 1796927050991121664,
+    "viewer_stop_wall_ns": 1796927233407411200,
+    "topics_at_pi": {
+      "/joy": {
+        "count": 2674,
+        "rate_hz": 14.658778609236537,
+        "max_receive_gap_s": 0.156180085,
+        "max_header_age_s": 0.056525758
+      },
+      "/scan": {
+        "count": 2134,
+        "rate_hz": 11.698516661223175,
+        "max_receive_gap_s": 0.147128299,
+        "max_header_age_s": 0.147710938
+      },
+      "/mcu/heartbeat": {
+        "count": 1824,
+        "rate_hz": 9.99910702440069,
+        "max_receive_gap_s": 0.14136148,
+        "max_header_age_s": 0.04147747
+      },
+      "/wheel/odometry_raw": {
+        "count": 9122,
+        "rate_hz": 50.00649905514424,
+        "max_receive_gap_s": 0.080423824,
+        "max_header_age_s": 0.061339929
+      },
+      "/odometry/filtered": {
+        "count": 5473,
+        "rate_hz": 30.002803039772463,
+        "max_receive_gap_s": 0.09916744,
+        "max_header_age_s": 0.081625876
+      },
+      "/tf": {
+        "count": 14590,
+        "rate_hz": 79.98189226206472,
+        "max_receive_gap_s": 0.080683878,
+        "max_header_age_s": null
+      },
+      "/map": {
+        "count": 182,
+        "rate_hz": 0.9977179158119108,
+        "max_receive_gap_s": 1.003129767,
+        "max_header_age_s": 0.17455881
+      }
+    },
+    "cpu_pct_all_cores_5s_samples": {
+      "mean": 23.499205565490893,
+      "max": 29.994810586403737
+    },
+    "ping_pi": {
+      "responses": 182,
+      "mean_ms": 49.40120879120879,
+      "max_ms": 1195.0
+    },
+    "ping_gateway": {
+      "responses": 182,
+      "mean_ms": 37.76582417582418,
+      "max_ms": 992.0
+    },
+    "map_save_and_no_overwrite": true,
+    "root_cause_confirmed": false,
+    "hang_fixed_confirmed": false,
+    "robot_motion_tested": false,
+    "historical_nvme_io_resolved": false,
+    "shutdown_limit": "BNO055 cần launcher escalation SIGTERM rồi SIGKILL; không phải SIGINT-only."
+  },
+  "evidence_ceiling": "IMPLEMENTED_OFFLINE_ONLY cho Git delivery; số đo bench không thay nghiệm thu, Gate/HIL hoặc REAL_READY."
+}

@@ -6,7 +6,7 @@ import rclpy
 import yaml
 from launch import LaunchContext
 from launch.substitutions import LaunchConfiguration
-from launch.actions import DeclareLaunchArgument, RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler, Shutdown
 from launch_ros.actions import LifecycleNode, Node
 from lifecycle_msgs.msg import State, Transition
 
@@ -256,6 +256,26 @@ def test_mapping_launch_creates_async_lifecycle_and_coordinator_with_timeouts():
         (key, value) for key, value in coordinator_params.items()
         if key[0].text == "imu_topic")
     assert imu_parameter[1][0].perform(context) == DEFAULT_IMU_TOPIC
+
+
+def test_mapping_launch_duplicate_process_exits_emit_only_one_shutdown():
+    spec = importlib.util.spec_from_file_location("manual_slam_mapping_shutdown", LAUNCH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    description = module.generate_launch_description()
+    handlers = [action.event_handler for action in description.entities
+                if isinstance(action, RegisterEventHandler)]
+    assert len(handlers) == 2
+    callbacks = [handler._OnActionEventBase__actions_on_event[0] for handler in handlers]
+    assert all(isinstance(callback, OpaqueFunction) for callback in callbacks)
+
+    context = LaunchContext()
+    first = callbacks[0].execute(context)
+    second = callbacks[1].execute(context)
+
+    assert len(first) == 2
+    assert isinstance(first[1], Shutdown)
+    assert second == []
 
 
 def test_coordinator_imu_topic_matches_bno055_wrapper_pi_topic_contract():

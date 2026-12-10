@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+source "$(dirname -- "${BASH_SOURCE[0]}")/_slam_environment.bash" pi
+echo 'CHÚ Ý: mapping sẽ gọi safety rearm và mapper enable khi gate đạt và Joy trung tính.'
+echo 'Sau đó gạt tay cầm có thể làm xe chạy. Đặt xe ở khu vực trống, sẵn sàng ngắt nguồn.'
+slam_launch mapping manual_slam_mapping.launch.py "$@"

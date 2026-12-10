@@ -1,0 +1,36 @@
+SNAPSHOT WORKSPACE MANUAL_SLAM ĐỂ AUDIT — 2026-12-11
+
+1. Mode và phạm vi
+Git delivery của source đang có trên branch slam-real-manual-test; không phải work package implementation canonical mới. Base 148fe4c4d812ee05670a15e2ed89348f5d3a86e5 được kiểm khớp remote trial branch. Branch audit riêng: audit/manual-slam-workspace-20261211. Không merge vào integration/implementation, main hoặc immutable baseline. Workspace nguồn, branch, index và nội dung dirty được giữ nguyên; commit tạo trong worktree riêng.
+
+2. Files tạo/sửa/đọc
+20 file source/test đang thay đổi được chụp đúng byte, gồm 5 script startup/save-map, viewer/RSP/description/RViz config, I2C wrapper, bringup metadata/README/tests, mapping shutdown handler và heartbeat wording/test. Danh sách đủ, SHA-256 và mode ở manifest cùng tên. Thêm ba file audit này: .txt, .manifest.json, .checks.json. Diff gồm cả công việc đã có trước bước Git delivery; không tuyên bố mọi dòng đều do bước này tạo. Không đưa build/install/log/rosbag/pcap/map thô hoặc credentials vào commit.
+
+3. Authority/contract/evidence
+Architecture DOCX là authority tối cao; AGENTS và ACR-MANUAL-SLAM-DIRECT-JOY-CMD-VEL đã đối chiếu, hash trong manifest. ACR chỉ là ngoại lệ MANUAL_SLAM bench; không mở rộng sang các mode AI/Nav2. Không sửa governance/AGENTS hoặc tự nâng nghiệm thu. GitHub là kênh audit source, không tự tạo hardware approval.
+Runtime đã có trước Git delivery được tóm tắt trong checks.json. Raw logs/pcap còn trên laptop, ngoài Git; hash/location trong manifest. Auditor chỉ có repo chưa độc lập xác minh được các raw log đó. Source local và subset Pi deployment được tách rõ trong manifest; đặc biệt không gán kết quả Pi cho mọi file local chưa deploy.
+
+4. Check/build/test
+60 test offline đã pass; source snapshot được đối chiếu hash với đúng source đã test. Build ghi nhận laptop 1.09s, Pi 2.48s ở phiên trước. Phiên Git delivery không chạy lại hardware, SLAM hoặc build. git diff --check được chạy ở source/staging; chỉ stage allowlist tường minh.
+Số đo đã ghi: baseline 60.178s, giám sát viewer 180.047s, xe đứng yên; map, scan và robot hiện; save YAML/PGM và từ chối ghi đè đạt. Đây là cửa sổ đo giới hạn, KHÔNG khẳng định đã hết lỗi treo.
+Bản source khóa BNO055 connection_type=i2c vì build symlink từng làm mất cấu hình I2C trong bản cài đặt, gây fallback UART trùng LiDAR. Hồi quy đó đã sửa và đo lại; không dùng nó giải thích stall RViz ban đầu.
+
+Các lệnh vận hành đã thử ở workspace nguồn (không chạy trong phiên push):
+Pi terminal 1: ROS_DOMAIN_ID=0 ~/slam_manual_ws/ros2_ws/scripts/slam-hardware
+Pi terminal 2: ROS_DOMAIN_ID=0 ~/slam_manual_ws/ros2_ws/scripts/slam-mapping
+Laptop: ROS_DOMAIN_ID=0 ~/mecanum_autonomy_ws_slam_test/ros2_ws/scripts/slam-rviz
+Pi lưu map: ROS_DOMAIN_ID=0 ~/slam_manual_ws/ros2_ws/scripts/slam-save-map ten_map_moi
+Script chọn Cyclone trên cả hai máy; không build khi startup. Mapping có thể tự rearm/enable sau gate và fresh neutral Joy. Viewer chỉ RSP/RViz; bánh trung tính, không quay theo encoder. Extrinsics/manifest/EKF/LiDAR/venv của Pi là cấu hình ngoài repo cần đối chiếu riêng, không có fallback tọa độ giả. Map xuất ~/maps/<tên>/map.yaml và map.pgm là bản nháp; không tự trở thành map canonical.
+
+5. Không chạy/không thay đổi
+Không runtime/movement, flash, deploy Pi, cập nhật plan/ledger hoặc thay branch/index workspace nguồn trong phiên Git delivery. Không force push, PR hoặc merge. Không đổi remote/credential. Không gán Git delivery là REAL_READY. Các ngoại lệ command watchdog/E-stop/tracking đã có trong ACR bench vẫn là ngoại lệ giảm coverage; không suy ra functional safety từ heartbeat healthy.
+
+6. Gap/risk/blocker
+Nguyên nhân gốc stall chưa chứng minh. Orchestrator chủ động disarm/dừng khi mất freshness đã có evidence; DDS burst/hotspot jitter và RMW/daemon là giả thuyết liên quan, không phải kết luận nguyên nhân duy nhất. Đổi RMW từng vẫn lỗi ở một phép thử; các cửa sổ đạt không chứng minh hết lỗi lâu dài. Chưa có đối chứng Ethernet/router khác. SSD/NVMe I/O lịch sử chưa được giải quyết; hiển thị/lưu map không chứng minh storage ổn. Chưa kiểm chứng khi Owner điều khiển xe hoặc bánh quay theo encoder. BNO055 shutdown còn cần escalation. Những giới hạn này phải giữ nguyên khi audit.
+
+7. Git diff --check
+PASS là điều kiện trước commit/push. Audit snapshot phải chỉ có 20 source/test file và 3 file audit. Đối chiếu commit parent với base trên, source blobs với manifest; không coi trạng thái working tree khác là snapshot này.
+
+8. Evidence và PLAN_UPDATE_PROPOSAL
+Git delivery: IMPLEMENTED_OFFLINE_ONLY. Số đo bench nêu trên được giữ như evidence có giới hạn; không nâng Gate 3/Gate 4/HIL/REAL_READY.
+PLAN_UPDATE_PROPOSAL: WP_ID chưa cấp, đây là snapshot audit MANUAL_SLAM; source branch slam-real-manual-test; audit branch audit/manual-slam-workspace-20261211; base 148fe4c4d812ee05670a15e2ed89348f5d3a86e5; commit snapshot lấy từ Git ref chứa file này. Dependency đã thỏa: base/remote trial khớp, source hashes khớp, 60 test đã ghi. Blocker: nguyên nhân stall và các gap mục 6. Next action đề xuất: audit độc lập exact commit, chỉ đề xuất implementation/runtime tiếp theo sau audit và quyền tương ứng. Không tự sửa plan/ledger.

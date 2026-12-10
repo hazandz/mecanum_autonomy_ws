@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+source "$(dirname -- "${BASH_SOURCE[0]}")/_slam_environment.bash" laptop
+slam_launch rviz manual_slam_rviz.launch.py "$@"

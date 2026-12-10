@@ -26,7 +26,8 @@ def test_pi_loss_and_stale_report_do_not_fabricate_mcu_faults():
         state = make_heartbeat(2, 9, active, fresh, report(1), transport)
         assert not state.healthy
     lost = make_heartbeat(2, 9, False, False, report(4096), False)
-    assert lost.fault_bits == 0 and "Pi observed" in lost.detail
+    assert not lost.healthy and lost.fault_bits == 0
+    assert lost.detail == "No fresh validated MCU telemetry; E-stop auxiliary UNKNOWN"
 
 
 def test_reserved_fault_and_invalid_estop_are_rejected():

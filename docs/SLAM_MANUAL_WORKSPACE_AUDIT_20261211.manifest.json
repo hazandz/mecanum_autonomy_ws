@@ -1,0 +1,158 @@
+{
+  "snapshot_date": "2026-12-11T02:10:27.956320+07:00",
+  "repository": "https://github.com/hazandz/mecanum_autonomy_ws.git",
+  "visibility_verified": "PUBLIC",
+  "source_branch": "slam-real-manual-test",
+  "source_base_commit": "148fe4c4d812ee05670a15e2ed89348f5d3a86e5",
+  "audit_branch": "audit/manual-slam-workspace-20261211",
+  "snapshot_commit": "Commit Git chứa manifest này; tra bằng git rev-parse HEAD khi checkout branch audit.",
+  "purpose": "Snapshot source MANUAL_SLAM hiện tại để audit; không phải integration hoặc thay đổi nghiệm thu.",
+  "source_files": {
+    "ros2_ws/src/mecanum_base_bridge/mecanum_base_bridge/heartbeat.py": {
+      "sha256": "1c276507fa42d08cfc4f1e65f4c53037eae4496cebeb12c96b3e1c493ac05afc",
+      "mode": "0o664",
+      "bytes": 3014
+    },
+    "ros2_ws/src/mecanum_base_bridge/test/test_heartbeat.py": {
+      "sha256": "d9c376fee1c53eeac0ab4d7fc6dc0def6c3891b29a16a16073f7458757c06df8",
+      "mode": "0o664",
+      "bytes": 11677
+    },
+    "ros2_ws/src/mecanum_nav_bringup/README_MANUAL_SLAM.md": {
+      "sha256": "c1af38c5a935b1db301e0d47cfcb9ab9cc7174b66275683f119596bd70f4702b",
+      "mode": "0o664",
+      "bytes": 12112
+    },
+    "ros2_ws/src/mecanum_nav_bringup/launch/manual_slam_bno055_i2c.launch.py": {
+      "sha256": "79ade75d7713734068b0891779bddcf42cb54e4b2dbd3e3c56a6c1f8bf03b179",
+      "mode": "0o664",
+      "bytes": 1142
+    },
+    "ros2_ws/src/mecanum_nav_bringup/launch/manual_slam_mapping.launch.py": {
+      "sha256": "6bebd5ebc0feb1440db4bae401fbcf250c205434c14eaf4c85855d38b530ba9b",
+      "mode": "0o664",
+      "bytes": 3886
+    },
+    "ros2_ws/src/mecanum_nav_bringup/package.xml": {
+      "sha256": "d3c46d4c3511a3dec5b62486932a378c6193c4fc033e22a0eab8d42d164a1b19",
+      "mode": "0o664",
+      "bytes": 1969
+    },
+    "ros2_ws/src/mecanum_nav_bringup/setup.py": {
+      "sha256": "dec39afcde417be914b6cbc246ef149126996a0917c53e2f063a0539d5fcae75",
+      "mode": "0o664",
+      "bytes": 3930
+    },
+    "ros2_ws/src/mecanum_nav_bringup/test/test_manual_slam_launch.py": {
+      "sha256": "c5952ff413d44b4d4e19f819ad0ebd75562987a4e9a516eda8e8aac63d215e49",
+      "mode": "0o664",
+      "bytes": 6557
+    },
+    "ros2_ws/src/mecanum_nav_bringup/test/test_manual_slam_mapping_orchestration.py": {
+      "sha256": "156df2201fb45185b6afa3ea34ab8efe32421058e34b7ac0b8a43d61e6264e1d",
+      "mode": "0o664",
+      "bytes": 16741
+    },
+    "ros2_ws/scripts/_slam_environment.bash": {
+      "sha256": "bea189efcfdc0f742f32fd194f83edc365b16014c7c54a09af660328faa38cf1",
+      "mode": "0o664",
+      "bytes": 3582
+    },
+    "ros2_ws/scripts/slam-hardware": {
+      "sha256": "45bcb3373c7c139f5dee3d535d8be35d66c554e6e4c52b71d185978b83d0113f",
+      "mode": "0o775",
+      "bytes": 884
+    },
+    "ros2_ws/scripts/slam-mapping": {
+      "sha256": "6614ef7b8bad02ef1d5b41b289837bad53732ac6129b28ce3646b98717549726",
+      "mode": "0o775",
+      "bytes": 366
+    },
+    "ros2_ws/scripts/slam-rviz": {
+      "sha256": "8407841021b30b9282b6974f39b73a6bb921b73c218b24fb0bb36b070ab77277",
+      "mode": "0o775",
+      "bytes": 142
+    },
+    "ros2_ws/scripts/slam-save-map": {
+      "sha256": "2ee6e6e00bcfd95bf3065799e3845f2b366627906600f73fe2d3a94a13bd4fb3",
+      "mode": "0o775",
+      "bytes": 234
+    },
+    "ros2_ws/src/mecanum_nav_bringup/launch/manual_slam_rviz.launch.py": {
+      "sha256": "e48d9b839ab54cf3f632bbcfb9b09bd697246afd997e5ed70e9d348d847fc1a0",
+      "mode": "0o664",
+      "bytes": 1053
+    },
+    "ros2_ws/src/mecanum_nav_bringup/mecanum_nav_bringup/manual_slam_description.py": {
+      "sha256": "f9d8d86a95b385ba5ed1457ac9c4de3c4f72f6e3afdd3640350ef67f2f331bca",
+      "mode": "0o664",
+      "bytes": 2489
+    },
+    "ros2_ws/src/mecanum_nav_bringup/mecanum_nav_bringup/manual_slam_tools.py": {
+      "sha256": "8d4ebc5dff206bf8751d407decceea187c2433b213ebd2ff10f1ca29d0b8d30c",
+      "mode": "0o664",
+      "bytes": 5863
+    },
+    "ros2_ws/src/mecanum_nav_bringup/rviz/manual_slam_map.rviz": {
+      "sha256": "d99900e3085f496e29f43e5e36bdf2319698a88b789282f88cfd28e64b8aa994",
+      "mode": "0o664",
+      "bytes": 1567
+    },
+    "ros2_ws/src/mecanum_nav_bringup/test/test_manual_slam_rviz_launch.py": {
+      "sha256": "3bde33c8923215c8873b3e66bc919ba9a4ef41196652bb7c4c6e9235ef788561",
+      "mode": "0o664",
+      "bytes": 3473
+    },
+    "ros2_ws/src/mecanum_nav_bringup/test/test_manual_slam_tools.py": {
+      "sha256": "fd261b712172d299ce14514e89933c37235a6c6c5d144eefbbbb03862ee64797",
+      "mode": "0o664",
+      "bytes": 4646
+    }
+  },
+  "source_files_count": 20,
+  "authority_hashes": {
+    "docs/MECANUM_NAV_DRL_Architecture.docx": "432eeac363a595cfcf7e81c4b66054fb674dba140a2ef3cffecd617ab8136204",
+    "AGENTS.md": "7217029d0acbf7decafaff54e010cefa1053529d1f834836509a533ffe56e412",
+    "docs/governance/decisions/ACR-MANUAL-SLAM-DIRECT-JOY-CMD-VEL.md": "8141c5c12a5f2b3ef0a5b97a807ddd81af9f296ce32342fdc69dc087d2745d3b"
+  },
+  "pi_deployed_subset_comparison": {
+    "ros2_ws/src/mecanum_nav_bringup/launch/manual_slam_bno055_i2c.launch.py": {
+      "pi_evidence_sha256": "79ade75d7713734068b0891779bddcf42cb54e4b2dbd3e3c56a6c1f8bf03b179",
+      "same_as_snapshot": true
+    },
+    "ros2_ws/src/mecanum_nav_bringup/package.xml": {
+      "pi_evidence_sha256": "597ebd605fdc22bebe2e467c4699061866eedac4d3e72d0fc24c22fcccfc3e03",
+      "same_as_snapshot": false
+    },
+    "ros2_ws/scripts/_slam_environment.bash": {
+      "pi_evidence_sha256": "bea189efcfdc0f742f32fd194f83edc365b16014c7c54a09af660328faa38cf1",
+      "same_as_snapshot": true
+    },
+    "ros2_ws/scripts/slam-hardware": {
+      "pi_evidence_sha256": "45bcb3373c7c139f5dee3d535d8be35d66c554e6e4c52b71d185978b83d0113f",
+      "same_as_snapshot": true
+    },
+    "ros2_ws/scripts/slam-mapping": {
+      "pi_evidence_sha256": "6614ef7b8bad02ef1d5b41b289837bad53732ac6129b28ce3646b98717549726",
+      "same_as_snapshot": true
+    },
+    "ros2_ws/scripts/slam-save-map": {
+      "pi_evidence_sha256": "2ee6e6e00bcfd95bf3065799e3845f2b366627906600f73fe2d3a94a13bd4fb3",
+      "same_as_snapshot": true
+    },
+    "ros2_ws/src/mecanum_nav_bringup/mecanum_nav_bringup/manual_slam_tools.py": {
+      "pi_evidence_sha256": "8d4ebc5dff206bf8751d407decceea187c2433b213ebd2ff10f1ca29d0b8d30c",
+      "same_as_snapshot": true
+    }
+  },
+  "pi_note": "Không khẳng định toàn bộ snapshot local đã chạy trên Pi. Pi dùng subset đã triển khai; metadata package.xml có thể khác. Heartbeat wording và mapping shutdown source local là thay đổi audit/offline, không tự coi đã runtime-verified trên Pi.",
+  "raw_evidence_not_uploaded": {
+    "local_folder": "~/slam-rviz-investigation-20261210T230545",
+    "sha256": {
+      "pi-final-evidence.tar.gz": "10d1703794625366277daaad9df09bdffbe4dd123021ae4996ccdef6884077d0",
+      "final-measurement-summary.json": "3d591017aa1a1227f6640840250fd3334d7801490ae2cc5fad9f3bd6544fe47a",
+      "BAO_CAO_DIEU_TRA.txt": "a1e6c89e3e60467d433883dc19e5ef655edece0fd2a6c9576515fcc03966894e",
+      "FINAL_ARTIFACT_SHA256SUMS": "f931ee24f59ebf770c60d3da0cbd83cba2293c0169459e64204a13af016eb713"
+    }
+  }
+}

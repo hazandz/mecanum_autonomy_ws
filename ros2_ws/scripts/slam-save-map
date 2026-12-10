@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -e
+[[ $# == 1 ]] || { echo "Dùng: $0 ten_map_moi" >&2; exit 2; }
+source "$(dirname -- "${BASH_SOURCE[0]}")/_slam_environment.bash" pi
+exec "$SLAM_PYTHON" -m mecanum_nav_bringup.manual_slam_tools save-map "$1"

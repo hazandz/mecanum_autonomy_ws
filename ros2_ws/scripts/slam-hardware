@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+source "$(dirname -- "${BASH_SOURCE[0]}")/_slam_environment.bash" pi
+set -u
+SLAM_ROOT="$(dirname -- "$SLAM_WS")"
+EXTRINSICS="${SLAM_EXTRINSICS:-$SLAM_ROOT/config/manual_slam_extrinsics.yaml}"
+sensor_text="$("$SLAM_PYTHON" -m mecanum_nav_bringup.manual_slam_tools sensor-arguments "$EXTRINSICS")"
+mapfile -t sensor_args <<< "$sensor_text"
+echo 'Hardware khởi động disarmed; terminal mapping có thể tự rearm/enable sau các gate.'
+slam_launch hardware manual_slam.launch.py \
+    hardware_manifest:="$SLAM_ROOT/hardware_manifest_watchdog_bench.yaml" \
+    ekf_params_file:="$SLAM_ROOT/config/ekf_wheel_gyro.yaml" \
+    lidar_parameter_file:="$HOME/ydlidar_ros2_ws/config/x3_real.yaml" \
+    serial_device:=/dev/ttyAMA0 \
+    lidar_port:=/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0 \
+    "${sensor_args[@]}" "$@"

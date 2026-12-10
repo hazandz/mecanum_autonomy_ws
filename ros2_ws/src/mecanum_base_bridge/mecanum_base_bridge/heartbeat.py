@@ -52,8 +52,8 @@ def make_heartbeat(sequence: int, reset_epoch: int, session_active: bool,
                    and (faults == 0 or tracking_only)
                    and not estop and (not estop_aux_monitored or not unknown))
     if not trusted:
-        detail = ("Pi observed UART/session loss; E-stop auxiliary UNKNOWN"
-                  if unknown else "Pi observed UART/session loss")
+        detail = ("No fresh validated MCU telemetry; E-stop auxiliary UNKNOWN"
+                  if unknown else "No fresh validated MCU telemetry")
     else:
         details = []
         if faults & DIAGNOSTIC_MOTOR_TRACKING:

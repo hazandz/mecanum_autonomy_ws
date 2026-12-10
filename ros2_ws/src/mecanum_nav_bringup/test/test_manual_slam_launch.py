@@ -3,6 +3,7 @@ import importlib.util
 
 from launch import LaunchContext
 from launch_ros.actions import LifecycleNode, Node
+from launch_ros.utilities import evaluate_parameters
 
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -133,11 +134,11 @@ def test_bno055_wrapper_passes_exact_i2c_parameter_names_and_values():
     context = LaunchContext()
     context.launch_configurations.update({"i2c_bus": "1", "i2c_addr": "41",
                                           "frame_id": "imu_link", "use_sim_time": "false"})
-    params = {key[0].text: value[0].perform(context) if isinstance(value, tuple)
-              else value for key, value in node._Node__parameters[0].items()}
-    assert params["i2c_addr"] == "41"
+    params = evaluate_parameters(context, node._Node__parameters)[0]
+    assert params["connection_type"] == "i2c"
+    assert params["i2c_addr"] == 41
     assert "i2c_address" not in params
-    assert params["i2c_bus"] == "1"
+    assert params["i2c_bus"] == 1
     assert params["frame_id"] == "imu_link"
     assert params["data_query_frequency"] == 50
-    assert params["use_sim_time"] == "false"
+    assert params["use_sim_time"] is False
