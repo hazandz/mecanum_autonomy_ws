@@ -12,7 +12,8 @@ class BoundedIngressLock:
     def __init__(self, *, slot_count=16, rows_per_slot=512):
         self._raw = threading.RLock()
         self._local = threading.local()
-        self._slots = [{'tid':None, 'rows':[], 'dropped':0} for _ in range(slot_count)]
+        self._slots = [{'tid':None, 'rows':[], 'dropped':0,
+            'application_notify_rows':[], 'application_notify_dropped':0} for _ in range(slot_count)]
         self._free = list(range(slot_count))
         self._rows_per_slot = rows_per_slot
         self._window = None
@@ -149,6 +150,44 @@ class BoundedIngressLock:
 
     def __exit__(self, *args):
         self.release()
+
+    def begin_application_notify(self):
+        """Chỉ đo notification trong outer hold đã được ghi nhận."""
+        try:
+            window = self._window
+            index = getattr(self._local, 'slot_index', None)
+            if (window is None or window['end_ns'] is not None or index is None
+                    or getattr(self._local, 'entry', None) is None):
+                return None
+            cpu = time.thread_time_ns()
+            now = time.monotonic_ns()
+            if now >= window['deadline_ns']:
+                return None
+            return index, now, cpu
+        except Exception:
+            self._metadata_errors = True
+            return None
+
+    def end_application_notify(self, started, *, publisher_id, sequence, received_ns, success):
+        if started is None:
+            return
+        try:
+            index, start, cpu_start = started
+            end = time.monotonic_ns()
+            cpu_end = time.thread_time_ns()
+            window = self._window
+            boundary = (window is None or end >= window['deadline_ns']
+                or (window['end_ns'] is not None and end >= window['end_ns']))
+            slot = self._slots[index]
+            if len(slot['application_notify_rows']) >= self._rows_per_slot:
+                slot['application_notify_dropped'] += 1
+                return
+            slot['application_notify_rows'].append({'started_ns':start, 'completed_ns':end,
+                'thread_cpu_started_ns':cpu_start, 'thread_cpu_completed_ns':cpu_end,
+                'publisher_id':publisher_id, 'sequence':sequence, 'received_ns':received_ns,
+                'success':success, 'boundary':boundary})
+        except Exception:
+            self._metadata_errors = True
 
     def report(self):
         return {'schema':'b23_ingress_lock_probe/v1', 'window':self._window,

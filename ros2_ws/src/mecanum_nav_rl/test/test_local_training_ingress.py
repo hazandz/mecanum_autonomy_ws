@@ -3347,3 +3347,75 @@ def test_oracle_lock_wait_default_trace_emits_without_shared_emitter(source, tmp
     records = [row['facts'] for row in rows if row['event']=='ORACLE_INGRESS_LOCK_WAIT']
     assert len(records) == 1 and records[0]['lock_hold_ns'] >= 5_000_000
     assert records[0]['source_stamp_ns'] == f.clock.ros
+
+
+
+@pytest.mark.parametrize('last_arrival', ['backend', 'receipt'])
+@pytest.mark.parametrize('fail_notification', [False, True])
+@pytest.mark.parametrize('probe_enabled', [False, True])
+def test_application_notify_probe_preserves_production_result(source, last_arrival, fail_notification, probe_enabled):
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+
+    f = source
+    if probe_enabled:
+        f.ingress.lock = BoundedIngressLock()
+        f.ingress.lock.open_window()
+    receipt = f.receipt(1)
+    status = f.backend(iteration=1, sequence=1)
+    status.applied_receipt_valid = True
+    status.applied_final_publisher_instance_id = 55
+    status.applied_final_publish_sequence = 1
+    status.applied_physics_iteration = 1
+    status.applied_sim_stamp = stamp(f.clock.ros)
+    if last_arrival == 'backend':
+        f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
+        invoke = lambda: f.ingress.on_backend(status, received_steady_ns=f.clock.steady)
+    else:
+        f.ingress.on_backend(status, received_steady_ns=f.clock.steady)
+        invoke = lambda: f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
+    seen = []
+    def notify(key, received):
+        seen.append((key, received))
+        if fail_notification:
+            raise ValueError('original notification error')
+    f.ingress.application_ready_callback = notify
+    if fail_notification:
+        with pytest.raises(ValueError, match='original notification error'):
+            invoke()
+    else:
+        invoke()
+    assert seen == [(1, f.clock.steady)]
+    if probe_enabled:
+        f.ingress.lock.close_window()
+        report = f.ingress.lock.report()
+        rows = [row for slot in report['threads'] for row in slot['application_notify_rows']]
+        assert len(rows) == 1
+        row = rows[0]
+        assert (row['publisher_id'], row['sequence'], row['received_ns'], row['success']) == (
+            55, 1, f.clock.steady, not fail_notification)
+        assert not row['boundary'] and row['started_ns'] <= row['completed_ns']
+        assert row['thread_cpu_started_ns'] <= row['thread_cpu_completed_ns']
+    assert 1 in f.ingress._application_bytes and 1 in f.ingress._receipt_views
+    if fail_notification:
+        assert not any(name == 'NATIVE_APPLICATION_JOINED' for name, _ in f.events)
+        if last_arrival == 'backend':
+            assert f.clock.ros not in f.ingress._states
+        else:
+            assert 1 not in f.ingress._unresolved_applications
+            assert not any(name == 'RECEIPT_RECEIVED' for name, _ in f.events)
+    else:
+        assert sum(name == 'NATIVE_APPLICATION_JOINED' for name, _ in f.events) == 1
+
+
+def test_application_notify_probe_marks_capacity_and_boundary():
+    from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedIngressLock
+    lock = BoundedIngressLock(slot_count=1, rows_per_slot=1)
+    lock.open_window()
+    with lock:
+        first = lock.begin_application_notify()
+        lock.close_window()
+        lock.end_application_notify(first, publisher_id=55, sequence=1, received_ns=2, success=True)
+        lock.end_application_notify(first, publisher_id=55, sequence=2, received_ns=3, success=False)
+    slot = lock.report()['threads'][0]
+    assert slot['application_notify_rows'][0]['boundary'] is True
+    assert slot['application_notify_dropped'] == 1

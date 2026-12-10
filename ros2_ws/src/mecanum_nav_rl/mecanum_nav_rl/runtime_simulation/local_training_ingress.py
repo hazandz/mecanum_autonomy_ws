@@ -1517,7 +1517,17 @@ class LocalTrainingIngress:
             self._fail('native application does not join actual receipt context/stamp')
         notify_application = getattr(self, 'application_ready_callback', None)
         if callable(notify_application):
-            notify_application(receipt.final_publish_sequence, received)
+            probe_start = getattr(self.lock, 'begin_application_notify', None)
+            probe_end = getattr(self.lock, 'end_application_notify', None)
+            started = probe_start() if callable(probe_start) and callable(probe_end) else None
+            success = False
+            try:
+                notify_application(receipt.final_publish_sequence, received)
+                success = True
+            finally:
+                if started is not None:
+                    probe_end(started, publisher_id=receipt.final_publisher_instance_id,
+                        sequence=receipt.final_publish_sequence, received_ns=received, success=success)
         data = {'source_instance_id': receipt.source_instance_id, 'source_sequence': receipt.source_sequence,
             'step_index': receipt.step_index, 'transition_id': receipt.transition_id,
             'publisher_instance_id': receipt.final_publisher_instance_id,
