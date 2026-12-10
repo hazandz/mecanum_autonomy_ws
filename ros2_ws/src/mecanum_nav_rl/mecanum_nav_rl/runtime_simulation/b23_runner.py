@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import functools
 import hashlib
 import json
 import math
@@ -1377,6 +1378,15 @@ def bounded_worker_thread_handoff(interval_s=0.001):
             if _HANDOFF_USERS == 0:
                 sys.setswitchinterval(_HANDOFF_PREVIOUS_INTERVAL)
                 _HANDOFF_PREVIOUS_INTERVAL = _HANDOFF_ACTIVE_INTERVAL = None
+
+
+def bounded_async_worker_thread_handoff(callback):
+    """Giữ handoff trong toàn coroutine, kể cả await và hủy."""
+    @functools.wraps(callback)
+    async def wrapped(*args, **kwargs):
+        with bounded_worker_thread_handoff():
+            return await callback(*args, **kwargs)
+    return wrapped
 
 
 _RESET_HANDOFF_LOCK = threading.Lock()
@@ -13062,6 +13072,7 @@ class TrainingWorkerIO:
         })
         return replayed
 
+    @bounded_async_worker_thread_handoff
     async def policy_step(self, b1, action, *, hold_after_adapter_issuance=False,
                           close_after_held_receipt=None, prebind_admission=False,
                           measurement_fault_case=None,

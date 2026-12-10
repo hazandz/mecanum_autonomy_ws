@@ -11376,6 +11376,7 @@ def test_r02d_inhibits_before_waiting_for_native_hold_marker():
     'nominal_issued_cutoff','prebind_elapsed_deadline',
     'admission_refresh_after_issue','r02e_first_slot','r02g_close_path'])
 def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timing, monkeypatch):
+    import sys
     from builtin_interfaces.msg import Time
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, LocalTrainingSafetyInput, SafetyLifecycleState
     from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
@@ -11473,6 +11474,8 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
             value.ingress.backend_state.applied_receipt_valid = True
             value.ingress.backend_received_ns = clock.ns
     def safety_tick():
+        if timing == 'ready':
+            assert sys.getswitchinterval() == 0.001
         history.append(('safety_tick', clock.ns))
         if timing == 'near_scan_cutoff' and adapter.command is not None:
             if adapter._last_deferred_scan_cutoff_ns is None:
@@ -11578,6 +11581,8 @@ def test_policy_step_orders_ack_sample_issue_safety_application_and_commit(timin
     value.control = NS(transact=transact)
     armed = []
     def arm(ack, *, publish_admission=True, freeze_after_first=False):
+        if timing == 'ready':
+            assert sys.getswitchinterval() == 0.001
         assert freeze_after_first is publish_admission
         history.append(('arm', ack.observed_steady_ns, publish_admission)); armed.append(ack)
         if timing == 'r09b_before_bind':
@@ -19334,3 +19339,67 @@ def test_backend_application_waiter_timeout_cleans_registration():
                 deadline_ns=io.deadline_ns, phase='exact application timeout')
         assert io._backend_application_waiters == 0
     asyncio.run(scenario())
+
+
+def test_policy_step_handoff_covers_await_and_restores_on_error_and_cancel():
+    """POLICY dùng handoff trong suốt await và khôi phục cả lỗi/hủy."""
+    import sys
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+    import inspect
+    assert inspect.iscoroutinefunction(TrainingWorkerIO.policy_step)
+    assert inspect.signature(TrainingWorkerIO.policy_step) == inspect.signature(
+        TrainingWorkerIO.policy_step.__wrapped__)
+    original = sys.getswitchinterval()
+    async def exercise(cancel):
+        value = object.__new__(TrainingWorkerIO)
+        value.now = lambda: 100
+        value.deadline_ns = 2_000_000_100
+        entered = asyncio.Event()
+        async def freeze(*, deadline_ns):
+            entered.set()
+            assert sys.getswitchinterval() == 0.001
+            if cancel:
+                await asyncio.Event().wait()
+            await asyncio.sleep(0)
+            assert sys.getswitchinterval() == 0.001
+            raise RuntimeError('original policy error')
+        value.freeze_step_streams = freeze
+        task = asyncio.create_task(value.policy_step(object(), (0.4, 0., 0.)))
+        await entered.wait()
+        assert sys.getswitchinterval() == 0.001
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(RuntimeError, match='original policy error'):
+                await task
+        assert sys.getswitchinterval() == original
+    asyncio.run(exercise(False))
+    asyncio.run(exercise(True))
+    assert sys.getswitchinterval() == original
+
+    async def overlap():
+        value = object.__new__(TrainingWorkerIO)
+        value.now = lambda: 100
+        value.deadline_ns = 2_000_000_100
+        entered = asyncio.Event()
+        async def freeze(*, deadline_ns):
+            entered.set()
+            await asyncio.Event().wait()
+        value.freeze_step_streams = freeze
+        with runner_module.bounded_worker_thread_handoff():
+            task = asyncio.create_task(value.policy_step(object(), (0.4, 0., 0.)))
+            await entered.wait()
+            class B1:
+                def commit_step(self, cutoff):
+                    assert sys.getswitchinterval() == 0.001
+                    return cutoff
+            assert runner_module.commit_b1_with_bounded_thread_handoff(B1(), 123) == 123
+        assert sys.getswitchinterval() == 0.001
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert sys.getswitchinterval() == original
+    asyncio.run(overlap())
