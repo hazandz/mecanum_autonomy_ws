@@ -18382,7 +18382,8 @@ def test_reset_measurement_evidence_does_not_wait_for_emit_lock(tmp_path):
 
 @pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK',
     'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', 'INGRESS_LOCK_TIMING',
-    'ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING'])
+    'ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING',
+    'B23_INGRESS_CALLBACK_SLOW', 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE'])
 def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
     sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
     io = object.__new__(TrainingWorkerIO)
@@ -18390,10 +18391,11 @@ def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
     io._event_sink_owner = sink
     io._event_sink = sink.record
     io.events = []
+    io.backend_status_executor_thread = threading.current_thread()
     sink._error = RuntimeError('synthetic writer failure')
     try:
         with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
-            io._emit(event, {'iteration':60})
+            io._emit(event, {'iteration':60, 'topic':'/mecanum/local_training/backend_state'})
     finally:
         with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
             sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
@@ -18401,7 +18403,8 @@ def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
 
 @pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK',
     'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', 'INGRESS_LOCK_TIMING',
-    'ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING'])
+    'ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING',
+    'B23_INGRESS_CALLBACK_SLOW', 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE'])
 def test_reset_measurement_evidence_queue_capacity_fails_closed(event):
     started, release = threading.Event(), threading.Event()
     def write(*_args, **_kwargs):
@@ -18413,12 +18416,13 @@ def test_reset_measurement_evidence_queue_capacity_fails_closed(event):
     io._event_sink_owner = sink
     io._event_sink = sink.record
     io.events = []
+    io.backend_status_executor_thread = threading.current_thread()
     try:
         sink.record('first', {})
         assert started.wait(1.)
         sink.record('second', {})
         with pytest.raises(RuntimeError, match='capacity exceeded'):
-            io._emit(event, {'iteration':60})
+            io._emit(event, {'iteration':60, 'topic':'/mecanum/local_training/backend_state'})
         assert sink.error is not None
     finally:
         release.set()
@@ -18913,3 +18917,136 @@ def test_emit_lock_probe_sink_failure_releases_lock_without_masking_error():
     thread.join(1.)
     assert not thread.is_alive() and acquired == [True]
     io._emit_lock.close_window()
+
+
+@pytest.mark.parametrize('kind', ['callback', 'cycle'])
+def test_backend_slow_diagnostics_do_not_wait_for_unrelated_emit_lock(kind):
+    """Backend giữ nguyên delivery nhưng enqueue diagnostic không đợi emit lock."""
+    from collections import deque
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    from rclpy.executors import TimeoutException
+    from rclpy.serialization import serialize_message
+    records, delivered, failures = [], [], []
+    entered, proceed = threading.Event(), threading.Event()
+    class Sink:
+        def record(self, name, facts, *, collected_ns=None): records.append((name, facts))
+        def sync(self): pass
+        def close(self): pass
+    queue = QueuedRunEvidence(Sink(), capacity=64)
+    worker = object.__new__(TrainingWorkerIO)
+    worker._event_sink = queue.record
+    worker._event_sink_owner = queue
+    worker._emit_lock = threading.RLock()
+    worker.emit = worker._emit
+    worker.events = []
+    worker.now = time.monotonic_ns
+    worker._last_dds_publication_sequences = {}
+    worker._physics_source_ingress_recent = deque(maxlen=64)
+    worker.fault_hooks = set()
+    worker.descriptor = {'backend_instance_id':41}
+    worker.ingress = NS(backend_state=None)
+    worker._r07c_restart_started_ns = None
+    worker._gil_cond_probe = None
+    worker.backend_status_executor_stop = threading.Event()
+    worker.backend_status_executor_error = None
+    message = SimulationContactState()
+    message.backend_instance_id, message.status_sequence, message.physics_iteration = 41, 27, 19
+    message.header.stamp.nanosec = 190_000_000
+    def receive(value, received_steady_ns=None):
+        delivered.append((value.physics_iteration, value.status_sequence))
+        entered.set()
+        assert proceed.wait(2.)
+        time.sleep(.025)
+    callback = worker.observed_callback(SimulationContactState,
+        '/mecanum/local_training/backend_state', receive)
+    wire = serialize_message(message)
+    class Handler:
+        def __call__(self):
+            entered.set()
+            assert proceed.wait(2.)
+            time.sleep(.025)
+            worker.backend_status_executor_stop.set()
+        def exception(self): return None
+        def result(self): return None
+    class Executor:
+        def __init__(self): self.pending = True
+        def wait_for_ready_callbacks(self, *, timeout_sec):
+            if self.pending:
+                self.pending = False
+                return Handler(), None, None
+            raise TimeoutException()
+    worker.backend_status_executor = Executor()
+    done = threading.Event()
+    def produce():
+        try:
+            if kind == 'callback':
+                now = time.time_ns()
+                callback(wire, {'source_timestamp':now,
+                    'received_timestamp':now, 'publication_sequence_number':9})
+            else:
+                worker._spin_backend_status_executor()
+        except BaseException as error:
+            failures.append(error)
+        finally:
+            done.set()
+    worker.backend_status_executor_thread = threading.Thread(target=produce)
+    worker.backend_status_executor_thread.start()
+    acquired = False
+    try:
+        assert entered.wait(2.)
+        worker._emit_lock.acquire()
+        acquired = True
+        proceed.set()
+        completed_while_held = done.wait(.2)
+    finally:
+        proceed.set()
+        if acquired:
+            worker._emit_lock.release()
+        worker.backend_status_executor_thread.join(2.)
+        queue.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert not worker.backend_status_executor_thread.is_alive() and not failures
+    assert completed_while_held
+    expected = ('B23_INGRESS_CALLBACK_SLOW' if kind == 'callback'
+        else 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE')
+    selected = [facts for name, facts in records if name == expected]
+    assert len(selected) == 1
+    if kind == 'callback':
+        assert delivered == [(19, 27)]
+        assert selected[0]['message_identity']['physics_iteration'] == 19
+        assert selected[0]['message_identity']['status_sequence'] == 27
+    else:
+        assert selected[0]['callback_wall_ns'] >= 20_000_000
+
+
+def test_backend_diagnostic_fifo_and_other_event_lock_scope():
+    records = []
+    sink = QueuedRunEvidence(NS(record=lambda name, facts, **_: records.append((name, facts)),
+        close=lambda: None), capacity=16)
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner, io._event_sink = sink, sink.record
+    io.events = []
+    emitted = threading.Event()
+    release = threading.Event()
+    def producer():
+        io._emit('B23_INGRESS_CALLBACK_SLOW', {'topic':'/mecanum/local_training/backend_state', 'iteration':67})
+        io._emit('B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE', {'iteration':67})
+        emitted.set()
+        assert release.wait(2.)
+        io._emit('PHYSICS_PAIR', {'iteration':67})
+    io.backend_status_executor_thread = threading.Thread(target=producer)
+    try:
+        with io._emit_lock:
+            io.backend_status_executor_thread.start()
+            assert emitted.wait(1.)
+            release.set()
+            io.backend_status_executor_thread.join(.05)
+            assert io.backend_status_executor_thread.is_alive()
+    finally:
+        release.set()
+        io.backend_status_executor_thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    relevant = [(name, facts) for name, facts in records if name != 'B23_WORKER_EVENT_BLOCK']
+    assert [name for name, _ in relevant] == [
+        'B23_INGRESS_CALLBACK_SLOW', 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE', 'PHYSICS_PAIR']
+    assert all(facts['iteration'] == 67 for _, facts in relevant)

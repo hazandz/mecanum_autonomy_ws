@@ -6802,6 +6802,12 @@ class TrainingWorkerIO:
             raise
 
     def _emit(self, name, facts):
+        # Diagnostic backend giữ FIFO producer, không giữ emit lock chung.
+        if (threading.current_thread() is getattr(self, 'backend_status_executor_thread', None)
+                and (name == 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE'
+                    or (name == 'B23_INGRESS_CALLBACK_SLOW'
+                        and facts.get('topic') == '/mecanum/local_training/backend_state'))):
+            return self._event_sink(name, facts)
         # Các dòng chỉ thuộc sổ oracle giữ FIFO producer qua evidence queue.
         if (threading.current_thread() is getattr(self, 'oracle_executor_thread', None)
                 and (name in ('SAMPLE_RECEIVED', 'ADMISSION_BUILT', 'ADMISSION_PUBLISHED')
