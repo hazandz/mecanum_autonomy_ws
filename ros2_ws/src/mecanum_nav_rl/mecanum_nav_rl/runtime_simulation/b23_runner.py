@@ -6812,6 +6812,10 @@ class TrainingWorkerIO:
             raise
 
     def _emit(self, name, facts):
+        # Diagnostic SafetyState giữ FIFO producer qua bounded evidence queue.
+        if (name == 'B23_INGRESS_CALLBACK_SLOW'
+                and facts.get('topic') == '/mecanum/safety_state'):
+            return self._event_sink(name, facts)
         # Diagnostic backend giữ FIFO producer, không giữ emit lock chung.
         if (threading.current_thread() is getattr(self, 'backend_status_executor_thread', None)
                 and (name == 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE'

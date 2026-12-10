@@ -19707,3 +19707,243 @@ def test_oracle_start_error_retains_started_thread_for_cleanup(monkeypatch):
     value.emit = lambda *_args, **_kwargs: None
     assert value.close_context() == []
     assert not thread.is_alive() and order == ['node']
+
+
+def test_safety_state_slow_callback_enqueues_without_emit_lock(tmp_path):
+    """Production callback giữ DDS identity và FIFO khi emit lock đang bị giữ."""
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    from rclpy.serialization import serialize_message
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner, io._event_sink = sink, sink.record
+    io.emit = io._emit
+    io.events = []
+    io.now = time.monotonic_ns
+    io._last_dds_publication_sequences = {}
+    io.fault_hooks = set()
+    io._r07c_restart_started_ns = None
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    delivered, failures = [], []
+    msg = SafetyState()
+    msg.header.stamp.sec = 12
+    msg.header.stamp.nanosec = 345
+    def consume(value, received_steady_ns=None):
+        delivered.append((value.header.stamp.sec, value.header.stamp.nanosec))
+        sink.record('BEFORE_SLOW', {'key':17})
+        entered.set()
+        assert release.wait(2.)
+        time.sleep(.025)
+    callback = io.observed_callback(SafetyState, '/mecanum/safety_state', consume)
+    def produce():
+        try:
+            now = time.time_ns()
+            callback(serialize_message(msg), {'source_timestamp':now,
+                'received_timestamp':now, 'publication_sequence_number':17})
+            sink.record('AFTER_SLOW', {'key':17})
+        except BaseException as error:
+            failures.append(error)
+        finally:
+            done.set()
+    thread = threading.Thread(target=produce)
+    try:
+        thread.start()
+        assert entered.wait(2.)
+        with io._emit_lock:
+            release.set()
+            returned_while_held = done.wait(.3)
+    finally:
+        release.set()
+        thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert not thread.is_alive() and not failures
+    assert returned_while_held, 'SafetyState diagnostic chờ emit lock không liên quan'
+    assert delivered == [(12, 345)] and io.events == []
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    selected = [row for row in rows if row['event'] in ('BEFORE_SLOW', 'B23_INGRESS_CALLBACK_SLOW', 'AFTER_SLOW')]
+    assert [row['event'] for row in selected] == ['BEFORE_SLOW', 'B23_INGRESS_CALLBACK_SLOW', 'AFTER_SLOW']
+    facts = selected[1]['facts']
+    assert facts['topic'] == '/mecanum/safety_state'
+    assert facts['callback_stages']['publication_sequence_number'] == 17
+
+
+def test_safety_slow_scope_preserves_other_emit_lock():
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink = lambda *_: None
+    io.events = []
+    done = threading.Event()
+    def produce():
+        io._emit('B23_INGRESS_CALLBACK_SLOW', {'topic':'/mecanum/other'})
+        done.set()
+    thread = threading.Thread(target=produce)
+    with io._emit_lock:
+        thread.start()
+        assert not done.wait(.05)
+    thread.join(1.)
+    assert done.is_set() and not thread.is_alive()
+
+
+@pytest.mark.parametrize('failure', ['capacity', 'writer'])
+def test_safety_slow_queue_fail_closed_and_close(failure):
+    entered, release = threading.Event(), threading.Event()
+    def write(*_args, **_kwargs):
+        entered.set()
+        assert release.wait(2.)
+        if failure == 'writer':
+            raise ValueError('writer failed')
+    sink = QueuedRunEvidence(NS(record=write, close=lambda: None), capacity=1)
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner, io._event_sink = sink, sink.record
+    facts = {'topic':'/mecanum/safety_state', 'observed_ns':123}
+    sink.record('first', {})
+    assert entered.wait(1.)
+    if failure == 'capacity':
+        sink.record('second', {})
+        with pytest.raises(RuntimeError, match='capacity exceeded'):
+            io._emit('B23_INGRESS_CALLBACK_SLOW', facts)
+        release.set()
+    else:
+        release.set()
+        deadline = time.monotonic() + 1.
+        while sink.error is None and time.monotonic() < deadline:
+            time.sleep(.001)
+        with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+            io._emit('B23_INGRESS_CALLBACK_SLOW', facts)
+    with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert not sink._thread.is_alive()
+
+
+def test_safety_slow_preserves_callback_failure_and_flush(tmp_path, monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    from rclpy.serialization import serialize_message
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner, io._event_sink = sink, sink.record
+    io.emit = io._emit
+    io.events = []
+    io.now = time.monotonic_ns
+    io._last_dds_publication_sequences = {}
+    io.fault_hooks = set()
+    io._r07c_restart_started_ns = None
+    original = ValueError('safety callback failed')
+    def fail(_message, received_steady_ns=None):
+        raise original
+    monkeypatch.setattr(runner_module, 'worker_latency_diagnostic',
+                        lambda **_kwargs: {'wall_ns':25_000_000})
+    now = time.time_ns()
+    try:
+        callback = io.observed_callback(SafetyState, '/mecanum/safety_state', fail)
+        with pytest.raises(ValueError, match='safety callback failed') as raised:
+            callback(serialize_message(SafetyState()), {'source_timestamp':now,
+                'received_timestamp':now, 'publication_sequence_number':21})
+        assert raised.value is original
+    finally:
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert not sink._thread.is_alive()
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    diagnostics = [row for row in rows if row['event'] == 'B23_INGRESS_CALLBACK_SLOW']
+    assert len(diagnostics) == 1
+    assert diagnostics[0]['facts']['callback_stages']['publication_sequence_number'] == 21
+
+
+def test_safety_slow_real_ingress_commit_and_replay_without_emit_lock(tmp_path):
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import LocalTrainingIngress
+    from mecanum_nav_rl.runtime_simulation.local_training_coordinator import BackendSessionIdentity
+    from rclpy.serialization import serialize_message
+    profile_path = Path(__file__).resolve().parents[1] / 'config/v3/resolved/sim_train_local_training_soak.resolved.json'
+    profile = json.loads(profile_path.read_text())['training']['local_training']
+    clock = {'steady':2_000_000_000, 'ros':1_000_000_000}
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner, io._event_sink = sink, sink.record
+    io.emit = io._emit
+    io.events = []
+    io.now = time.monotonic_ns
+    io._last_dds_publication_sequences = {}
+    io.fault_hooks = set()
+    io._r07c_restart_started_ns = None
+    identity = BackendSessionIdentity('b23-test', 'a'*64, 'b'*64, 11, 22)
+    ingress = LocalTrainingIngress(identity, profile, final_publisher_id=55,
+        policy_source_id=33, safe_stop_source_id=44, safety_publish=lambda _:None,
+        emit=io.emit, now_ns=lambda:clock['steady'], now_ros_ns=lambda:clock['ros'])
+    io.ingress = ingress
+    ingress.bind_safety_publisher_gid(bytes(range(24)))
+    msg = SafetyState()
+    msg.header.frame_id = 'base_link'
+    msg.header.stamp.sec = 1
+    ingress.register_safety_publication(msg, source_instance_id=44)
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    failures = []
+    def consume(value, received_steady_ns=None):
+        ingress.on_safety_state(value)
+        entered.set()
+        assert release.wait(2.)
+        time.sleep(.025)
+    callback = io.observed_callback(SafetyState, '/mecanum/safety_state', consume)
+    def produce():
+        try:
+            now = time.time_ns()
+            callback(serialize_message(msg), {'source_timestamp':now,
+                'received_timestamp':now, 'publication_sequence_number':31})
+        except BaseException as error:
+            failures.append(error)
+        finally:
+            done.set()
+    thread = threading.Thread(target=produce)
+    try:
+        thread.start()
+        assert entered.wait(2.)
+        assert ingress.safety_received_ns == clock['steady']
+        assert len(ingress.safety_states) == 1
+        with io._emit_lock:
+            release.set()
+            returned_while_held = done.wait(.3)
+        thread.join(2.)
+        assert not failures and returned_while_held
+        before = ingress.safety_received_ns
+        clock['steady'] += 10_000_000
+        ingress.on_safety_state(msg)
+        assert ingress.safety_received_ns == before and len(ingress.safety_states) == 1
+    finally:
+        release.set()
+        thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    received = [i for i, row in enumerate(rows) if row['event'] == 'SAFETY_STATE_RECEIVED']
+    slow = [i for i, row in enumerate(rows) if row['event'] == 'B23_INGRESS_CALLBACK_SLOW']
+    assert len(received) == len(slow) == 1 and received[0] < slow[0]
+    assert rows[slow[0]]['facts']['callback_stages']['publication_sequence_number'] == 31
+
+
+def test_safety_slow_double_failure_preserves_existing_exception_chain(monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    from rclpy.serialization import serialize_message
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io.events = []
+    io.now = time.monotonic_ns
+    io._last_dds_publication_sequences = {}
+    io.fault_hooks = set()
+    io._r07c_restart_started_ns = None
+    original = ValueError('safety callback failed')
+    def sink(name, _facts):
+        if name == 'B23_INGRESS_CALLBACK_SLOW':
+            raise RuntimeError('diagnostic sink failed')
+    io._event_sink = sink
+    io.emit = io._emit
+    def fail(_message, received_steady_ns=None):
+        raise original
+    monkeypatch.setattr(runner_module, 'worker_latency_diagnostic',
+                        lambda **_kwargs: {'wall_ns':25_000_000})
+    now = time.time_ns()
+    callback = io.observed_callback(SafetyState, '/mecanum/safety_state', fail)
+    with pytest.raises(RuntimeError, match='diagnostic sink failed') as raised:
+        callback(serialize_message(SafetyState()), {'source_timestamp':now,
+            'received_timestamp':now, 'publication_sequence_number':22})
+    assert raised.value.__context__ is original
