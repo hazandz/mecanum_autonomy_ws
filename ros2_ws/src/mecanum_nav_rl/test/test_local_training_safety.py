@@ -194,6 +194,7 @@ def test_safety_critical_callback_records_rmw_queue_timing(monkeypatch):
 
     events = []
     node = object.__new__(SafetySupervisorNode)
+    node._queue_delay_snapshot = False
     node.local_training = NS(emit=lambda event, facts: events.append((event, facts)))
     monkeypatch.setattr(module.time, 'monotonic_ns', lambda: 1234)
     monkeypatch.setattr(module.time, 'thread_time_ns', lambda: 5678)
@@ -222,6 +223,7 @@ def test_safety_input_queue_snapshot_targets_watchdog_scale_delay(monkeypatch):
 
     calls = []
     node = object.__new__(SafetySupervisorNode)
+    node._queue_delay_snapshot = True
     node.local_training = NS(emit=lambda *_args: None)
     monkeypatch.setattr(module.time, 'monotonic_ns', lambda: 1234)
     monkeypatch.setattr(module.time, 'thread_time_ns', lambda: 5678)
@@ -254,6 +256,7 @@ def test_safety_callback_queue_snapshot_is_bounded_and_preserves_callback(monkey
 
     events = []
     node = object.__new__(SafetySupervisorNode)
+    node._queue_delay_snapshot = True
     node.local_training = NS(emit=lambda event, facts: events.append((event, facts)))
     monkeypatch.setattr(module.time, 'monotonic_ns', lambda: 1234)
     monkeypatch.setattr(module.time, 'thread_time_ns', lambda: 5678)
@@ -295,6 +298,7 @@ def test_delayed_policy_command_callback_schedules_identity_bound_snapshot(monke
 
     events, pending = [], []
     node = object.__new__(SafetySupervisorNode)
+    node._queue_delay_snapshot = True
     node.local_training = NS(emit=lambda event, facts: events.append((event, facts)))
     monkeypatch.setattr(module.time, 'monotonic_ns', lambda: 1234)
     monkeypatch.setattr(module.time, 'thread_time_ns', lambda: 5678)
@@ -1335,6 +1339,72 @@ events = []
 tick_now = [0]
 node = module.SafetySupervisorNode(local_training_context=ctx,
     evidence_sink=lambda *args: events.append(args), _steady_now_ns=lambda: tick_now[0])
+# Đường callback production không tạo thread snapshot khi chưa opt-in.
+from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput
+import time
+callback = next(cb for topic, cb, _, _ in node.subscriptions
+                if topic == '/mecanum/local_training/safety_input')
+message = LocalTrainingSafetyInput()
+info = NS(received_timestamp=time.time_ns() - 100_000_000,
+          source_timestamp=1, publication_sequence_number=7)
+before = len(thread_calls)
+callback(message, info)
+assert not any(call[:2] == ('start', 'local-training-safety-queue-snapshot')
+               for call in thread_calls[before:])
+assert any(event == 'SAFETY_CRITICAL_CALLBACK_INGRESS' for event, _ in events)
+try:
+    module.SafetySupervisorNode(local_training_context=ctx, _queue_delay_snapshot='yes')
+    raise AssertionError('non-bool snapshot option accepted')
+except TypeError:
+    pass
+opt_events = []
+opt = module.SafetySupervisorNode(local_training_context=ctx,
+    evidence_sink=lambda *args: opt_events.append(args), _steady_now_ns=lambda: tick_now[0],
+    _queue_delay_snapshot=True)
+opt_callback = next(cb for topic, cb, _, _ in opt.subscriptions
+                    if topic == '/mecanum/local_training/safety_input')
+before = len(thread_calls)
+for _ in range(4):
+    opt_callback(message, info)
+assert sum(call[:2] == ('start', 'local-training-safety-queue-snapshot')
+           for call in thread_calls[before:]) == 3
+assert sum(event == 'SAFETY_CRITICAL_CALLBACK_INGRESS' for event, _ in opt_events) == 4
+before = len(thread_calls)
+opt._stop_local_training_periodic_timer()
+assert not any(call[:2] == ('start', 'local-training-safety-queue-snapshot')
+               for call in thread_calls[before:])
+# Lỗi tạo thread chẩn đoán không che hành vi callback/fact.
+original_start = FakeThread.start
+def failed_start(self):
+    if self.name == 'local-training-safety-queue-snapshot':
+        raise RuntimeError('snapshot thread unavailable')
+    return original_start(self)
+FakeThread.start = failed_start
+fail_events = []
+fail_node = module.SafetySupervisorNode(local_training_context=ctx,
+    evidence_sink=lambda *args: fail_events.append(args), _steady_now_ns=lambda: tick_now[0],
+    _queue_delay_snapshot=True)
+fail_callback = next(cb for topic, cb, _, _ in fail_node.subscriptions
+                     if topic == '/mecanum/local_training/safety_input')
+fail_callback(message, info)
+assert any(event == 'SAFETY_CRITICAL_CALLBACK_INGRESS' for event, _ in fail_events)
+FakeThread.start = original_start
+original_callback = module.LocalTrainingSafetyAdapter.on_safety_input
+def callback_error(self, message):
+    raise RuntimeError('actual callback failure')
+module.LocalTrainingSafetyAdapter.on_safety_input = callback_error
+error_events = []
+error_node = module.SafetySupervisorNode(local_training_context=ctx,
+    evidence_sink=lambda *args: error_events.append(args), _steady_now_ns=lambda: tick_now[0])
+error_callback = next(cb for topic, cb, _, _ in error_node.subscriptions
+                      if topic == '/mecanum/local_training/safety_input')
+try:
+    error_callback(message, info)
+    raise AssertionError('callback error swallowed')
+except RuntimeError as error:
+    assert str(error) == 'actual callback failure'
+assert any(event == 'SAFETY_CRITICAL_CALLBACK_INGRESS' for event, _ in error_events)
+module.LocalTrainingSafetyAdapter.on_safety_input = original_callback
 assert {s[0] for s in node.subscriptions} == {'/scan', '/mecanum/cmd_policy',
  '/mecanum/safety_lifecycle_state', '/mecanum/local_training/safety_input', '/mecanum/local_training/backend_state'}
 groups = {topic: group for topic, _, _, group in node.subscriptions}

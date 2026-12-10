@@ -318,7 +318,10 @@ class SafetySupervisorNode(Node):
     )
 
     def __init__(self, *, local_training_context=None, evidence_sink=None,
-                 _steady_now_ns=None, **node_options) -> None:
+                 _steady_now_ns=None, _queue_delay_snapshot=False, **node_options) -> None:
+        if type(_queue_delay_snapshot) is not bool:
+            raise TypeError('_queue_delay_snapshot must be bool')
+        self._queue_delay_snapshot = _queue_delay_snapshot
         super().__init__("safety_supervisor", **node_options)
         if self.get_parameter("use_sim_time").value is not True:
             raise ValueError("SIM_EVAL_USE_SIM_TIME_MUST_BE_TRUE")
@@ -507,8 +510,8 @@ class SafetySupervisorNode(Node):
                     value = getattr(message, field, None)
                     if type(value) is int:
                         facts[field] = value
-                if topic in ('/mecanum/local_training/safety_input',
-                        '/mecanum/cmd_policy'):
+                if self._queue_delay_snapshot and topic in (
+                        '/mecanum/local_training/safety_input', '/mecanum/cmd_policy'):
                     policy_command = topic == '/mecanum/cmd_policy'
                     snapshot_facts = {
                         'topic':topic,
