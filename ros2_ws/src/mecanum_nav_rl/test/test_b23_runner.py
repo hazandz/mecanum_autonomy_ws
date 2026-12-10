@@ -18383,7 +18383,8 @@ def test_reset_measurement_evidence_does_not_wait_for_emit_lock(tmp_path):
 @pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK',
     'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', 'INGRESS_LOCK_TIMING',
     'ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING',
-    'B23_INGRESS_CALLBACK_SLOW', 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE'])
+    'B23_INGRESS_CALLBACK_SLOW', 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE',
+    'RESET_MEASUREMENT_VALIDATION', 'B23_WORKER_PUMP_GAP', 'B23_WORKER_PAUSE_OVERRUN'])
 def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
     sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
     io = object.__new__(TrainingWorkerIO)
@@ -18404,7 +18405,8 @@ def test_reset_measurement_evidence_preserves_queue_failure(tmp_path, event):
 @pytest.mark.parametrize('event', ['RESET_MEASUREMENT', 'B23_EXACT_INGRESS_CALLBACK',
     'RESET_PHYSICS_SNAPSHOT_LOCK_WAIT', 'INGRESS_LOCK_TIMING',
     'ORACLE_INGRESS_LOCK_WAIT', 'RESET_ORACLE_POST_LOCK_TIMING',
-    'B23_INGRESS_CALLBACK_SLOW', 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE'])
+    'B23_INGRESS_CALLBACK_SLOW', 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE',
+    'RESET_MEASUREMENT_VALIDATION', 'B23_WORKER_PUMP_GAP', 'B23_WORKER_PAUSE_OVERRUN'])
 def test_reset_measurement_evidence_queue_capacity_fails_closed(event):
     started, release = threading.Event(), threading.Event()
     def write(*_args, **_kwargs):
@@ -19050,3 +19052,98 @@ def test_backend_diagnostic_fifo_and_other_event_lock_scope():
     assert [name for name, _ in relevant] == [
         'B23_INGRESS_CALLBACK_SLOW', 'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE', 'PHYSICS_PAIR']
     assert all(facts['iteration'] == 67 for _, facts in relevant)
+
+
+@pytest.mark.parametrize('kind', ['validation', 'pump_gap', 'pause_overrun'])
+def test_main_timing_diagnostic_does_not_wait_for_emit_lock(tmp_path, monkeypatch, kind):
+    """Đường validation/pump thật không chờ emit lock chỉ để ghi timing."""
+    import asyncio
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io._event_sink_owner, io._event_sink = sink, sink.record
+    io.emit = io._emit
+    io.events = []
+    io.now = time.monotonic_ns
+    io._reset_wake_trace_state = {'lock':threading.Lock(), 'validator_remaining':1}
+    io.stop_requested = False
+    io.safety_executor_error = io.worker_executor_error = None
+    io._oracle_deferred_owner_enabled = True
+    io._deliver_future_receipts_after_clock = lambda: None
+    io._deliver_r04d_ingress_lifecycle_if_due = lambda: None
+    io.pump_error = None
+    async def pause(_seconds):
+        io.stop_requested = True
+    io.pause = pause
+    calls = []
+    def diagnostic(**_kwargs):
+        calls.append(1)
+        if (kind == 'pump_gap' and len(calls) == 1) or (kind == 'pause_overrun' and len(calls) == 2):
+            return {'wall_ns':25_000_000, 'thread_cpu_ns':100_000}
+        return None
+    monkeypatch.setattr(runner_module, 'worker_latency_diagnostic', diagnostic)
+    done, errors = threading.Event(), []
+    def produce():
+        try:
+            if kind == 'validation':
+                io._trace_reset_validation(NS(iteration=68, stamp_ns=680_000_000), 100, 120, True)
+            else:
+                asyncio.run(io._pump())
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            done.set()
+    thread = threading.Thread(target=produce)
+    try:
+        with io._emit_lock:
+            thread.start()
+            completed = done.wait(.3)
+    finally:
+        thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    assert not thread.is_alive() and not errors
+    assert completed, 'diagnostic bị giữ bởi emit lock'
+    expected = {'validation':'RESET_MEASUREMENT_VALIDATION', 'pump_gap':'B23_WORKER_PUMP_GAP',
+        'pause_overrun':'B23_WORKER_PAUSE_OVERRUN'}[kind]
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    selected = [row['facts'] for row in rows if row['event'] == expected]
+    assert len(selected) == 1
+    if kind == 'validation':
+        assert selected[0] == {'iteration':68, 'stamp_ns':680_000_000,
+            'started_ns':100, 'completed_ns':120, 'success':True}
+    else:
+        assert selected[0]['wall_ns'] == 25_000_000
+
+
+def test_main_timing_diagnostics_preserve_fifo_and_facts(tmp_path):
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink_owner, io._event_sink = sink, sink.record
+    io.events = []
+    events = [('RESET_MEASUREMENT_VALIDATION', {'iteration':68, 'success':True}),
+        ('B23_WORKER_PAUSE_OVERRUN', {'wall_ns':25_000_000}),
+        ('B23_WORKER_PUMP_GAP', {'wall_ns':30_000_000})]
+    try:
+        for event, facts in events:
+            io._emit(event, facts)
+    finally:
+        sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').open()]
+    assert [(row['event'], row['facts']) for row in rows] == events
+    assert io.events == []
+
+
+def test_main_timing_pump_preserves_sink_failure(monkeypatch):
+    import asyncio
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink = lambda *_: (_ for _ in ()).throw(RuntimeError('evidence failure'))
+    io.emit = io._emit
+    io.stop_requested = False
+    io.pump_error = None
+    io.now = time.monotonic_ns
+    monkeypatch.setattr(runner_module, 'worker_latency_diagnostic', lambda **_: {'wall_ns':25_000_000})
+    with pytest.raises(RuntimeError, match='evidence failure') as error:
+        asyncio.run(io._pump())
+    assert io.pump_error is error.value
