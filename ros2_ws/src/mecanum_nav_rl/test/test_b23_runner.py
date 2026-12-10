@@ -1766,6 +1766,10 @@ def test_worker_safety_timer_executor_runs_independently_and_joins():
     worker.safety_thread = None
     worker.worker_executor_stop = threading.Event()
     worker.worker_executor_thread = None
+    worker.oracle_executor_thread = None
+    worker.oracle_executor_stop = threading.Event()
+    worker._oracle_deferred_owner_enabled = False
+    worker._spin_oracle_executor = lambda: worker.oracle_executor_stop.wait(1.0)
     worker.worker_executor_error = None
     worker.pump_task = None
     worker.pump_error = None
@@ -8406,6 +8410,14 @@ def test_backend_status_and_oracle_executor_cleanup_join_before_destroying_nodes
     class Node:
         def destroy_node(self):
             order.append(('destroy', self))
+        def destroy_timer(self, timer):
+            order.append(('destroy_timer',)); return True
+        def destroy_guard_condition(self, guard):
+            order.append(('destroy_guard',)); return True
+    class Handle:
+        def unregister(self): order.append(('unregister_jump',))
+    class Timer:
+        def cancel(self): order.append(('cancel_timer',))
 
     status_node, oracle_node = Node(), Node()
     status_executor, oracle_executor = Executor(), Executor()
@@ -8421,6 +8433,9 @@ def test_backend_status_and_oracle_executor_cleanup_join_before_destroying_nodes
         target=oracle_stop.wait, daemon=False)
     worker.oracle_executor_thread.start()
     worker.oracle_executor_node = oracle_node
+    worker._oracle_catchup_jump_handle = Handle()
+    worker._oracle_catchup_timer = Timer()
+    worker._oracle_catchup_guard = object()
     worker.backend_status_executor_node = status_node
     worker.safety_executor = None
     worker.safety_thread = None
@@ -8436,9 +8451,44 @@ def test_backend_status_and_oracle_executor_cleanup_join_before_destroying_nodes
     assert not worker.oracle_executor_thread.is_alive()
     assert order == [
         ('shutdown', 1.0), ('shutdown', 1.0),
+        ('unregister_jump',), ('cancel_timer',), ('destroy_timer',), ('destroy_guard',),
         ('remove', status_node), ('destroy', status_node),
         ('remove', oracle_node), ('destroy', oracle_node),
     ]
+
+    # Thread còn sống: không hủy guard/timer/jump hoặc node đang được dùng.
+    order.clear()
+    retained = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    retained.oracle_executor_stop = threading.Event()
+    retained.oracle_executor = oracle_executor
+    retained.oracle_executor_thread = NS(join=lambda timeout:None, is_alive=lambda:True)
+    retained.oracle_executor_node = oracle_node
+    retained._oracle_catchup_jump_handle = Handle()
+    retained._oracle_catchup_timer = Timer()
+    retained._oracle_catchup_guard = object()
+    retained.backend_status_executor = None
+    retained.backend_status_executor_thread = None
+    retained.safety_executor = retained.safety_thread = retained.executor = None
+    retained.context = NS(ok=lambda:False)
+    retained.nodes = [oracle_node]
+    retained.safety = None
+    retained.emit = lambda *_args, **_kwargs: None
+    errors = retained.close_context()
+    assert 'oracle_executor_thread_not_joined' in errors
+    assert 'nodes_retained_until_owned_process_reap' in errors
+    assert not any(event[0] in ('unregister_jump', 'cancel_timer', 'destroy_timer',
+                                'destroy_guard', 'destroy') for event in order)
+
+    # Worker còn chạy clock callback: cũng phải giữ node và cả 3 resource.
+    order.clear()
+    retained.oracle_executor_thread = None
+    retained.worker_executor_stop = threading.Event()
+    retained.worker_executor_thread = NS(join=lambda timeout:None, is_alive=lambda:True)
+    errors = retained.close_context()
+    assert 'worker_executor_thread_not_joined' in errors
+    assert 'nodes_retained_until_owned_process_reap' in errors
+    assert not any(event[0] in ('unregister_jump', 'cancel_timer', 'destroy_timer',
+                                'destroy_guard', 'destroy') for event in order)
 
 
 def test_receipt_subscription_isolated_without_changing_approved_qos():
@@ -17579,7 +17629,8 @@ def test_oracle_inflight_failure_during_cleanup_is_retained(monkeypatch):
         worker.oracle_executor_error = None
         worker.oracle_executor = object()
         worker._oracle_cleanup_started = True
-        def spin(executor, stop, *, before_wait, max_nonempty_batches_per_yield):
+        def spin(executor, stop, *, before_wait, max_nonempty_batches_per_yield, timeout_s):
+            assert timeout_s == 0.002
             assert max_nonempty_batches_per_yield == 2
             assert callable(before_wait)
             stop.set()
@@ -19403,3 +19454,256 @@ def test_policy_step_handoff_covers_await_and_restores_on_error_and_cancel():
             await task
         assert sys.getswitchinterval() == original
     asyncio.run(overlap())
+
+
+def test_oracle_guard_wake_and_steady_timer_keep_fifo_and_expiry():
+    """Clock và enqueue đánh thức owner; timer pending giữ kiểm tuổi gốc."""
+    from collections import deque
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    from rclpy.clock import ClockType
+
+    class Timer:
+        def __init__(self, callback, clock):
+            self.callback, self.clock, self.cancelled = callback, clock, True
+        def is_canceled(self): return self.cancelled
+        def reset(self): self.cancelled = False
+        def cancel(self): self.cancelled = True
+    class Guard:
+        def __init__(self, callback): self.callback, self.triggers = callback, 0
+        def trigger(self): self.triggers += 1
+    class Node:
+        def create_timer(self, period, callback, *, clock, autostart):
+            assert period == .002 and not autostart and clock.clock_type == ClockType.STEADY_TIME
+            self.timer = Timer(callback, clock); return self.timer
+        def create_guard_condition(self, callback):
+            self.guard = Guard(callback); return self.guard
+    class RosClock:
+        def create_jump_callback(self, threshold, *, post_callback):
+            self.callback = post_callback; return NS(unregister=lambda:None)
+    clock = RosClock(); value = object.__new__(TrainingWorkerIO)
+    value.node = NS(get_clock=lambda:clock); value.oracle_executor_node = Node()
+    value._oracle_deferred_owner_enabled = True
+    value._oracle_cleanup_started = False
+    value._pending_future_ground_truth_lock = threading.Lock()
+    value._pending_future_ground_truth = deque()
+    value._ground_truth_max_age_ns = 200_000_000
+    value.fault_hooks = set(); value.emit = lambda *_:None
+    now = [1_000_000_000]; ros = [100]; delivered = []
+    value.now = lambda:now[0]; value.ros_now = lambda:ros[0]
+    value._configure_oracle_catchup_wake()
+    timer, guard = value.oracle_executor_node.timer, value.oracle_executor_node.guard
+    value._pending_future_ground_truth.append((110, now[0], lambda *a:delivered.append(a), 'm', b'w'))
+    clock.callback(None); assert guard.triggers == 1
+    guard.callback(); assert not timer.is_canceled() and not delivered
+    ros[0] = 110; clock.callback(None); guard.callback()
+    assert delivered == [('m', b'w', 1_000_000_000)] and timer.is_canceled()
+    value._pending_future_ground_truth.append((120, now[0]-201_000_000, lambda *a:None, 'bad', b'w'))
+    with pytest.raises(TimeoutError, match='original receive freshness'):
+        timer.callback()
+
+
+def test_oracle_catchup_owner_gate_and_trigger_failure_are_fail_closed():
+    """R07b giữ owner cũ; wake lỗi lúc mở phải lan, lúc đóng không trigger."""
+    from collections import deque
+    worker = object.__new__(TrainingWorkerIO)
+    worker._oracle_deferred_owner_enabled = False
+    worker._configure_oracle_catchup_wake()
+    worker._pending_future_ground_truth = deque([('pending',)])
+    class Guard:
+        def trigger(self): raise RuntimeError('guard failed')
+    worker._oracle_catchup_guard = Guard()
+    worker._oracle_cleanup_started = False
+    with pytest.raises(RuntimeError, match='guard failed'):
+        worker._oracle_catchup_wake()
+    worker._oracle_cleanup_started = True
+    worker._oracle_catchup_wake()
+
+
+def test_oracle_catchup_partial_setup_and_teardown_preserve_errors():
+    """Lỗi setup giải phóng tài nguyên đã tạo; lỗi cleanup không che resource sau."""
+    worker = object.__new__(TrainingWorkerIO)
+    worker._oracle_deferred_owner_enabled = True
+    events = []
+    class Node:
+        def create_timer(self, *args, **kwargs):
+            events.append('timer_create'); return object()
+        def create_guard_condition(self, callback):
+            raise RuntimeError('guard create failed')
+        def destroy_guard_condition(self, guard): events.append('guard_destroy')
+        def destroy_timer(self, timer): events.append('timer_destroy'); return True
+    worker.oracle_executor_node = Node()
+    with pytest.raises(RuntimeError, match='guard create failed'):
+        worker._configure_oracle_catchup_wake()
+    assert events == ['timer_create', 'timer_destroy']
+    assert worker._oracle_catchup_guard is None and worker._oracle_catchup_timer is None
+    class Handle:
+        def unregister(self): events.append('jump_unregister'); raise RuntimeError('jump failed')
+    class Timer:
+        def cancel(self): events.append('timer_cancel')
+    worker._oracle_catchup_jump_handle = Handle()
+    worker._oracle_catchup_timer = Timer()
+    worker._oracle_catchup_guard = object()
+    with pytest.raises(RuntimeError, match='jump failed'):
+        worker._close_oracle_catchup_wake()
+    assert events[-4:] == ['jump_unregister', 'timer_cancel', 'timer_destroy', 'guard_destroy']
+
+
+def test_oracle_deferred_callback_triggers_guard_and_preserves_failure():
+    """Đường raw callback thật enqueue trước wake, lỗi wake fail-closed."""
+    from collections import deque
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import serialize_message
+
+    for failed in (False, True):
+        value, clock = worker()
+        value.ros_now = lambda: 1_000_000_000
+        value._pending_future_ground_truth = deque()
+        value._pending_future_ground_truth_lock = threading.Lock()
+        value._ground_truth_max_age_ns = 200_000_000
+        value._oracle_deferred_owner_enabled = True
+        value._oracle_cleanup_started = False
+        events, triggers = [], []
+        value.emit = lambda event, facts: events.append(event)
+        class Guard:
+            def trigger(self):
+                triggers.append(len(value._pending_future_ground_truth))
+                if failed: raise RuntimeError('wake failed')
+        value._oracle_catchup_guard = Guard()
+        msg = Odometry()
+        msg.header.stamp.sec = 1
+        msg.header.stamp.nanosec = 10_000_000
+        callback = value.observed_callback(Odometry, '/mecanum/internal/ground_truth/odom',
+            lambda _message: pytest.fail('future oracle delivered early'))
+        if failed:
+            with pytest.raises(RuntimeError, match='wake failed'):
+                callback(serialize_message(msg), {})
+            assert 'INGRESS_CALLBACK_ERROR' in events
+        else:
+            assert callback(serialize_message(msg), {}) is None
+        assert triggers == [1] and len(value._pending_future_ground_truth) == 1
+        assert 'ORACLE_CLOCK_CATCHUP_DEFERRED' in events
+
+
+@pytest.mark.parametrize('owner', [False, True])
+def test_oracle_owner_is_pinned_and_configured_before_start_pump(monkeypatch, owner):
+    from types import SimpleNamespace
+    value = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    value.pump_task = None
+    value.executor = object()
+    value.worker_executor_thread = None
+    value.safety_executor = object()
+    value.safety_thread = None
+    value.oracle_executor_thread = None
+    value._oracle_deferred_owner_enabled = owner
+    value._oracle_catchup_guard = object() if owner else None
+    value._oracle_catchup_timer = object() if owner else None
+    value._oracle_catchup_jump_handle = object() if owner else None
+    value.worker_executor_stop = threading.Event()
+    value.safety = SimpleNamespace()
+    observed = []
+    value._spin_oracle_executor = lambda: observed.append((
+        value._oracle_deferred_owner_enabled, value._oracle_catchup_guard))
+    value._spin_safety_executor = lambda: None
+    value._spin_worker_executor = lambda: None
+    value._pump = lambda: None
+
+    class Thread:
+        def __init__(self, *, target, name, daemon):
+            self.target = target
+        def start(self):
+            self.target()
+    monkeypatch.setattr(runner_module.threading, 'Thread', Thread)
+    monkeypatch.setattr(runner_module.asyncio, 'create_task', lambda *_args, **_kwargs: object())
+    if owner:
+        guard = value._oracle_catchup_guard
+        value._oracle_catchup_guard = None
+        with pytest.raises(RuntimeError, match='not configured'):
+            value.start_pump()
+        assert observed == [] and value.oracle_executor_thread is None
+        value._oracle_catchup_guard = guard
+    value.start_pump()
+    assert observed == [(owner, value._oracle_catchup_guard)]
+
+
+def test_oracle_configured_resources_cleanup_before_thread_start():
+    order = []
+    value = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    value.oracle_executor_thread = threading.Thread(target=lambda: None)
+    value.oracle_executor_stop = threading.Event()
+    value.oracle_executor = NS(shutdown=lambda timeout_sec: True,
+                               remove_node=lambda _node: None)
+    value.oracle_executor_node = NS(
+        destroy_timer=lambda _timer: order.append('timer') or True,
+        destroy_guard_condition=lambda _guard: order.append('guard') or True,
+        destroy_node=lambda: order.append('node'))
+    value._oracle_catchup_jump_handle = NS(unregister=lambda: order.append('jump'))
+    value._oracle_catchup_timer = NS(cancel=lambda: order.append('cancel'))
+    value._oracle_catchup_guard = object()
+    value.safety_executor = value.safety_thread = value.executor = None
+    value.context = NS(ok=lambda: False)
+    value.nodes = [value.oracle_executor_node]
+    value.safety = None
+    value.emit = lambda *_args, **_kwargs: None
+    assert value.close_context() == []
+    assert order == ['jump', 'cancel', 'timer', 'guard', 'node']
+
+
+def test_oracle_thread_start_is_after_packet_hook_and_wake_configuration():
+    tree = ast.parse(Path(runner_module.__file__).read_text())
+    worker = next(node for node in tree.body
+                  if isinstance(node, ast.ClassDef) and node.name == 'TrainingWorkerIO')
+    init = next(node for node in worker.body
+                if isinstance(node, ast.FunctionDef) and node.name == '__init__')
+    assert not any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == 'start' and isinstance(node.func.value, ast.Attribute)
+        and node.func.value.attr == 'oracle_executor_thread' for node in ast.walk(init))
+    child = next(node for node in tree.body
+                 if isinstance(node, ast.AsyncFunctionDef) and node.name == 'training_child')
+    config = next(node.lineno for node in ast.walk(child)
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and node.func.attr == '_configure_oracle_catchup_wake')
+    start = next(node.lineno for node in ast.walk(child)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                 and node.func.attr == 'start_pump')
+    pin = next(node.lineno for node in ast.walk(child)
+               if isinstance(node, ast.Assign) and any(
+                   isinstance(target, ast.Attribute)
+                   and target.attr == '_oracle_deferred_owner_enabled' for target in node.targets))
+    assert pin < config < start
+
+
+def test_oracle_start_error_retains_started_thread_for_cleanup(monkeypatch):
+    original_thread = threading.Thread
+    stop = threading.Event()
+    entered = threading.Event()
+    order = []
+    class StartRaisesAfterStart(original_thread):
+        def start(self):
+            super().start()
+            assert entered.wait(1.0)
+            raise RuntimeError('start failed after creation')
+    value = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    value.pump_task = None
+    value.executor = object()
+    value.worker_executor_thread = None
+    value.safety_executor = object()
+    value.safety_thread = None
+    value.oracle_executor_thread = None
+    value._oracle_deferred_owner_enabled = False
+    value._spin_oracle_executor = lambda: (entered.set(), stop.wait(1.0))
+    monkeypatch.setattr(runner_module.threading, 'Thread', StartRaisesAfterStart)
+    with pytest.raises(RuntimeError, match='start failed after creation'):
+        value.start_pump()
+    thread = value.oracle_executor_thread
+    assert thread is not None and thread.is_alive()
+    value.oracle_executor_stop = stop
+    value.oracle_executor = NS(shutdown=lambda timeout_sec: True,
+                               remove_node=lambda _node: None)
+    value.oracle_executor_node = NS(destroy_node=lambda: order.append('node'))
+    value.safety_executor = value.safety_thread = value.executor = None
+    value.context = NS(ok=lambda: False)
+    value.nodes = [value.oracle_executor_node]
+    value.safety = None
+    value.emit = lambda *_args, **_kwargs: None
+    assert value.close_context() == []
+    assert not thread.is_alive() and order == ['node']

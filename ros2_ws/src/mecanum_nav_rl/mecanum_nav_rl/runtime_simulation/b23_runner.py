@@ -6469,6 +6469,9 @@ class TrainingWorkerIO:
         self.emit = self._emit
         self.fault_hooks = set()
         self._oracle_deferred_owner_enabled = False
+        self._oracle_catchup_guard = None
+        self._oracle_catchup_timer = None
+        self._oracle_catchup_jump_handle = None
         self.now, self.pause = time.monotonic_ns, asyncio.sleep
         self._policy_input_loop = asyncio.get_running_loop()
         self._policy_input_event = asyncio.Event()
@@ -6678,10 +6681,6 @@ class TrainingWorkerIO:
             except BaseException:
                 pass
             self.oracle_executor.add_node(self.oracle_executor_node)
-            self.oracle_executor_thread = threading.Thread(
-                target=self._spin_oracle_executor,
-                name='b23-oracle-ingress', daemon=False)
-            self.oracle_executor_thread.start()
             # Backend application/status is the join that proves a final
             # receipt reached physics. Keep this callback on its own executor:
             # a measured 34 ms oracle callback on a shared serial executor
@@ -7700,6 +7699,8 @@ class TrainingWorkerIO:
                             'wire_sha256':hashlib.sha256(wire).hexdigest(),
                             **deferred,
                             'max_original_receive_age_ns':self._ground_truth_max_age_ns})
+                        if getattr(self, '_oracle_deferred_owner_enabled', False):
+                            self._oracle_catchup_wake()
                         callback_stages['state_machine_dispatch_ns'] = (
                             time.monotonic_ns() - stage_started_ns)
                         return None
@@ -7909,6 +7910,86 @@ class TrainingWorkerIO:
                     raise RuntimeError('future receipt queue head changed during FIFO dispatch')
                 self._pending_future_receipts.popleft()
 
+    def _oracle_catchup_wake(self, _jump=None):
+        """Đánh thức oracle khi FIFO pending; không lấy khóa/clock trong jump callback."""
+        if (not getattr(self, '_oracle_cleanup_started', False)
+                and self._pending_future_ground_truth):
+            self._oracle_catchup_guard.trigger()
+
+    def _oracle_catchup_ready(self):
+        """Xử lý một item rồi duy trì timer steady chỉ khi còn pending."""
+        if getattr(self, '_oracle_cleanup_started', False):
+            return
+        self._deliver_future_ground_truth_after_clock()
+        if getattr(self, '_oracle_cleanup_started', False):
+            return
+        with self._pending_future_ground_truth_lock:
+            pending = bool(self._pending_future_ground_truth)
+            ready = bool(pending and self._pending_future_ground_truth[0][0] <= self.ros_now())
+        timer = self._oracle_catchup_timer
+        if pending and timer.is_canceled():
+            timer.reset()
+        elif not pending and not timer.is_canceled():
+            timer.cancel()
+        if ready:
+            self._oracle_catchup_guard.trigger()
+
+    def _configure_oracle_catchup_wake(self):
+        """Tạo wake và timer sau khi packet đã pin owner, trước start_pump."""
+        if not self._oracle_deferred_owner_enabled:
+            return
+        from rclpy.clock import Clock, ClockType, JumpThreshold
+        from rclpy.duration import Duration
+        node = self.oracle_executor_node
+        timer = guard = None
+        try:
+            steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
+            timer = node.create_timer(.002, self._oracle_catchup_ready,
+                clock=steady_clock, autostart=False)
+            guard = node.create_guard_condition(self._oracle_catchup_ready)
+            self._oracle_catchup_timer = timer
+            self._oracle_catchup_guard = guard
+            handle = self.node.get_clock().create_jump_callback(
+                JumpThreshold(min_forward=Duration(nanoseconds=1),
+                    min_backward=Duration(nanoseconds=-1), on_clock_change=True),
+                post_callback=self._oracle_catchup_wake)
+        except BaseException as error:
+            for resource, destroy in ((guard, node.destroy_guard_condition),
+                    (timer, node.destroy_timer)):
+                if resource is not None:
+                    try:
+                        destroy(resource)
+                    except Exception as cleanup_error:
+                        error.add_note('oracle catchup setup cleanup: ' + repr(cleanup_error))
+            self._oracle_catchup_timer = self._oracle_catchup_guard = None
+            raise
+        self._oracle_catchup_steady_clock = steady_clock
+        self._oracle_catchup_jump_handle = handle
+
+    def _close_oracle_catchup_wake(self):
+        """Chỉ gọi sau khi thread clock và oracle đã join."""
+        errors = []
+        handle = getattr(self, '_oracle_catchup_jump_handle', None)
+        timer = getattr(self, '_oracle_catchup_timer', None)
+        guard = getattr(self, '_oracle_catchup_guard', None)
+        for name, resource, close in (
+                ('jump', handle, lambda:handle.unregister()),
+                ('timer_cancel', timer, lambda:timer.cancel()),
+                ('timer_destroy', timer, lambda:self.oracle_executor_node.destroy_timer(timer)),
+                ('guard_destroy', guard, lambda:self.oracle_executor_node.destroy_guard_condition(guard))):
+            if resource is not None:
+                try:
+                    result = close()
+                    if name.endswith('_destroy') and result is False:
+                        raise RuntimeError(name + ' returned false')
+                except Exception as error:
+                    errors.append(name + ':' + repr(error))
+        if errors:
+            raise RuntimeError('; '.join(errors))
+        self._oracle_catchup_jump_handle = None
+        self._oracle_catchup_timer = None
+        self._oracle_catchup_guard = None
+
     def _deliver_future_ground_truth_after_clock(self):
         """Xử lý tối đa một oracle đủ điều kiện mỗi lượt, giữ tuổi DDS."""
         if getattr(self, '_oracle_cleanup_started', False):
@@ -8006,6 +8087,18 @@ class TrainingWorkerIO:
             raise RuntimeError('LOCAL_TRAINING Safety executor is unavailable')
         if self.safety_thread is not None:
             raise RuntimeError('LOCAL_TRAINING Safety executor thread already started')
+        if self.oracle_executor_thread is not None:
+            raise RuntimeError('LOCAL_TRAINING oracle executor thread already started')
+        if (self._oracle_deferred_owner_enabled
+                and (self._oracle_catchup_guard is None
+                     or self._oracle_catchup_timer is None
+                     or self._oracle_catchup_jump_handle is None)):
+            raise RuntimeError('oracle catchup wake is not configured')
+        oracle_thread = threading.Thread(
+            target=self._spin_oracle_executor,
+            name='b23-oracle-ingress', daemon=False)
+        self.oracle_executor_thread = oracle_thread
+        oracle_thread.start()
         self.safety_thread = threading.Thread(
             target=self._spin_safety_executor,
             name='b23-safety-steady-executor',
@@ -10201,6 +10294,7 @@ class TrainingWorkerIO:
     def close_context(self):
         errors = []
         self.stop_requested = True
+        self._oracle_cleanup_started = True
         stop_liveness_monitor = getattr(
             getattr(self, 'safety', None), '_stop_local_training_liveness_monitor', None)
         if stop_liveness_monitor is not None:
@@ -10268,7 +10362,10 @@ class TrainingWorkerIO:
                 errors.append('backend_status_executor_thread_not_joined')
         oracle_executor_thread = getattr(self, 'oracle_executor_thread', None)
         if oracle_executor_thread is not None:
-            oracle_executor_thread.join(timeout=1.0)
+            # Thread.start() có thể raise trước hoặc sau khi thread thật được tạo.
+            # Chỉ join handle đã start; giữ handle để join nếu nó đã chạy.
+            if getattr(oracle_executor_thread, 'ident', False) is not None:
+                oracle_executor_thread.join(timeout=1.0)
             if oracle_executor_thread.is_alive():
                 errors.append('oracle_executor_thread_not_joined')
         if self.safety_executor is not None:
@@ -10288,6 +10385,12 @@ class TrainingWorkerIO:
                 errors.append('worker_executor_thread_not_joined')
             else:
                 self.worker_executor_thread = None
+        if ((worker_executor_thread is None or not worker_executor_thread.is_alive())
+                and (oracle_executor_thread is None or not oracle_executor_thread.is_alive())):
+            try:
+                self._close_oracle_catchup_wake()
+            except BaseException as error:
+                errors.append('oracle_catchup_cleanup:' + repr(error))
         if self.executor is not None:
             try:
                 if not self.executor.shutdown(timeout_sec=0.):
@@ -10361,6 +10464,7 @@ class TrainingWorkerIO:
                 probe.register_thread()
             spin_worker_executor_until_stopped(
                 self.oracle_executor, self.oracle_executor_stop,
+                timeout_s=.010 if getattr(self, '_oracle_deferred_owner_enabled', False) else .002,
                 before_wait=lambda: self._deliver_future_ground_truth_after_clock()
                 if getattr(self, '_oracle_deferred_owner_enabled', False) else None,
                 max_nonempty_batches_per_yield=2)
@@ -15474,6 +15578,7 @@ async def training_child(path):
         # Chỉ chuyển owner sau khi pin hook; R07b giữ quarantine trên pump.
         io._oracle_deferred_owner_enabled = (
             'time_only_rollback_after_contact_proof' not in io.fault_hooks)
+        io._configure_oracle_catchup_wake()
         io.start_pump()
         await io.startup()
         if packet['case'] == 'R08':
