@@ -278,6 +278,60 @@ def test_backend_slow_callback_records_stage_timing_with_status_identity(monkeyp
     assert slow['callback_stages']['state_machine_dispatch_ns'] > 0
 
 
+@pytest.mark.parametrize('mode', ['mapped', 'missing', 'mismatch', 'error', 'disabled'])
+def test_backend_take_diagnostic_keeps_exact_callback_identity_and_failure_semantics(monkeypatch, mode):
+    from collections import deque
+    from mecanum_nav_rl_interfaces.msg import SimulationContactState
+    from rclpy.serialization import serialize_message
+    worker = object.__new__(TrainingWorkerIO)
+    worker.now = lambda:1000
+    worker.emit = lambda *_:None
+    worker._last_dds_publication_sequences = {}
+    worker._physics_source_ingress_recent = deque(maxlen=64)
+    worker._lock_attribution = mode != 'disabled'
+    worker._backend_take_probe_status = 'installed'
+    worker.fault_hooks = set()
+    worker.descriptor = {'backend_instance_id':41}
+    worker.ingress = NS(backend_state=None)
+    worker._r07c_restart_started_ns = None
+    message = SimulationContactState()
+    message.backend_instance_id, message.status_sequence, message.physics_iteration = 41, 27, 19
+    message.header.stamp.nanosec = 190_000_000
+    delivered = []
+    wall = 2_000_000_000
+    monkeypatch.setattr(runner_module.time, 'time_ns', lambda:wall)
+    if mode == 'error':
+        def fail(*_args, **_kwargs): raise ValueError('diagnostic only')
+        monkeypatch.setattr(runner_module, 'backend_take_diagnostic', fail)
+    dispatch = {'ready_selected_ns':900, 'wait_started_ns':800,
+        'take_started_ns':900, 'take_returned_ns':910, 'take_clock_before_ns':920,
+        'take_returned_system_ns':wall-75, 'take_clock_after_ns':930}
+    if mode == 'missing': dispatch.pop('take_started_ns')
+    if mode == 'mismatch': dispatch['take_returned_system_ns'] -= 2_000_000
+    runner_module._B23_EXECUTOR_DISPATCH.current = dispatch
+    try:
+        worker.observed_callback(SimulationContactState, '/mecanum/local_training/backend_state',
+            lambda value, received_steady_ns=None:delivered.append((value, received_steady_ns)))(
+                serialize_message(message), {'source_timestamp':wall-150,
+                    'received_timestamp':wall-150, 'publication_sequence_number':9})
+    finally:
+        runner_module._B23_EXECUTOR_DISPATCH.current = None
+    assert len(delivered) == 1 and delivered[0][0].physics_iteration == 19
+    row = worker._physics_source_ingress_recent[-1]
+    assert (row['physics_iteration'], row['status_sequence'], row['publication_sequence_number']) == (19, 27, 9)
+    if mode == 'disabled':
+        assert 'backend_take' not in row
+    else:
+        trace = row['backend_take']
+        assert trace['status'] == ('MAPPED_BRACKET' if mode == 'mapped' else 'UNKNOWN')
+        if mode == 'mapped':
+            assert trace['dds_to_take_start_estimate_ns'] == 50
+            assert trace['take_clock_bracket_ns'] == 10 and trace['clock_offset_delta_ns'] == 0
+        if mode == 'missing': assert trace['reason'] == 'clock_or_take_absent'
+        if mode == 'mismatch': assert trace['reason'] == 'clock_map_mismatch'
+        if mode == 'error': assert trace['reason'] == 'diagnostic_error'
+
+
 def test_delayed_backend_status_diagnostics_run_after_production_dispatch(monkeypatch):
     from collections import deque
     from mecanum_nav_rl_interfaces.msg import SimulationContactState

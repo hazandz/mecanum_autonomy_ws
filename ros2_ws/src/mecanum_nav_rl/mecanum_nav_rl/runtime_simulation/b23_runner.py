@@ -261,6 +261,34 @@ def dds_receive_steady_timestamp(*, callback_steady_ns, callback_system_ns,
     return callback_steady_ns - queue_age_ns
 
 
+def backend_take_diagnostic(dispatch, *, received_system_ns, callback_steady_ns,
+                            callback_system_ns):
+    """Chỉ ánh xạ diagnostic; mốc thiếu/đồng hồ bất thường luôn UNKNOWN."""
+    keys = ('take_started_ns', 'take_returned_ns', 'take_clock_before_ns',
+            'take_returned_system_ns', 'take_clock_after_ns')
+    if not isinstance(dispatch, dict):
+        return {'status':'UNKNOWN', 'reason':'dispatch_absent'}
+    raw = {key:dispatch.get(key) for key in keys}
+    values = [*raw.values(), received_system_ns, callback_steady_ns, callback_system_ns]
+    if any(type(value) is not int or value < 0 for value in values):
+        return {'status':'UNKNOWN', 'reason':'clock_or_take_absent', **raw}
+    start, returned, before, wall, after = (raw[key] for key in keys)
+    if not (start <= returned <= before <= after <= callback_steady_ns):
+        return {'status':'UNKNOWN', 'reason':'monotonic_order', **raw}
+    midpoint = (before + after) // 2
+    bracket_ns = after - before
+    offset_delta_ns = ((callback_system_ns - callback_steady_ns) - (wall - midpoint))
+    receive_at_take_clock = midpoint + received_system_ns - wall
+    age_ns = start - receive_at_take_clock
+    if (abs(offset_delta_ns) > 1_000_000 + bracket_ns
+            or receive_at_take_clock < 0 or age_ns < -bracket_ns):
+        return {'status':'UNKNOWN', 'reason':'clock_map_mismatch',
+            'clock_offset_delta_ns':offset_delta_ns, **raw}
+    return {'status':'MAPPED_BRACKET', 'dds_to_take_start_estimate_ns':age_ns,
+        'take_clock_bracket_ns':bracket_ns, 'clock_offset_delta_ns':offset_delta_ns,
+        'mapping_assumption':'realtime and monotonic offset stable between receive and take', **raw}
+
+
 def physics_join_gap_with_ingress_window(facts, recent_ingress):
     """Attach bounded source receive facts only when an exact join fails."""
     if not isinstance(facts, dict) or not isinstance(recent_ingress, (list, tuple)):
@@ -6672,6 +6700,14 @@ class TrainingWorkerIO:
                     SimulationContactState, backend_status_topic, backend_status_observed,
                     backend_qos, raw=True)
             self.backend_status_executor = SingleThreadedExecutor(context=self.context)
+            self._backend_take_probe_status = 'disabled'
+            if lock_attribution:
+                try:
+                    self._backend_take_probe_status = (
+                        'installed' if install_oracle_take_timing(self.backend_status_executor)
+                        else 'unsupported_executor')
+                except Exception:
+                    self._backend_take_probe_status = 'installation_error'
             self.backend_status_executor.add_node(self.backend_status_executor_node)
             self.backend_status_executor_thread = threading.Thread(
                 target=self._spin_backend_status_executor,
@@ -7448,7 +7484,7 @@ class TrainingWorkerIO:
                     source_stamp_ns = (None if header is None else
                         int(header.stamp.sec)*1_000_000_000
                         + int(header.stamp.nanosec))
-                    recent.append({
+                    recent_row = {
                         'topic':topic,
                         'source_stamp_ns':source_stamp_ns,
                         'physics_iteration':getattr(message, 'physics_iteration', None),
@@ -7462,7 +7498,19 @@ class TrainingWorkerIO:
                         'dds_to_callback_ns':dds_to_callback_ns,
                         'wire_sha256':hashlib.sha256(wire).hexdigest(),
                         'thread_name':threading.current_thread().name,
-                        'thread_native_id':threading.get_native_id()})
+                        'thread_native_id':threading.get_native_id()}
+                    if (topic == '/mecanum/local_training/backend_state'
+                            and getattr(self, '_lock_attribution', False)):
+                        try:
+                            recent_row['backend_take'] = backend_take_diagnostic(
+                                executor_dispatch, received_system_ns=received_system_ns,
+                                callback_steady_ns=received_ns, callback_system_ns=callback_system_ns)
+                            recent_row['backend_take']['probe_status'] = getattr(
+                                self, '_backend_take_probe_status', 'UNKNOWN')
+                        except Exception as error:
+                            recent_row['backend_take'] = {'status':'UNKNOWN',
+                                'reason':'diagnostic_error', 'error_type':type(error).__name__}
+                    recent.append(recent_row)
                 if (topic in ('/mecanum/internal/ground_truth/odom',
                         '/mecanum/local_training/backend_state')
                         and type(dds_to_callback_ns) is int
