@@ -19147,3 +19147,49 @@ def test_main_timing_pump_preserves_sink_failure(monkeypatch):
     with pytest.raises(RuntimeError, match='evidence failure') as error:
         asyncio.run(io._pump())
     assert io.pump_error is error.value
+
+
+@pytest.mark.parametrize(('lead_ns', 'sink_fails'), [(64_000_000, False),
+    (65_000_000, False), (65_000_000, True)])
+def test_forced_tick_phase_failure_records_actual_clocks_and_preserves_error(lead_ns, sink_fails):
+    """Chỉ failure phát evidence; lỗi sink không che ValueError gốc."""
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    worker = object.__new__(TrainingWorkerIO)
+    life = EpisodeLifecycleIdentity(1, 2, 3)
+    worker.ingress = NS(receipts=[], lifecycle=life,
+        backend_state=NS(fault_flags=0, paused=False))
+    worker.final = NS(publisher_instance_id=77)
+    worker.ros_now = lambda: 1_000_000_000
+    worker.now = time.monotonic_ns
+    worker.safety = NS(local_training=NS(scan_period_ns=100_000_000,
+        node=NS(get_clock=lambda: NS(now=lambda: NS(nanoseconds=1_000_000_000+lead_ns)))))
+    events = []
+    def emit(name, facts):
+        events.append((name, facts))
+        if sink_fails:
+            raise RuntimeError('diagnostic sink failed')
+    worker.emit = emit
+    class NoEligibleReceipt(Exception):
+        pass
+    async def until(predicate, **_kwargs):
+        predicate()
+        raise NoEligibleReceipt()
+    worker.until = until
+    call = worker.align_policy_step_launch_window(deadline_ns=time.monotonic_ns()+1_000_000_000,
+        zero_witness={}, force_alignment=True, force_safe_stop_tick_window_ns=(25_000_000, 35_000_000))
+    if lead_ns == 64_000_000:
+        with pytest.raises(NoEligibleReceipt):
+            asyncio.run(call)
+        assert events == []
+    else:
+        with pytest.raises(ValueError, match='forced tick clock-phase inputs are invalid'):
+            asyncio.run(call)
+        assert len(events) == 1 and events[0][0] == 'POLICY_BIND_FORCED_TICK_CLOCK_PHASE_INVALID'
+        facts = events[0][1]
+        assert (facts['worker_ros_ns'], facts['safety_ros_ns'], facts['safety_clock_lead_ns']) == (
+            1_000_000_000, 1_000_000_000+lead_ns, lead_ns)
+        assert facts['period_ns'] == 100_000_000 and facts['requested_window_ns'] == [25_000_000,35_000_000]
+        assert facts['lifecycle_identity'] == [1,2,3]
+        sample = facts['clock_sample']
+        assert sample['worker_before_ns'] <= sample['worker_after_ns'] <= sample['safety_before_ns'] <= sample['safety_after_ns']
+        assert sample['worker_cpu_before_ns'] <= sample['worker_cpu_after_ns'] <= sample['safety_cpu_before_ns'] <= sample['safety_cpu_after_ns']

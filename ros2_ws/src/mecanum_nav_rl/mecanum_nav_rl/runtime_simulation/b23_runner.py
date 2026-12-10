@@ -11496,7 +11496,23 @@ class TrainingWorkerIO:
                     fault_flags=getattr(state, 'fault_flags', None),
                     paused=getattr(state, 'paused', None))
                 return None
-            current_ros_ns = self.ros_now()
+            clock_sample = {}
+            def read_worker_clock():
+                if force_safe_stop_tick_window_ns is not None:
+                    try:
+                        clock_sample['worker_before_ns'] = time.monotonic_ns()
+                        clock_sample['worker_cpu_before_ns'] = time.thread_time_ns()
+                    except Exception:
+                        clock_sample['observer_error'] = True
+                value = self.ros_now()
+                if force_safe_stop_tick_window_ns is not None:
+                    try:
+                        clock_sample['worker_after_ns'] = time.monotonic_ns()
+                        clock_sample['worker_cpu_after_ns'] = time.thread_time_ns()
+                    except Exception:
+                        clock_sample['observer_error'] = True
+                return value
+            current_ros_ns = read_worker_clock()
             current_window = current_ros_ns // period_ns
             current_remaining_ns = policy_bind_launch_window_remaining_ns(
                 current_ros_ns, period_ns)
@@ -11570,7 +11586,7 @@ class TrainingWorkerIO:
                     reject_alignment_candidate('receipt_outside_window', receipt,
                         remaining_to_cutoff_ns=remaining_to_cutoff)
                     continue
-                current_ros_ns = self.ros_now()
+                current_ros_ns = read_worker_clock()
                 # A matching phase modulo ``period_ns`` is not enough: a
                 # SAFE_STOP from the preceding scan interval can have the
                 # same 40-60 ms phase as the current clock while its exact
@@ -11634,12 +11650,37 @@ class TrainingWorkerIO:
                     'aligned_at_steady_ns':self.now()}
             adapter_node = getattr(adapter, 'node', None)
             safety_clock_getter = getattr(adapter_node, 'get_clock', None)
+            if force_safe_stop_tick_window_ns is not None:
+                try:
+                    clock_sample['safety_before_ns'] = time.monotonic_ns()
+                    clock_sample['safety_cpu_before_ns'] = time.thread_time_ns()
+                except Exception:
+                    clock_sample['observer_error'] = True
             safety_clock = (safety_clock_getter().now().nanoseconds
                 if callable(safety_clock_getter) else current_ros_ns)
+            if force_safe_stop_tick_window_ns is not None:
+                try:
+                    clock_sample['safety_after_ns'] = time.monotonic_ns()
+                    clock_sample['safety_cpu_after_ns'] = time.thread_time_ns()
+                except Exception:
+                    clock_sample['observer_error'] = True
             safety_clock_lead_ns = max(0, safety_clock - current_ros_ns)
-            force_schedule_window = policy_bind_forced_tick_schedule_window(
-                force_safe_stop_tick_window_ns, safety_clock_lead_ns, period_ns
-                ) if force_safe_stop_tick_window_ns is not None else None
+            try:
+                force_schedule_window = policy_bind_forced_tick_schedule_window(
+                    force_safe_stop_tick_window_ns, safety_clock_lead_ns, period_ns
+                    ) if force_safe_stop_tick_window_ns is not None else None
+            except ValueError:
+                try:
+                    self.emit('POLICY_BIND_FORCED_TICK_CLOCK_PHASE_INVALID', {
+                        'worker_ros_ns':current_ros_ns, 'safety_ros_ns':safety_clock,
+                        'safety_clock_lead_ns':safety_clock_lead_ns, 'period_ns':period_ns,
+                        'requested_window_ns':list(force_safe_stop_tick_window_ns),
+                        'target_cutoff_ns':target_cutoff_ns, 'clock_sample':clock_sample,
+                        'lifecycle_identity':[expected_lifecycle.episode_generation,
+                            expected_lifecycle.reset_epoch, expected_lifecycle.runtime_generation]})
+                except BaseException:
+                    pass
+                raise
             forced_window = (policy_bind_forced_safe_stop_tick_window(
                 current_ros_ns, target_cutoff_ns, period_ns,
                 window_ns=force_schedule_window,
