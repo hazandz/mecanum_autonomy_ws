@@ -6464,6 +6464,7 @@ class TrainingWorkerIO:
         self._policy_input_event = asyncio.Event()
         self._backend_application_loop = self._policy_input_loop
         self._backend_application_event = asyncio.Event()
+        self._backend_application_waiters = 0
         self._physics_pair_event = asyncio.Event()
         self.deadline_ns = descriptor['active_deadline_ns']
         self.context = Context()
@@ -8472,6 +8473,10 @@ class TrainingWorkerIO:
 
     def _notify_backend_application_waiter(self, publish_sequence, received_ns):
         """Wake exact-application waiters after ingress retains the status proof."""
+        if not getattr(self, '_backend_application_waiters', 0):
+            is_closed = getattr(self._backend_application_loop, 'is_closed', None)
+            if callable(is_closed) and not is_closed():
+                return
         self._backend_application_loop.call_soon_threadsafe(
             self._backend_application_event.set)
 
@@ -8561,6 +8566,15 @@ class TrainingWorkerIO:
                 if expected_native_fault_flags is not None else {})
             return await self.until(predicate, deadline_ns=deadline_ns, phase=phase,
                 **wait_options)
+        self._backend_application_waiters = getattr(self, '_backend_application_waiters', 0) + 1
+        try:
+            return await self._until_backend_application_impl(predicate, deadline_ns=deadline_ns,
+                phase=phase, expected_native_fault_flags=expected_native_fault_flags)
+        finally:
+            self._backend_application_waiters -= 1
+
+    async def _until_backend_application_impl(self, predicate, *, deadline_ns, phase,
+            expected_native_fault_flags=None):
         deadline_ns = min(deadline_ns, self.deadline_ns)
         event = self._backend_application_event
         while self.now() < deadline_ns:

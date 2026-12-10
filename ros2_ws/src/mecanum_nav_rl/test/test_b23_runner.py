@@ -19193,3 +19193,144 @@ def test_forced_tick_phase_failure_records_actual_clocks_and_preserves_error(lea
         sample = facts['clock_sample']
         assert sample['worker_before_ns'] <= sample['worker_after_ns'] <= sample['safety_before_ns'] <= sample['safety_after_ns']
         assert sample['worker_cpu_before_ns'] <= sample['worker_cpu_after_ns'] <= sample['safety_cpu_before_ns'] <= sample['safety_cpu_after_ns']
+
+
+def test_backend_application_notify_without_waiter_skips_enqueue():
+    io = object.__new__(TrainingWorkerIO)
+    enqueued = []
+    io._backend_application_loop = NS(is_closed=lambda: False,
+        call_soon_threadsafe=lambda callback: enqueued.append(callback))
+    io._backend_application_event = NS(set=lambda: None)
+    io._notify_backend_application_waiter(14, 123)
+    assert enqueued == []
+
+
+def test_backend_application_no_waiter_preserves_closed_loop_error():
+    io = object.__new__(TrainingWorkerIO)
+    loop = asyncio.new_event_loop()
+    loop.close()
+    io._backend_application_loop = loop
+    io._backend_application_event = NS(set=lambda: None)
+    with pytest.raises(RuntimeError, match='Event loop is closed'):
+        io._notify_backend_application_waiter(14, 123)
+
+
+def test_backend_application_waiter_registration_concurrent_cancel_and_delivery():
+    async def scenario():
+        io = object.__new__(TrainingWorkerIO)
+        io._backend_application_loop = asyncio.get_running_loop()
+        io._backend_application_event = asyncio.Event()
+        io.deadline_ns = time.monotonic_ns()+1_000_000_000
+        io.now = time.monotonic_ns
+        io.check = lambda **_kwargs: None
+        state = {}
+        async def wait(key):
+            return await io.until_backend_application(lambda: state.get(key),
+                deadline_ns=io.deadline_ns, phase='test waiter registration')
+        first = asyncio.create_task(wait('first'))
+        second = asyncio.create_task(wait('second'))
+        try:
+            await asyncio.sleep(0)
+            assert io._backend_application_waiters == 2
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            assert io._backend_application_waiters == 1
+            def publish():
+                state['second'] = {'publish_sequence':21}
+                io._notify_backend_application_waiter(21, time.monotonic_ns())
+            thread = threading.Thread(target=publish)
+            thread.start()
+            thread.join(1.)
+            assert not thread.is_alive()
+            assert await second == {'publish_sequence':21}
+            assert io._backend_application_waiters == 0
+        finally:
+            first.cancel()
+            second.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
+    asyncio.run(scenario())
+
+
+def test_backend_application_early_retain_and_fault_restore_registration():
+    async def scenario():
+        io = object.__new__(TrainingWorkerIO)
+        io._backend_application_loop = asyncio.get_running_loop()
+        io._backend_application_event = asyncio.Event()
+        io.deadline_ns = time.monotonic_ns()+1_000_000_000
+        io.now = time.monotonic_ns
+        io.check = lambda **_kwargs: None
+        def already_retained():
+            assert io._backend_application_waiters == 1
+            return {'publish_sequence':14}
+        result = await io.until_backend_application(already_retained,
+            deadline_ns=io.deadline_ns, phase='early exact application')
+        assert result['publish_sequence'] == 14
+        assert io._backend_application_waiters == 0
+        def fail(**_kwargs):
+            raise RuntimeError('original check fault')
+        io.check = fail
+        with pytest.raises(RuntimeError, match='original check fault'):
+            await io.until_backend_application(lambda: None,
+                deadline_ns=io.deadline_ns, phase='fault exact application')
+        assert io._backend_application_waiters == 0
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('arrival', ['during_clear', 'during_wait'])
+def test_backend_application_waiter_rechecks_and_wakes_across_arrival_race(arrival):
+    async def scenario():
+        io = object.__new__(TrainingWorkerIO)
+        io._backend_application_loop = asyncio.get_running_loop()
+        io.deadline_ns = time.monotonic_ns()+1_000_000_000
+        io.now = time.monotonic_ns
+        io.check = lambda **_kwargs: None
+        state = {}
+        event = asyncio.Event()
+        class ControlledEvent:
+            def set(self):
+                event.set()
+            def clear(self):
+                event.clear()
+                if arrival == 'during_clear' and not state:
+                    state['exact'] = {'publish_sequence':21}
+                    io._notify_backend_application_waiter(21, time.monotonic_ns())
+            async def wait(self):
+                if arrival == 'during_wait' and not state:
+                    state['exact'] = {'publish_sequence':21}
+                    io._notify_backend_application_waiter(21, time.monotonic_ns())
+                return await event.wait()
+        io._backend_application_event = ControlledEvent()
+        result = await io.until_backend_application(lambda: state.get('exact'),
+            deadline_ns=io.deadline_ns, phase='arrival race')
+        assert result == {'publish_sequence':21}
+        assert io._backend_application_waiters == 0
+    asyncio.run(scenario())
+
+
+def test_backend_application_notify_with_waiter_preserves_callback_error():
+    io = object.__new__(TrainingWorkerIO)
+    io._backend_application_waiters = 1
+    expected = RuntimeError('original enqueue failure')
+    def fail(_callback):
+        raise expected
+    io._backend_application_loop = NS(is_closed=lambda: False, call_soon_threadsafe=fail)
+    io._backend_application_event = NS(set=lambda: None)
+    with pytest.raises(RuntimeError, match='original enqueue failure') as error:
+        io._notify_backend_application_waiter(14, 123)
+    assert error.value is expected
+
+
+def test_backend_application_waiter_timeout_cleans_registration():
+    async def scenario():
+        io = object.__new__(TrainingWorkerIO)
+        io._backend_application_loop = asyncio.get_running_loop()
+        io._backend_application_event = asyncio.Event()
+        io.deadline_ns = time.monotonic_ns()+10_000_000
+        io.now = time.monotonic_ns
+        io.check = lambda **_kwargs: None
+        with pytest.raises(TimeoutError, match='exact application timeout'):
+            await io.until_backend_application(lambda: None,
+                deadline_ns=io.deadline_ns, phase='exact application timeout')
+        assert io._backend_application_waiters == 0
+    asyncio.run(scenario())

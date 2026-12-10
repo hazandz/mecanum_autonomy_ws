@@ -3419,3 +3419,60 @@ def test_application_notify_probe_marks_capacity_and_boundary():
     slot = lock.report()['threads'][0]
     assert slot['application_notify_rows'][0]['boundary'] is True
     assert slot['application_notify_dropped'] == 1
+
+
+@pytest.mark.parametrize('last_arrival', ['backend', 'receipt'])
+def test_application_join_without_waiter_needs_no_loop_enqueue(source, last_arrival):
+    """Hai caller production vẫn commit exact application không có waiter."""
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    f = source
+    receipt = f.receipt(1)
+    status = f.backend(iteration=1, sequence=1)
+    status.applied_receipt_valid = True
+    status.applied_final_publisher_instance_id = 55
+    status.applied_final_publish_sequence = 1
+    status.applied_physics_iteration = 1
+    status.applied_sim_stamp = stamp(f.clock.ros)
+    worker = object.__new__(TrainingWorkerIO)
+    enqueued = []
+    worker._backend_application_loop = NS(is_closed=lambda: False,
+        call_soon_threadsafe=lambda callback: enqueued.append(callback))
+    worker._backend_application_event = NS(set=lambda: None)
+    f.ingress.application_ready_callback = worker._notify_backend_application_waiter
+    if last_arrival == 'backend':
+        f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
+        f.ingress.on_backend(status, received_steady_ns=f.clock.steady)
+    else:
+        f.ingress.on_backend(status, received_steady_ns=f.clock.steady)
+        f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
+    assert enqueued == []
+    assert f.ingress.application_for_receipt(receipt) is not None
+    assert sum(name == 'NATIVE_APPLICATION_JOINED' for name, _ in f.events) == 1
+
+
+def test_application_no_waiter_lifecycle_change_invalidates_old_proof(source):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    f = source
+    receipt = f.receipt(1)
+    status = f.backend(iteration=1, sequence=1)
+    status.applied_receipt_valid = True
+    status.applied_final_publisher_instance_id = 55
+    status.applied_final_publish_sequence = 1
+    status.applied_physics_iteration = 1
+    status.applied_sim_stamp = stamp(f.clock.ros)
+    worker = object.__new__(TrainingWorkerIO)
+    enqueued = []
+    worker._backend_application_loop = NS(is_closed=lambda: False,
+        call_soon_threadsafe=lambda callback: enqueued.append(callback))
+    worker._backend_application_event = NS(set=lambda: None)
+    f.ingress.application_ready_callback = worker._notify_backend_application_waiter
+    f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
+    f.ingress.on_backend(status, received_steady_ns=f.clock.steady)
+    assert f.ingress.application_for_receipt(receipt) is not None
+    life = copy.deepcopy(f.life)
+    life.sequence += 1
+    life.episode_generation += 1
+    life.barrier_stamp = stamp(f.clock.ros)
+    f.ingress.bind_lifecycle(life)
+    assert f.ingress.application_for_receipt(receipt) is None
+    assert enqueued == []
