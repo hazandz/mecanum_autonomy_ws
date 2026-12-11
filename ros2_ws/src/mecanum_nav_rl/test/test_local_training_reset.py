@@ -938,12 +938,14 @@ def test_measurement_validator_trace_records_success_and_preserves_failure():
         adapter._validate_async_sample_traced(bad, after_steady_s=0)
 
 
+@pytest.mark.parametrize('batch', [1, 2])
 @pytest.mark.parametrize('w1_failure', ['error', 'timeout', 'invalid_result'])
-def test_async_reset_surfaces_monitor_failure_before_pending_w1_error(w1_failure):
+def test_async_reset_surfaces_monitor_failure_before_pending_w1_error(w1_failure, batch):
     """Giữ lỗi tail đầu tiên và chờ W1 kết thúc trong deadline gốc."""
     import asyncio
     clock, services, pauses = ResetStreamClock(), Services(), []
     adapter, _ = async_reset_fixture(clock, services, pauses)
+    adapter._monitor_yield_batch = batch
     async def exercise():
         w1_started, invalid_sent, w1_finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
         async def measured():
@@ -1035,12 +1037,14 @@ def test_async_reset_first_w1_error_wins_over_monitor_error_same_turn(monkeypatc
     assert not services.calls and not pauses
 
 
+@pytest.mark.parametrize('batch', [1, 2])
 @pytest.mark.parametrize('kind', ['sync', 'async', 'cancel'])
-def test_async_reset_w1_first_failure_and_external_cancel(kind):
+def test_async_reset_w1_first_failure_and_external_cancel(kind, batch):
     """Lỗi W1 quan sát trước và hủy từ ngoài giữ nguyên semantics."""
     import asyncio
     clock, services, pauses = ResetStreamClock(), Services(), []
     adapter, _ = async_reset_fixture(clock, services, pauses)
+    adapter._monitor_yield_batch = batch
 
     async def exercise():
         entered = asyncio.Event()
@@ -1164,3 +1168,86 @@ def test_collect_ready_measurements_yields_to_runnable_pump(moving_first):
         assert len(samples) == 21
         assert observed[0] <= 1
     asyncio.run(exercise())
+
+
+def test_r01a_monitor_batches_two_ready_samples_but_runs_waiting_pump():
+    import asyncio
+    clock, services, pauses = ResetStreamClock(), Services(), []
+    adapter, _ = async_reset_fixture(clock, services, pauses)
+    adapter._monitor_yield_batch = 2
+    yielded, observed = [], []
+    async def samples():
+        for first, stamp in ((1, 300_000_000), (22, 510_000_000), (43, 720_000_000)):
+            for sample in clock.stream(first, stamp):
+                yielded.append(sample.iteration)
+                yield sample
+    async def exercise():
+        async def w1():
+            start = len(yielded)
+            async def pump():
+                observed.append(len(yielded) - start)
+            task = asyncio.create_task(pump())
+            await task
+            raise RuntimeError('pump ran')
+        with pytest.raises(RuntimeError, match='pump ran'):
+            await adapter.execute_async(target=ResetTarget(0, 0, .1, 0),
+                measured_standstill=samples(), applied_zero_receipt=w1,
+                reset_emulator_and_buffers=lambda: None, reset_deadline=clock.now()+15)
+    asyncio.run(exercise())
+    assert observed == [2]
+
+
+@pytest.mark.parametrize('fault, message', [('stale', 'receive freshness'),
+                                             ('gap', 'missing physics iteration')])
+def test_r01a_batched_monitor_rejects_each_invalid_sample(fault, message):
+    import asyncio
+    clock, services, pauses = ResetStreamClock(), Services(), []
+    adapter, _ = async_reset_fixture(clock, services, pauses)
+    adapter._monitor_yield_batch = 2
+    async def exercise():
+        seen = asyncio.Event()
+        async def samples():
+            for sample in clock.stream(1, 300_000_000):
+                yield sample
+            sample = next(clock.stream(22, 510_000_000))
+            seen.set()
+            if fault == 'stale':
+                sample = replace(sample, receive_steady_ns=clock.ns - 200_000_001)
+            else:
+                sample = replace(sample, iteration=23)
+            yield sample
+        async def w1():
+            await seen.wait()
+            await asyncio.sleep(0)
+            raise RuntimeError('later W1')
+        with pytest.raises(ValueError, match=message):
+            await adapter.execute_async(target=ResetTarget(0, 0, .1, 0),
+                measured_standstill=samples(), applied_zero_receipt=w1,
+                reset_emulator_and_buffers=lambda: None, reset_deadline=clock.now()+15)
+    asyncio.run(exercise())
+    assert not services.calls and not pauses
+
+
+def test_r01a_batched_monitor_yields_immediately_after_moving():
+    import asyncio
+    clock, services, pauses = ResetStreamClock(), Services(), []
+    adapter, _ = async_reset_fixture(clock, services, pauses)
+    adapter._monitor_yield_batch = 2
+    yielded, seen = [], []
+    async def samples():
+        for first, stamp in ((1, 300_000_000), (22, 510_000_000)):
+            for sample in clock.stream(first, stamp):
+                yielded.append(sample.iteration)
+                yield replace(sample, linear_xyz_mps=(.02, 0., 0.)) if sample.iteration == 22 else sample
+    async def exercise():
+        async def w1():
+            start = len(yielded)
+            async def pump(): seen.append(len(yielded) - start)
+            await asyncio.create_task(pump())
+            raise RuntimeError('pump ran')
+        with pytest.raises(RuntimeError, match='pump ran'):
+            await adapter.execute_async(target=ResetTarget(0, 0, .1, 0),
+                measured_standstill=samples(), applied_zero_receipt=w1,
+                reset_emulator_and_buffers=lambda: None, reset_deadline=clock.now()+15)
+    asyncio.run(exercise())
+    assert seen == [1]

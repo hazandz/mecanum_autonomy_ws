@@ -219,6 +219,7 @@ class LocalTrainingResetAdapter:
         now_ros_ns: Callable[[], int] | None = None,
         native_pause: Callable[[AppliedZeroReceiptFact, float], bool] | None = None,
         validation_trace: Callable | None = None,
+        monitor_yield_batch: int = 1,
     ) -> None:
         """Inject reset services, confirmed state, measurement and clocks."""
         self._services = services
@@ -268,6 +269,9 @@ class LocalTrainingResetAdapter:
         self._now_ros_ns = now_ros_ns
         self._native_pause = native_pause
         self._validation_trace = validation_trace
+        if type(monitor_yield_batch) is not int or monitor_yield_batch not in (1, 2):
+            raise ValueError('monitor yield batch must be 1 or 2')
+        self._monitor_yield_batch = monitor_yield_batch
 
     @staticmethod
     def validate_standstill_window(
@@ -817,6 +821,8 @@ class LocalTrainingResetAdapter:
 
         async def monitor_standstill_tail():
             previous = window[-1]
+            since_yield = 0
+            batch_started_ns = time.monotonic_ns()
             try:
                 while self._monotonic() < stop_end:
                     sample = await self._await_bounded(
@@ -841,8 +847,13 @@ class LocalTrainingResetAdapter:
                         if len(window) == 21:
                             self.validate_standstill_window(window)
                     changed.set()
-                    # Iterator sẵn sàng liên tục vẫn phải nhường cho pump và W1.
-                    await asyncio.sleep(0)
+                    since_yield += 1
+                    # Giới hạn mẫu ready và nhường ngay khi phát hiện đang chuyển động.
+                    if (moving or since_yield >= self._monitor_yield_batch
+                            or time.monotonic_ns() - batch_started_ns >= 1_000_000):
+                        await asyncio.sleep(0)
+                        since_yield = 0
+                        batch_started_ns = time.monotonic_ns()
             except StopAsyncIteration:
                 return
             except BaseException as error:

@@ -10926,6 +10926,7 @@ class TrainingWorkerIO:
             monotonic=lambda: self.now() / 1e9, sleep=self.pause,
             oracle_max_age_ns=self.ingress.profile['oracle_max_age_ms'] * 1_000_000,
             now_ros_ns=self.ros_now, native_pause=native_pause,
+            monitor_yield_batch=2 if getattr(self, '_r01a_smoke', False) else 1,
             validation_trace=self._trace_reset_validation)
         original_set_entity_pose = self.set_entity_pose
         if 'set_pose_ack_with_wrong_target' in getattr(self, 'fault_hooks', ()):
