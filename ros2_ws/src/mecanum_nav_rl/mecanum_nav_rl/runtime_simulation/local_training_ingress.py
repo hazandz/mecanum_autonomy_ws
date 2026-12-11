@@ -172,6 +172,7 @@ class LocalTrainingIngress:
         self._scan_view_poisoned = False
         self._oracles, self._states = OrderedDict(), OrderedDict()
         self.physics_pairs = deque(maxlen=self.PHYSICS_PAIR_CAPACITY)
+        self._physics_retention_token = object()
         self.receipts = deque(maxlen=128)
         self.backend_state = None
         self.backend_received_ns = -1
@@ -317,9 +318,17 @@ class LocalTrainingIngress:
     def is_reset_scan_view_current(self, view):
         return self._reset_scan_view is view
 
+    def is_physics_retention_token_current(self, token):
+        return self._physics_retention_token is token
+
+    def _invalidate_physics_retention(self):
+        """Vô hiệu cặp đã chụp trước khi xóa; caller giữ ingress lock."""
+        self._physics_retention_token = object()
+
     @contextmanager
     def _scan_view_transition(self, *, repairs=False):
         """Không công bố scan cũ hoặc trạng thái dở dang khi mutation lỗi."""
+        self._invalidate_physics_retention()
         self._reset_scan_view = RESET_SCAN_VIEW_TRANSITION
         try:
             yield
@@ -439,6 +448,7 @@ class LocalTrainingIngress:
                 'prior_backend_stamp_ns':stamp_ns(previous.header.stamp),
                 'prior_backend_iteration':previous.physics_iteration,
             }
+            self._invalidate_physics_retention()
             self._oracles.clear()
             self._states.clear()
             self.physics_pairs.clear()
@@ -1151,6 +1161,7 @@ class LocalTrainingIngress:
             self._fail('duplicate joined physics pair iteration')
         capacity = self.physics_pairs.maxlen
         if capacity is not None and len(self.physics_pairs) >= capacity:
+            self._invalidate_physics_retention()
             expired = self.physics_pairs.popleft()
             indexed.pop(expired.stamp_ns, None)
             iteration_index.pop(expired.iteration, None)

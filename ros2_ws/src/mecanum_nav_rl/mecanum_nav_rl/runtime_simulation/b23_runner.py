@@ -1743,11 +1743,15 @@ def observed_emit_lock(lock, probe, event, owner=None):
             lock.release()
 
 
-def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile, nonblocking=False):
+def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile, nonblocking=False,
+                                with_retention=False):
     """Copy producer state under lock; R01a may retry a busy snapshot."""
+    if with_retention:
+        from mecanum_nav_rl.runtime_simulation.local_training_ingress import ResetScanView
     lock = getattr(ingress, 'lock', None)
     if lock is None:
-        return tuple(ingress.physics_pairs)
+        pairs = tuple(ingress.physics_pairs)
+        return (pairs, None) if with_retention else pairs
     started = now_ns()
     immediate = lock.acquire(blocking=False)
     stack = None
@@ -1761,6 +1765,11 @@ def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile, nonblocking=F
     acquired = now_ns()
     try:
         pairs = tuple(ingress.physics_pairs)
+        if with_retention:
+            token = getattr(ingress, '_physics_retention_token', None)
+            view = getattr(ingress, '_reset_scan_view', None)
+            if token is None or not isinstance(view, ResetScanView):
+                token = None
     finally:
         lock.release()
     if not immediate:
@@ -1768,7 +1777,25 @@ def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile, nonblocking=F
             'started_ns':started, 'acquired_ns':acquired,
             'stack_capture_once':stack, 'pair_count':len(pairs),
         })
-    return pairs
+    return (pairs, token) if with_retention else pairs
+
+
+def reset_reuse_cached_pair(ingress, cache, *, last, scan_received_ns,
+                            now_ns, check, deadline_ns):
+    """Dùng lại một cặp liên tiếp khi token retention vẫn hợp lệ."""
+    if cache is None:
+        return None
+    pair, token = cache
+    def current():
+        return token is not None and ingress.is_physics_retention_token_current(token)
+    if (not current() or pair.iteration != last + 1
+            or type(pair.oracle_received_steady_ns) is not int
+            or pair.oracle_received_steady_ns < scan_received_ns):
+        return None
+    check()
+    if now_ns() >= deadline_ns:
+        raise TimeoutError('fresh reset physics pair: observation completed late')
+    return pair if current() else None
 
 
 def first_post_scan_physics_pair(pairs, *, last, scan_received_ns, now_ns, emit,
@@ -10790,18 +10817,38 @@ class TrainingWorkerIO:
         })
         previous_yield_ns = None
         snapshot_profile = {}
+        cached_pair = None
         def next_pair():
-            nonlocal last
+            nonlocal last, cached_pair
+            reuse_enabled = getattr(self, '_r01a_smoke', False)
+            if reuse_enabled:
+                cached, cached_pair = cached_pair, None
+                pair = reset_reuse_cached_pair(self.ingress, cached, last=last,
+                    scan_received_ns=reset_scan.received_steady_ns, now_ns=self.now,
+                    check=self.check, deadline_ns=min(deadline_ns, self.deadline_ns))
+                if pair is not None:
+                    snapshot_profile['selected_ns'] = self.now()
+                    snapshot_profile['cached_pair'] = True
+                    return pair
             pairs = reset_physics_pair_snapshot(
                 self.ingress, now_ns=self.now, emit=self.emit, profile=snapshot_profile,
-                nonblocking=getattr(self, '_r01a_smoke', False))
+                nonblocking=reuse_enabled, with_retention=reuse_enabled)
             if pairs is None:
                 return None
+            if reuse_enabled:
+                pairs, token = pairs
+            else:
+                token = None
             pair, last = first_post_scan_physics_pair(pairs, last=last,
                 scan_received_ns=reset_scan.received_steady_ns, now_ns=self.now, emit=self.emit,
                 check=self.check, deadline_ns=min(deadline_ns, self.deadline_ns))
             if pair is not None:
                 snapshot_profile['selected_ns'] = self.now()
+                snapshot_profile['cached_pair'] = False
+                if token is not None:
+                    next_item = next((p for p in pairs if p.iteration == pair.iteration + 1), None)
+                    if next_item is not None:
+                        cached_pair = (next_item, token)
             return pair
         while self.now() < deadline_ns:
             join_started_ns = self.now()
@@ -10849,6 +10896,8 @@ class TrainingWorkerIO:
                 'contact_active': sample.contact_active, 'backend_received_ns': sample.receive_steady_ns,
                 'oracle_received_ns': sample.oracle_receive_steady_ns, 'steady_ns': emitted_ns,
                 'previous_yield_ns':previous_yield_ns, 'join_started_ns':join_started_ns,
+                **({'reused_snapshot_pair':snapshot_profile.get('cached_pair', False)}
+                   if getattr(self, '_r01a_smoke', False) else {}),
                 'pair_selected_ns':snapshot_profile.get('selected_ns'),
                 'join_completed_ns':join_completed_ns, 'decode_completed_ns':decode_completed_ns,
                 'clearance_completed_ns':clearance_completed_ns})

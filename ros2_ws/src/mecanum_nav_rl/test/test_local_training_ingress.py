@@ -3549,3 +3549,107 @@ def test_slow_oracle_join_deserializer_does_not_hold_ingress_lock(source, monkey
     assert completed_before_release and got_lock, 'oracle deserialize blocked join and ingress lock'
     assert not entered.is_set()
     assert f.ingress.physics_pairs[-1].oracle_bytes == serialize_message(oracle)
+
+
+def test_reset_cached_pair_retention_invalidated_before_eviction_and_reset(source):
+    from collections import deque
+    f = source
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.on_backend(f.backend())
+    first = f.ingress.physics_pairs[0]
+    with f.ingress.lock:
+        f.ingress.physics_pairs = deque(f.ingress.physics_pairs, maxlen=2)
+        token = f.ingress._physics_retention_token
+        f.ingress._retain_physics_pair(replace(first, iteration=2, stamp_ns=first.stamp_ns + 1))
+        assert f.ingress.is_physics_retention_token_current(token)
+        f.ingress._retain_physics_pair(replace(first, iteration=3, stamp_ns=first.stamp_ns + 2))
+        assert not f.ingress.is_physics_retention_token_current(token)
+    token = f.ingress._physics_retention_token
+    view = f.ingress.reset_scan_view_snapshot()
+    f.ingress.reset_noise(2026102901)
+    assert not f.ingress.is_physics_retention_token_current(token)
+    assert not f.ingress.is_reset_scan_view_current(view)
+
+
+def test_measurements_reuses_committed_next_pair_while_ingress_lock_held(source):
+    import asyncio
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+    f = source
+    io = object.__new__(TrainingWorkerIO)
+    io.ingress = f.ingress
+    io._r01a_smoke = True
+    io._r06b_measurement_fault = {}
+    io.fault_hooks = set()
+    io.now = time.monotonic_ns
+    io.ros_now = lambda: f.clock.ros
+    io.deadline_ns = io.now() + 2_000_000_000
+    io.check = lambda **kwargs: None
+    io.pause = asyncio.sleep
+    io.fresh_reset_scan = lambda **kwargs: NS(stamp_ns=f.clock.ros, received_steady_ns=f.clock.steady)
+    io._reset_scan_clearance = lambda _pair: 1.0
+    events = []
+    io.emit = lambda event, facts: events.append((event, facts))
+    held, release = threading.Event(), threading.Event()
+
+    def create_pairs():
+        for iteration in (1, 2):
+            f.advance()
+            f.ingress.on_ground_truth(f.gt())
+            f.ingress.on_backend(f.backend(iteration=iteration, sequence=iteration))
+
+    def hold_lock():
+        with f.ingress.lock:
+            held.set()
+            assert release.wait(1)
+
+    async def run():
+        io._physics_pair_event = asyncio.Event()
+        asyncio.get_running_loop().call_soon(create_pairs)
+        stream = io.measurements(deadline_ns=io.deadline_ns, after_iteration=0)
+        first = await anext(stream)
+        thread = threading.Thread(target=hold_lock)
+        thread.start()
+        assert held.wait(1)
+        try:
+            second = await asyncio.wait_for(anext(stream), timeout=.1)
+            assert not release.is_set()
+        finally:
+            release.set()
+            thread.join(1)
+            await stream.aclose()
+        assert not thread.is_alive()
+        assert (first.iteration, second.iteration) == (1, 2)
+        assert first.session_id == second.session_id == 'b23-test'
+        recorded = [facts for event, facts in events if event == 'RESET_MEASUREMENT']
+        assert [facts['iteration'] for facts in recorded] == [1, 2]
+        assert [facts['reused_snapshot_pair'] for facts in recorded] == [False, True]
+
+    asyncio.run(run())
+
+
+def test_scan_view_transition_invalidates_retention_before_publication(source):
+    f = source
+    token = f.ingress._physics_retention_token
+    view = f.ingress.reset_scan_view_snapshot()
+    lifecycle = copy.deepcopy(f.life)
+    lifecycle.sequence += 1
+    lifecycle.barrier_stamp = stamp(910_000_000)
+    f.ingress.bind_lifecycle(lifecycle)
+    assert not f.ingress.is_physics_retention_token_current(token)
+    assert not f.ingress.is_reset_scan_view_current(view)
+
+
+def test_scan_update_and_lifecycle_change_invalidate_retention(source):
+    f = source
+    token = f.ingress._physics_retention_token
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    assert not f.ingress.is_physics_retention_token_current(token)
+    token = f.ingress._physics_retention_token
+    lifecycle = copy.deepcopy(f.life)
+    lifecycle.sequence += 1
+    lifecycle.episode_generation += 1
+    f.ingress.bind_lifecycle(lifecycle)
+    assert not f.ingress.is_physics_retention_token_current(token)
