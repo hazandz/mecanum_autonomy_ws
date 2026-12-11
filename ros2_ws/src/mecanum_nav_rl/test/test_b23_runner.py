@@ -2590,7 +2590,7 @@ def test_r08_alignment_realignment_preserves_forced_safe_stop_tick_window():
         'return await self.align_policy_step_launch_window\\(', source)]
     assert len(starts) == 3
     for call_start in starts:
-        call_end = source.index('after_native_ingress=after_native_ingress)', call_start)
+        call_end = source.index('after_native_ingress=after_native_ingress', call_start)
         retry_call = source[call_start:call_end]
         assert 'force_safe_stop_tick_window_ns=force_safe_stop_tick_window_ns' in retry_call
 
@@ -16376,11 +16376,13 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
 
     async def align(*, deadline_ns, zero_witness, launch_window_ns,
             receipt_window_ns, force_alignment, max_native_age_ns,
-            force_safe_stop_tick_window_ns, after_native_ingress):
+            force_safe_stop_tick_window_ns, after_native_ingress,
+            require_current_output_match=False):
         observed.update(launch=launch_window_ns, receipt=receipt_window_ns,
             force=force_alignment, max_age=max_native_age_ns,
             forced_tick=force_safe_stop_tick_window_ns,
-            early_bind_hook=callable(after_native_ingress))
+            early_bind_hook=callable(after_native_ingress),
+            current_output_match=require_current_output_match)
         selected=NS(source=ReceiptSource.SAFE_STOP,
             final_publisher_instance_id=88,
             source_instance_id=77,source_sequence=7,lifecycle=identity,
@@ -16432,6 +16434,7 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
         < names.index('SELECTED_SAFE_STOP_APPLICATION_JOINED')
     assert selected_application_count == 1
     assert observed['stale_alignment_retried'] is True
+    assert observed['current_output_match'] is (case == 'R01a')
     assert names.index('POLICY_HOLD') < names.index('STREAM_ENABLED') \
         < names.index('CONTROL_BIND_STARTED') \
         < names.index('SELECTED_SAFE_STOP_APPLICATION_WAIT')

@@ -11582,7 +11582,8 @@ class TrainingWorkerIO:
     async def align_policy_step_launch_window(self, *, deadline_ns, zero_witness,
             launch_window_ns=(70_000_000, 90_000_000), receipt_window_ns=None,
             force_alignment=False, max_native_age_ns=100_000_000,
-            force_safe_stop_tick_window_ns=None, after_native_ingress=None):
+            force_safe_stop_tick_window_ns=None, after_native_ingress=None,
+            require_current_output_match=False):
         """Giữ SAFE_STOP sống nếu bind muộn trong scan period.
 
         Sau khi bind slot, SAFE_STOP mới sẽ thu hồi admission. Vì vậy chỉ
@@ -11725,12 +11726,24 @@ class TrainingWorkerIO:
                                 'source_sequence':direct['source_sequence'],
                                 'final_publish_sequence':direct['final_publish_sequence'],
                                 'publish_stamp_ns':publish_stamp_ns}
+            current_output = (getattr(adapter, 'last_output', None)
+                if require_current_output_match else None)
             for receipt in reversed(ingress_receipt_snapshot(self.ingress)):
                 if receipt.final_publish_sequence <= baseline:
                     continue
                 alignment_probe['checks'] += 1
                 if receipt.source is not ReceiptSource.SAFE_STOP:
                     reject_alignment_candidate('not_safe_stop', receipt); continue
+                if require_current_output_match and (
+                        current_output is None
+                        or current_output.source != current_output.SOURCE_SAFE_STOP
+                        or current_output.sequence != receipt.source_sequence
+                        or current_output.source_instance_id != receipt.source_instance_id
+                        or lifecycle_identity(current_output) != receipt.lifecycle
+                        or any((current_output.twist.linear.x, current_output.twist.linear.y,
+                                current_output.twist.angular.z))):
+                    reject_alignment_candidate('superseded_safety_output', receipt)
+                    continue
                 if receipt.final_publisher_instance_id != self.final.publisher_instance_id:
                     reject_alignment_candidate('publisher_mismatch', receipt); continue
                 if receipt.lifecycle != expected_lifecycle:
@@ -11884,9 +11897,12 @@ class TrainingWorkerIO:
             return None
 
         try:
+            alignment_wait_kwargs = ({'poll_interval_s':0.0005}
+                if require_current_output_match else {})
             aligned = await self.until(fresh_received_zero_after_cutoff_with_window,
                 deadline_ns=deadline_ns,
-                phase='post-cutoff native SAFE_STOP ingress with POLICY bind window')
+                phase='post-cutoff native SAFE_STOP ingress with POLICY bind window',
+                **alignment_wait_kwargs)
         except TimeoutError:
             self.emit('POLICY_STEP_BIND_WINDOW_ALIGNMENT_TIMED_OUT', {
                 'target_cutoff_ns':target_cutoff_ns,
@@ -11945,7 +11961,8 @@ class TrainingWorkerIO:
                     force_alignment=True,
                     max_native_age_ns=max_native_age_ns,
                     force_safe_stop_tick_window_ns=force_safe_stop_tick_window_ns,
-                    after_native_ingress=after_native_ingress)
+                    after_native_ingress=after_native_ingress,
+                require_current_output_match=require_current_output_match)
             if aligned.get('receipt') is None:
                 selected_receipt = (prebind_witness.get('selected_receipt')
                     if isinstance(prebind_witness, dict) else None)
@@ -12217,7 +12234,8 @@ class TrainingWorkerIO:
                 launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
                 force_alignment=True, max_native_age_ns=max_native_age_ns,
                 force_safe_stop_tick_window_ns=force_safe_stop_tick_window_ns,
-                after_native_ingress=after_native_ingress)
+                after_native_ingress=after_native_ingress,
+                require_current_output_match=require_current_output_match)
         remaining_after_application = policy_bind_launch_window_remaining_ns(
             self.ros_now(), period_ns)
         if not policy_bind_launch_window_ready(
@@ -12268,7 +12286,8 @@ class TrainingWorkerIO:
                 launch_window_ns=launch_window_ns, receipt_window_ns=receipt_window_ns,
                 max_native_age_ns=max_native_age_ns,
                 force_safe_stop_tick_window_ns=force_safe_stop_tick_window_ns,
-                after_native_ingress=after_native_ingress)
+                after_native_ingress=after_native_ingress,
+                require_current_output_match=require_current_output_match)
         self.emit('POLICY_STEP_BIND_WINDOW_ZERO_APPLIED', {
             'source_sequence': applied_zero['receipt'].source_sequence,
             'final_publish_sequence': applied_zero['receipt'].final_publish_sequence,
@@ -13717,6 +13736,8 @@ class TrainingWorkerIO:
                         if early_bind_alignment:
                             alignment_kwargs['after_native_ingress'] = (
                                 begin_aligned_bind_after_native_zero_ingress)
+                            if campaign_packet.get('case') == 'R01a':
+                                alignment_kwargs['require_current_output_match'] = True
                         zero_witness = await self.align_policy_step_launch_window(
                             deadline_ns=deadline, zero_witness=zero_witness,
                             # R08_822 showed the earlier path could put the
