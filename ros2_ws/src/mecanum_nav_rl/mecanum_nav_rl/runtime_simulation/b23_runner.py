@@ -1743,8 +1743,8 @@ def observed_emit_lock(lock, probe, event, owner=None):
             lock.release()
 
 
-def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile):
-    """Diagnose contention on the same producer lock, without changing its scope."""
+def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile, nonblocking=False):
+    """Copy producer state under lock; R01a may retry a busy snapshot."""
     lock = getattr(ingress, 'lock', None)
     if lock is None:
         return tuple(ingress.physics_pairs)
@@ -1752,6 +1752,8 @@ def reset_physics_pair_snapshot(ingress, *, now_ns, emit, profile):
     immediate = lock.acquire(blocking=False)
     stack = None
     if not immediate:
+        if nonblocking:
+            return None
         if not profile.get('captured'):
             profile['captured'] = True
             stack = worker_thread_identity_snapshot(capture_python_stacks=True)
@@ -10791,7 +10793,10 @@ class TrainingWorkerIO:
         def next_pair():
             nonlocal last
             pairs = reset_physics_pair_snapshot(
-                self.ingress, now_ns=self.now, emit=self.emit, profile=snapshot_profile)
+                self.ingress, now_ns=self.now, emit=self.emit, profile=snapshot_profile,
+                nonblocking=getattr(self, '_r01a_smoke', False))
+            if pairs is None:
+                return None
             pair, last = first_post_scan_physics_pair(pairs, last=last,
                 scan_received_ns=reset_scan.received_steady_ns, now_ns=self.now, emit=self.emit,
                 check=self.check, deadline_ns=min(deadline_ns, self.deadline_ns))
