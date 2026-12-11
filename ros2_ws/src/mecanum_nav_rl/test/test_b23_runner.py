@@ -19040,7 +19040,9 @@ def test_emit_lock_probe_nested_failed_try_overflow_and_exception():
 
 @pytest.mark.parametrize('event_name',
     ['PHYSICS_PAIR', 'RECEIPT_RECEIVED', 'SAFETY_PUBLICATION_BOUND',
-     'SAFETY_CRITICAL_CALLBACK_INGRESS', 'FINAL_RECEIPT_DDS_RECEIVE_AGE'])
+     'SAFETY_CRITICAL_CALLBACK_INGRESS', 'FINAL_RECEIPT_DDS_RECEIVE_AGE',
+     'INGRESS_WIRE_RECEIVED', 'B23_INGRESS_CALLBACK_SLOW',
+     'SAFETY_INPUT_CALLBACK_SLOW', 'RESET_PRE_SCAN_ORACLE_PAIR_DISCARDED'])
 def test_r01a_callback_evidence_keeps_fifo_while_shared_emit_lock_is_held(tmp_path, event_name):
     from mecanum_nav_rl.runtime_simulation.b23_runner import RunEvidence
 

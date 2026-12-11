@@ -6837,7 +6837,9 @@ class TrainingWorkerIO:
         # Các record này được tạo sau cập nhật trạng thái hoặc chỉ quan sát
         # ingress. Giữ FIFO từng producer mà không chặn qua emit lock chung.
         if (name in ('PHYSICS_PAIR', 'RECEIPT_RECEIVED', 'SAFETY_PUBLICATION_BOUND',
-                    'SAFETY_CRITICAL_CALLBACK_INGRESS', 'FINAL_RECEIPT_DDS_RECEIVE_AGE')
+                    'SAFETY_CRITICAL_CALLBACK_INGRESS', 'FINAL_RECEIPT_DDS_RECEIVE_AGE',
+                    'INGRESS_WIRE_RECEIVED', 'B23_INGRESS_CALLBACK_SLOW',
+                    'SAFETY_INPUT_CALLBACK_SLOW', 'RESET_PRE_SCAN_ORACLE_PAIR_DISCARDED')
                 and getattr(self, '_r01a_smoke', False)):
             return self._event_sink(name, facts)
         # Diagnostic SafetyState giữ FIFO producer qua bounded evidence queue.
