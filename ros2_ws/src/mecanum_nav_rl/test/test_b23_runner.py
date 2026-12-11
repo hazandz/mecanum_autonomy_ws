@@ -8609,11 +8609,13 @@ async def stop_after_one_turn(value):
     await asyncio.sleep(0)
 
 
-def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch):
+@pytest.mark.parametrize('r01a_async_freeze', [False, True])
+def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch, r01a_async_freeze):
     """A published SAFE_STOP whose callback is late must become the W1 fence."""
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope
 
     value, clock = worker()
+    value._r01a_smoke = r01a_async_freeze
     stream = {'enabled': True}
     stream_states = []
     adapter = NS(safe_stop_sequence=0)
@@ -8622,6 +8624,14 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch)
         stream['enabled'] = enabled
         stream_states.append(bool(enabled))
     adapter.set_stream_enabled = set_stream_enabled
+    freeze_attempts = []
+    def try_disable_stream():
+        freeze_attempts.append(True)
+        if len(freeze_attempts) == 1:
+            return False
+        set_stream_enabled(False)
+        return True
+    adapter.try_disable_stream = try_disable_stream
     value.safety = NS(local_training=adapter)
     lifecycle = NS(episode_generation=0, barrier_stamp=NS(sec=0, nanosec=0))
     value.ingress = NS(lifecycle=lifecycle, _noise_ready=False,
@@ -8668,6 +8678,9 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch)
         phases.append(phase)
         if phase == 'SAFE_STOP tick':
             adapter.safe_stop_sequence = 1
+        elif phase == 'freezing reset Safety stream':
+            assert predicate() is False and stream['enabled'] is True
+            await asyncio.sleep(0)
         elif phase == 'native applied SAFE_STOP receipt key':
             assert stream['enabled'] is False, 'Safety stream reopened before native zero application'
             assert value.ingress.application_for_receipt(receipt)['received_ns'] == clock.ns - 30_000_000
@@ -8682,7 +8695,11 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch)
         on_receipt_published=lambda current: receipt_callbacks.append(('pause', current))))
 
     assert result.final_publish_sequence == 10
-    assert phases == ['SAFE_STOP tick', 'native applied SAFE_STOP receipt key']
+    expected = ['SAFE_STOP tick']
+    if r01a_async_freeze:
+        expected.append('freezing reset Safety stream')
+    assert phases == [*expected, 'native applied SAFE_STOP receipt key']
+    assert len(freeze_attempts) == (2 if r01a_async_freeze else 0)
     assert drain_calls == [(adapter, 'RESET_SAFE_STOP_OUTPUT_DRAINED', True, True)]
     assert receipt_callbacks == [receipt, ('pause', receipt)]
     assert stream_states == [False]
@@ -19021,7 +19038,10 @@ def test_emit_lock_probe_nested_failed_try_overflow_and_exception():
     assert len(report['threads']) == 1
 
 
-def test_r01a_physics_pair_evidence_keeps_fifo_while_shared_emit_lock_is_held(tmp_path):
+@pytest.mark.parametrize('event_name',
+    ['PHYSICS_PAIR', 'RECEIPT_RECEIVED', 'SAFETY_PUBLICATION_BOUND',
+     'SAFETY_CRITICAL_CALLBACK_INGRESS', 'FINAL_RECEIPT_DDS_RECEIVE_AGE'])
+def test_r01a_callback_evidence_keeps_fifo_while_shared_emit_lock_is_held(tmp_path, event_name):
     from mecanum_nav_rl.runtime_simulation.b23_runner import RunEvidence
 
     evidence = RunEvidence(tmp_path, 'worker', run_id='R01A-PAIR-TEST', invocation_id='inv')
@@ -19030,7 +19050,7 @@ def test_r01a_physics_pair_evidence_keeps_fifo_while_shared_emit_lock_is_held(tm
     io._emit_lock = threading.RLock()
     io._event_sink = queue.record
     io._event_sink_owner = queue
-    io._queue_r01a_physics_pair = True
+    io._r01a_smoke = True
     io.events = []
     entered, finished = threading.Event(), threading.Event()
     intended = [{'iteration': n, 'stamp_ns': n * 10_000_000, 'identity': [1, 1, 1]}
@@ -19041,7 +19061,7 @@ def test_r01a_physics_pair_evidence_keeps_fifo_while_shared_emit_lock_is_held(tm
         entered.set()
         try:
             for facts in intended:
-                io._emit('PHYSICS_PAIR', facts)
+                io._emit(event_name, facts)
         except Exception as exc:
             errors.append(exc)
         finally:
@@ -19059,13 +19079,13 @@ def test_r01a_physics_pair_evidence_keeps_fifo_while_shared_emit_lock_is_held(tm
     assert finished_under_contention and not errors and not thread.is_alive()
     rows = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
     assert [row['facts'] for row in rows] == intended
-    assert all(row['event'] == 'PHYSICS_PAIR' and row['run_id'] == 'R01A-PAIR-TEST'
+    assert all(row['event'] == event_name and row['run_id'] == 'R01A-PAIR-TEST'
                and row['invocation_id'] == 'inv' for row in rows)
 
 
 def test_r01a_physics_pair_propagates_evidence_rejection():
     io = object.__new__(TrainingWorkerIO)
-    io._queue_r01a_physics_pair = True
+    io._r01a_smoke = True
 
     def reject(name, facts):
         assert (name, facts) == ('PHYSICS_PAIR', {'iteration': 61})

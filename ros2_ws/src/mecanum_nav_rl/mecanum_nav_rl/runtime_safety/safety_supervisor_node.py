@@ -133,8 +133,16 @@ class _MeasuredAdapterRLock:
         self._local = threading.local()
 
     def __enter__(self):
+        self.acquire(caller=sys._getframe(1).f_code.co_name)
+        return self
+
+    def acquire(self, blocking=True, *, caller=None):
         started_ns = time.monotonic_ns()
         thread_cpu_started_ns = time.thread_time_ns()
+        if not blocking and not self._lock.acquire(False):
+            return False
+        if caller is None:
+            caller = sys._getframe(1).f_code.co_name
         with self._owner_lock:
             holder = (None if self._owner is None else {
                 'caller': self._owner_caller,
@@ -142,7 +150,8 @@ class _MeasuredAdapterRLock:
                 'thread_native_id': self._owner_native_id,
                 'started_ns': self._owner_started_ns,
             })
-        self._lock.acquire()
+        if blocking:
+            self._lock.acquire()
         completed_ns = time.monotonic_ns()
         wait_ns = completed_ns - started_ns
         depth = getattr(self._local, 'depth', 0)
@@ -152,13 +161,12 @@ class _MeasuredAdapterRLock:
             with self._owner_lock:
                 self._owner = threading.get_ident()
                 self._owner_started_ns = completed_ns
-                self._owner_caller = sys._getframe(1).f_code.co_name
+                self._owner_caller = caller
                 self._owner_thread_name = threading.current_thread().name
                 self._owner_native_id = threading.get_native_id()
         self._local.depth = depth + 1
         if wait_ns >= self._threshold_ns:
             try:
-                caller = sys._getframe(1).f_code.co_name
                 facts = {
                     'caller': caller, 'started_ns': started_ns,
                     'completed_ns': completed_ns, 'wait_ns': wait_ns,
@@ -177,7 +185,10 @@ class _MeasuredAdapterRLock:
             except BaseException:
                 # Diagnostic delivery cannot change the Safety decision path.
                 pass
-        return self
+        return True
+
+    def release(self):
+        self.__exit__(None, None, None)
 
     def __exit__(self, exc_type, exc_value, traceback):
         depth = getattr(self._local, 'depth', 1) - 1
@@ -1300,6 +1311,17 @@ class LocalTrainingSafetyAdapter:
             self.stream_enabled = enabled
             if not enabled:
                 self.policy_hold = True
+
+    def try_disable_stream(self):
+        """Đóng stream dưới cùng khóa Safety, hoặc trả về ngay khi khóa bận."""
+        if not self.lock.acquire(False):
+            return False
+        try:
+            self.stream_enabled = False
+            self.policy_hold = True
+            return True
+        finally:
+            self.lock.release()
 
     def arm_reset_scan_boundary(self, stamp_ns):
         """Skip one repeated SAFE_STOP at a proven reset scan cutoff."""

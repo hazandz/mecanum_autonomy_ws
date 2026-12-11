@@ -6834,9 +6834,11 @@ class TrainingWorkerIO:
             raise
 
     def _emit(self, name, facts):
-        # R01a giữ cặp trong ingress trước khi ghi sổ. Enqueue record đầy đủ
-        # theo FIFO của producer thay vì giữ callback sau khi đã đánh thức reset.
-        if name == 'PHYSICS_PAIR' and getattr(self, '_queue_r01a_physics_pair', False):
+        # Các record này được tạo sau cập nhật trạng thái hoặc chỉ quan sát
+        # ingress. Giữ FIFO từng producer mà không chặn qua emit lock chung.
+        if (name in ('PHYSICS_PAIR', 'RECEIPT_RECEIVED', 'SAFETY_PUBLICATION_BOUND',
+                    'SAFETY_CRITICAL_CALLBACK_INGRESS', 'FINAL_RECEIPT_DDS_RECEIVE_AGE')
+                and getattr(self, '_r01a_smoke', False)):
             return self._event_sink(name, facts)
         # Diagnostic SafetyState giữ FIFO producer qua bounded evidence queue.
         if (name == 'B23_INGRESS_CALLBACK_SLOW'
@@ -10058,7 +10060,13 @@ class TrainingWorkerIO:
         # not retract a publication already handed to DDS: its native callback
         # can arrive after the first receipt was observed and move the backend
         # watermark beyond that stale W1 fence.
-        adapter.set_stream_enabled(False)
+        if getattr(self, '_r01a_smoke', False):
+            # Để coroutine lấy mẫu tiếp tục trong lúc Safety giữ khóa.
+            # Chỉ drain khi lần thử đã đóng stream thật.
+            await self.until(adapter.try_disable_stream, deadline_ns=deadline_ns,
+                phase='freezing reset Safety stream')
+        else:
+            adapter.set_stream_enabled(False)
         from mecanum_nav_rl_interfaces.msg import CommandEnvelope
         receipt = await drain_final_publication_before_close(
             self, adapter, deadline_ns=deadline_ns,
@@ -15609,7 +15617,7 @@ async def training_child(path):
         # Chỉ chuyển owner sau khi pin hook; R07b giữ quarantine trên pump.
         io._oracle_deferred_owner_enabled = (
             'time_only_rollback_after_contact_proof' not in io.fault_hooks)
-        io._queue_r01a_physics_pair = packet['case'] == 'R01a'
+        io._r01a_smoke = packet['case'] == 'R01a'
         io._configure_oracle_catchup_wake()
         io.start_pump()
         await io.startup()

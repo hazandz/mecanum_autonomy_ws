@@ -1753,3 +1753,25 @@ def test_adapter_wait_sink_does_not_block_real_stream_control(local_adapter):
         first.join(2)
         if second.ident is not None: second.join(2)
     assert not first.is_alive() and not second.is_alive()
+
+
+def test_try_disable_stream_returns_without_mutation_while_selector_is_held(local_adapter):
+    import threading
+    from mecanum_nav_rl.runtime_safety.safety_supervisor_node import _MeasuredAdapterRLock
+
+    adapter = local_adapter.adapter
+    adapter.lock = _MeasuredAdapterRLock(threading.RLock(), emit=lambda *_: None)
+    adapter.set_stream_enabled(True)
+    adapter.set_policy_hold(False)
+    results = []
+    thread = threading.Thread(target=lambda: results.append(adapter.try_disable_stream()))
+    with adapter.lock:
+        thread.start()
+        thread.join(.5)
+        assert not thread.is_alive()
+        assert results == [False]
+        assert adapter.stream_enabled and not adapter.policy_hold
+    assert adapter.try_disable_stream() is True
+    assert not adapter.stream_enabled and adapter.policy_hold
+    adapter.set_stream_enabled(True)
+    assert adapter.stream_enabled
