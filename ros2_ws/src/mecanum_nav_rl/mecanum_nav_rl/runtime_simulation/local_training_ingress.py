@@ -16,6 +16,8 @@ import threading
 import time
 
 from rclpy.serialization import deserialize_message, serialize_message
+# Nạp converter khi khởi tạo worker, trước cửa sổ watchdog của Safety tick đầu.
+from rosidl_runtime_py.convert import message_to_ordereddict
 from mecanum_nav_rl_interfaces.msg import LocalTrainingSafetyInput, SafetyLifecycleState, SimulationContactState, FinalIssuedCommandReceipt
 from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
 from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity, policy_transition_identity
@@ -107,7 +109,6 @@ def quaternion_rpy(q):
 def safety_payload_bytes(msg):
     """Fingerprint đầy đủ giá trị SafetyState; CDR padding không thuộc payload."""
     from mecanum_nav_rl_interfaces.msg import SafetyState
-    from rosidl_runtime_py.convert import message_to_ordereddict
     if not isinstance(msg,SafetyState):
         raise TypeError('SafetyState generated type required')
     return json.dumps(message_to_ordereddict(msg),sort_keys=True,separators=(',',':'),
@@ -1720,7 +1721,6 @@ class LocalTrainingIngress:
     def _quarantine_pause_oracle(self, msg, raw, received):
         from rclpy.serialization import deserialize_message
         from nav_msgs.msg import Odometry
-        from rosidl_runtime_py.convert import message_to_ordereddict
         pending = self._pause_transition
         if pending is None:
             return False
