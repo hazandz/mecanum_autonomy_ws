@@ -19021,6 +19021,61 @@ def test_emit_lock_probe_nested_failed_try_overflow_and_exception():
     assert len(report['threads']) == 1
 
 
+def test_r01a_physics_pair_evidence_keeps_fifo_while_shared_emit_lock_is_held(tmp_path):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import RunEvidence
+
+    evidence = RunEvidence(tmp_path, 'worker', run_id='R01A-PAIR-TEST', invocation_id='inv')
+    queue = QueuedRunEvidence(evidence, capacity=8)
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._event_sink = queue.record
+    io._event_sink_owner = queue
+    io._queue_r01a_physics_pair = True
+    io.events = []
+    entered, finished = threading.Event(), threading.Event()
+    intended = [{'iteration': n, 'stamp_ns': n * 10_000_000, 'identity': [1, 1, 1]}
+                for n in (60, 61)]
+    errors = []
+
+    def producer():
+        entered.set()
+        try:
+            for facts in intended:
+                io._emit('PHYSICS_PAIR', facts)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            finished.set()
+
+    thread = threading.Thread(target=producer)
+    try:
+        with io._emit_lock:
+            thread.start()
+            assert entered.wait(1.)
+            finished_under_contention = finished.wait(1.)
+    finally:
+        thread.join(2.)
+        queue.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+    assert finished_under_contention and not errors and not thread.is_alive()
+    rows = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
+    assert [row['facts'] for row in rows] == intended
+    assert all(row['event'] == 'PHYSICS_PAIR' and row['run_id'] == 'R01A-PAIR-TEST'
+               and row['invocation_id'] == 'inv' for row in rows)
+
+
+def test_r01a_physics_pair_propagates_evidence_rejection():
+    io = object.__new__(TrainingWorkerIO)
+    io._queue_r01a_physics_pair = True
+
+    def reject(name, facts):
+        assert (name, facts) == ('PHYSICS_PAIR', {'iteration': 61})
+        raise RuntimeError('queued worker evidence capacity exceeded')
+
+    io._event_sink = reject
+    with pytest.raises(RuntimeError, match='queued worker evidence capacity exceeded'):
+        io._emit('PHYSICS_PAIR', {'iteration': 61})
+
+
 def test_emit_lock_probe_sink_failure_releases_lock_without_masking_error():
     from mecanum_nav_rl.runtime_simulation.local_training_lock_probe import BoundedEmitLock
     io = object.__new__(TrainingWorkerIO)

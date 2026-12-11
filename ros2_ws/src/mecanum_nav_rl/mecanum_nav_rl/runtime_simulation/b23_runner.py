@@ -6834,6 +6834,10 @@ class TrainingWorkerIO:
             raise
 
     def _emit(self, name, facts):
+        # R01a giữ cặp trong ingress trước khi ghi sổ. Enqueue record đầy đủ
+        # theo FIFO của producer thay vì giữ callback sau khi đã đánh thức reset.
+        if name == 'PHYSICS_PAIR' and getattr(self, '_queue_r01a_physics_pair', False):
+            return self._event_sink(name, facts)
         # Diagnostic SafetyState giữ FIFO producer qua bounded evidence queue.
         if (name == 'B23_INGRESS_CALLBACK_SLOW'
                 and facts.get('topic') == '/mecanum/safety_state'):
@@ -15605,6 +15609,7 @@ async def training_child(path):
         # Chỉ chuyển owner sau khi pin hook; R07b giữ quarantine trên pump.
         io._oracle_deferred_owner_enabled = (
             'time_only_rollback_after_contact_proof' not in io.fault_hooks)
+        io._queue_r01a_physics_pair = packet['case'] == 'R01a'
         io._configure_oracle_catchup_wake()
         io.start_pump()
         await io.startup()
