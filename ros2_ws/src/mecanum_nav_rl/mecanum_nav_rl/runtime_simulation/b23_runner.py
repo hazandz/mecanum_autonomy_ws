@@ -6181,7 +6181,8 @@ def spin_receipt_executor_until_stopped(executor, stop_event, *, timeout_s=0.01)
 def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
                               budget_ns=WORKER_CALLBACK_BATCH_BUDGET_NS,
                               max_callbacks=WORKER_CALLBACK_BATCH_MAX,
-                              diagnostics=None, wait_timeout_s=0., before_wait=None, after_callback=None):
+                              diagnostics=None, wait_timeout_s=0., before_wait=None,
+                              after_callback=None, dispatch_probe=None):
     """Run ready callbacks through rclpy's public custom-executor seam.
 
     The one-callback pump could not keep up with the concurrent 100 Hz backend
@@ -6204,6 +6205,8 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
         if before_wait is not None:
             before_wait()
         wait_started_ns = now_ns()
+        trace_dispatch = dispatch_probe is not None and dispatch_probe.active()
+        wait_cpu_ns = time.thread_time_ns() if trace_dispatch else None
         # Giữ nguyên kwargs giữa các lượt: rclpy tạo lại ready iterator khi
         # timeout đổi, làm mất lượt của subscription phía sau trong wait set.
         # Mỗi wait vẫn bị chặn bởi timeout và batch kiểm budget sau callback.
@@ -6211,6 +6214,9 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
             handler, entity, node = executor.wait_for_ready_callbacks(
                 timeout_sec=float(wait_timeout_s))
         except TimeoutException:
+            if trace_dispatch:
+                dispatch_probe.record('backend_wait_timeout', started_ns=wait_started_ns,
+                    completed_ns=now_ns(), started_thread_cpu_ns=wait_cpu_ns)
             if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap_enabled', False):
                 try:
                     record_oracle_gap_interval('wait', wait_started_ns, now_ns())
@@ -6228,6 +6234,7 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
             diagnostics['wait_wall_ns'] += elapsed
             diagnostics['wait_max_wall_ns'] = max(diagnostics['wait_max_wall_ns'], elapsed)
         callback_started_ns = now_ns()
+        handler_cpu_ns = time.thread_time_ns() if trace_dispatch else None
         prior_cpu = None
         if clock_probe is not None:
             try:
@@ -6251,6 +6258,13 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
                 raise handler.exception()
             handler.result()
         finally:
+            if trace_dispatch:
+                dispatch_probe.record('backend_ready_dispatch',
+                    wait_started_ns=wait_started_ns, ready_ns=callback_started_ns,
+                    handler_completed_ns=now_ns(), wait_started_thread_cpu_ns=wait_cpu_ns,
+                    handler_started_thread_cpu_ns=handler_cpu_ns,
+                    entity_topic=_B23_EXECUTOR_DISPATCH.current['entity_topic'],
+                    entity_type=_B23_EXECUTOR_DISPATCH.current['entity_type'])
             if clock_probe is not None and prior_cpu is not None:
                 try:
                     current = _B23_EXECUTOR_DISPATCH.current
@@ -6330,7 +6344,7 @@ def spin_backend_status_executor_until_stopped(executor, stop_event, *,
         wait_timeout_s=BACKEND_STATUS_EXECUTOR_WAIT_S,
         budget_ns=WORKER_CALLBACK_BATCH_BUDGET_NS,
         max_callbacks=WORKER_CALLBACK_BATCH_MAX, yield_fn=time.sleep,
-        cycle_observer=None, diagnostic_threshold_ns=20_000_000):
+        cycle_observer=None, diagnostic_threshold_ns=20_000_000, dispatch_probe=None):
     """Drain the exact 100 Hz application/status stream in bounded batches."""
     if not callable(getattr(executor, 'wait_for_ready_callbacks', None)):
         raise TypeError('backend-status executor must provide wait_for_ready_callbacks')
@@ -6357,7 +6371,8 @@ def spin_backend_status_executor_until_stopped(executor, stop_event, *,
             'callback_wall_ns':0, 'callback_max_wall_ns':0,
             'last_entity_type':None, 'last_entity_topic':None, 'last_node_name':None}
         spin_ready_callback_batch(executor, wait_timeout_s=float(wait_timeout_s),
-            budget_ns=budget_ns, max_callbacks=max_callbacks, diagnostics=diagnostics)
+            budget_ns=budget_ns, max_callbacks=max_callbacks, diagnostics=diagnostics,
+            dispatch_probe=dispatch_probe)
         completed_ns = time.monotonic_ns()
         completed_thread_cpu_ns = time.thread_time_ns()
         diagnostic = safety_executor_cycle_diagnostic(
@@ -6381,7 +6396,14 @@ def spin_backend_status_executor_until_stopped(executor, stop_event, *,
                 'last_node_name':diagnostics['last_node_name']})
         previous_completed_ns = completed_ns
         previous_thread_cpu_ns = completed_thread_cpu_ns
+        trace_yield = dispatch_probe is not None and dispatch_probe.active()
+        if trace_yield:
+            yield_started_ns = time.monotonic_ns()
+            yield_cpu_ns = time.thread_time_ns()
         yield_fn(0)
+        if trace_yield:
+            dispatch_probe.record('backend_batch_yield', started_ns=yield_started_ns,
+                completed_ns=time.monotonic_ns(), started_thread_cpu_ns=yield_cpu_ns)
 
 
 def node_is_owned_by_worker_executor(node, *, safety_node, backend_status_node,
@@ -10455,7 +10477,8 @@ class TrainingWorkerIO:
             spin_backend_status_executor_until_stopped(
                 self.backend_status_executor, self.backend_status_executor_stop,
                 cycle_observer=lambda facts:self.emit(
-                    'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE', facts))
+                    'B23_BACKEND_STATUS_EXECUTOR_SLOW_CYCLE', facts),
+                dispatch_probe=getattr(self, '_physics_wake_probe', None))
         except BaseException as error:
             if not self.backend_status_executor_stop.is_set():
                 self.backend_status_executor_error = error

@@ -8230,6 +8230,73 @@ def test_backend_default_idle_wait_preserves_ready_order_and_receive_identity():
     assert runner_module.WORKER_EXECUTOR_WAIT_S == .002
 
 
+@pytest.mark.parametrize('probe_enabled', [False, True])
+@pytest.mark.parametrize('failure', [False, True])
+def test_backend_dispatch_probe_keeps_delivery_and_latches_handler_failure(probe_enabled, failure):
+    from rclpy.executors import TimeoutException
+
+    worker = object.__new__(TrainingWorkerIO)
+    worker.backend_status_executor_stop = threading.Event()
+    worker.backend_status_executor_error = None
+    worker.emit = lambda *_: None
+    delivered = []
+    error = RuntimeError('backend dispatch fixture failure')
+    probe = runner_module.BoundedPhysicsWakeProbe(capacity=16)
+    if probe_enabled:
+        worker._physics_wake_probe = probe
+
+    class Handler:
+        def __call__(self):
+            delivered.append((68, 1131))
+            if failure:
+                raise error
+            worker.backend_status_executor_stop.set()
+
+        def exception(self):
+            return None
+
+        def result(self):
+            return None
+
+    class Executor:
+        def __init__(self):
+            self.first_wait = True
+
+        def wait_for_ready_callbacks(self, *, timeout_sec):
+            if self.first_wait or delivered:
+                self.first_wait = False
+                raise TimeoutException()
+            return Handler(), NS(topic_name='/mecanum/local_training/backend_state'), None
+
+    worker.backend_status_executor = Executor()
+    probe.open()
+    thread = threading.Thread(target=worker._spin_backend_status_executor,
+        name='b23-backend-status-ingress')
+    thread.start()
+    thread.join(timeout=2.)
+    probe.close()
+    assert not thread.is_alive()
+    assert delivered == [(68, 1131)]
+    assert worker.backend_status_executor_error is (error if failure else None)
+    channel = probe.channels[thread.name]
+    if not probe_enabled:
+        assert not channel['rows']
+        return
+    rows = list(channel['rows'])
+    stages = [row['stage'] for row in rows]
+    assert stages[:3] == ['backend_wait_timeout', 'backend_batch_yield', 'backend_ready_dispatch']
+    if failure:
+        assert stages[3:] == []
+    else:
+        assert stages[3:] in (['backend_batch_yield'], ['backend_wait_timeout', 'backend_batch_yield'])
+    assert channel['dropped'] == 0 and not probe.metadata_error
+    assert all(row['tid'] == thread.native_id for row in rows)
+    dispatch = rows[2]
+    assert dispatch['entity_topic'] == '/mecanum/local_training/backend_state'
+    assert dispatch['wait_started_ns'] <= dispatch['ready_ns'] <= dispatch['handler_completed_ns'] <= dispatch['mono_ns']
+    assert dispatch['wait_started_thread_cpu_ns'] <= dispatch['handler_started_thread_cpu_ns'] <= dispatch['thread_cpu_ns']
+
+
 @pytest.mark.parametrize('failure_site', ['wait', 'handler'])
 def test_backend_executor_callback_error_remains_latched(failure_site):
     """Lỗi thật của handler vẫn tới pump, không bị timeout ẩn."""
