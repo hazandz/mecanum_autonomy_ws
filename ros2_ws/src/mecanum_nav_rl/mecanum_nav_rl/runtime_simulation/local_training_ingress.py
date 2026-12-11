@@ -77,6 +77,15 @@ RESET_SCAN_VIEW_TRANSITION = object()
 
 
 @dataclass(frozen=True)
+class OracleJoinFields:
+    """Immutable PHYSICS_PAIR fields copied from the callback-owned message."""
+    frame_id: str
+    child_frame_id: str
+    stamp_ns: int
+    body_twist: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
 class TrustedPhysicsPair:
     """Chỉ dùng cho oracle/reset/contact, không thuộc observation POLICY."""
     stamp_ns: int
@@ -703,7 +712,10 @@ class LocalTrainingIngress:
             self._paused_pose_raw = None
             self._last_gt_stamp, self._last_gt_bytes = stamp, raw
             self._record_receive_clock(received, received_ros)
-            self._put(self._oracles, stamp, (raw, received), 'oracle', deferred_events)
+            oracle_fields = OracleJoinFields(
+                msg.header.frame_id, msg.child_frame_id, stamp,
+                (float(twist.linear.x), float(twist.linear.y), float(twist.angular.z)))
+            self._put(self._oracles, stamp, (raw, received, oracle_fields), 'oracle', deferred_events)
             joined = self._join_physics(stamp)
             if joined is not None:
                 pair_evidence.append(joined)
@@ -1042,11 +1054,10 @@ class LocalTrainingIngress:
             _producer_span_end(timing_owner, join_timing, 'physics_join_total', stamp_ns=stamp)
 
     def _join_physics_timed(self, stamp):
-        from nav_msgs.msg import Odometry
         from rclpy.serialization import deserialize_message
         if stamp not in self._oracles or stamp not in self._states:
             return
-        oracle, oracle_received = self._oracles.pop(stamp)
+        oracle, oracle_received, oracle_fields = self._oracles.pop(stamp)
         backend, backend_received = self._states.pop(stamp)
         timing_owner = getattr(self, '_producer_timing_owner', None)
         status_timing = _producer_span_start(timing_owner)
@@ -1070,11 +1081,6 @@ class LocalTrainingIngress:
                 'steady_ns': int(self.now()),
             })
             self._fail('physics iteration missing or gap at exact oracle/status join')
-        oracle_timing = _producer_span_start(timing_owner)
-        try:
-            oracle_message = deserialize_message(oracle, Odometry)
-        finally:
-            _producer_span_end(timing_owner, oracle_timing, 'physics_oracle_deserialize', stamp_ns=stamp)
         self._last_join_iteration = status.physics_iteration
         pair = TrustedPhysicsPair(stamp, status.physics_iteration, oracle, backend,
                                   oracle_received, backend_received)
@@ -1101,12 +1107,10 @@ class LocalTrainingIngress:
                 'oracle_received_ns': oracle_received, 'backend_received_ns': backend_received,
                 'oracle_sha256': hashlib.sha256(oracle).hexdigest(),
                 'backend_sha256': hashlib.sha256(backend).hexdigest(),
-                'oracle_frame_id': oracle_message.header.frame_id,
-                'oracle_child_frame_id': oracle_message.child_frame_id,
-                'oracle_stamp_ns': stamp_ns(oracle_message.header.stamp),
-                'body_twist': [oracle_message.twist.twist.linear.x,
-                    oracle_message.twist.twist.linear.y,
-                    oracle_message.twist.twist.angular.z],
+                'oracle_frame_id': oracle_fields.frame_id,
+                'oracle_child_frame_id': oracle_fields.child_frame_id,
+                'oracle_stamp_ns': oracle_fields.stamp_ns,
+                'body_twist': list(oracle_fields.body_twist),
                 'backend_schema_version': int(status.schema_version),
                 'backend_frame_id': status.header.frame_id,
                 'backend_stamp_ns': stamp_ns(status.header.stamp),

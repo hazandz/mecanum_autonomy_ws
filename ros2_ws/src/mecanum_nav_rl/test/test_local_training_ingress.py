@@ -2448,8 +2448,9 @@ def test_oracle_producer_spans_cover_retain_wake_and_admission(source):
         names = [item['kind'] for item in spans]
         assert 'physics_retain' in names and 'physics_wake_enqueue' in names
         assert {'oracle_ingress_hold', 'physics_join_total', 'physics_status_deserialize',
-                'physics_oracle_deserialize', 'physics_pair_evidence_build',
+                'physics_pair_evidence_build',
                 'oracle_noise_accept', 'oracle_admission_prepare'} <= set(names)
+        assert 'physics_oracle_deserialize' not in names
         hold = next(item for item in spans if item['kind'] == 'oracle_ingress_hold')
         status = next(item for item in spans if item['kind'] == 'physics_status_deserialize')
         join = next(item for item in spans if item['kind'] == 'physics_join_total'
@@ -3476,3 +3477,75 @@ def test_application_no_waiter_lifecycle_change_invalidates_old_proof(source):
     f.ingress.bind_lifecycle(life)
     assert f.ingress.application_for_receipt(receipt) is None
     assert enqueued == []
+
+
+@pytest.mark.parametrize('oracle_first', [True, False])
+def test_physics_join_reuses_owned_oracle_without_deserializing_cdr(source, monkeypatch, oracle_first):
+    import hashlib
+    import rclpy.serialization as serialization
+    original = serialization.deserialize_message
+    calls = []
+    def guarded(raw, message_type):
+        calls.append(message_type)
+        assert message_type is not Odometry, 'oracle CDR decoded inside join lock'
+        return original(raw, message_type)
+    monkeypatch.setattr(serialization, 'deserialize_message', guarded)
+    f = source
+    gt = f.gt()
+    raw = serialize_message(gt)
+    backend = f.backend(iteration=1, sequence=1)
+    if oracle_first:
+        f.ingress.on_ground_truth(gt)
+        gt.header.frame_id = 'mutated'
+        gt.twist.twist.linear.x = 3.0
+        f.ingress.on_backend(backend)
+    else:
+        f.ingress.on_backend(backend)
+        f.ingress.on_ground_truth(gt)
+        gt.header.frame_id = 'mutated'
+        gt.twist.twist.linear.x = 3.0
+    pair = f.ingress.physics_pairs[-1]
+    fact = next(data for name, data in f.events if name == 'PHYSICS_PAIR')
+    assert pair.oracle_bytes == raw
+    assert fact['oracle_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert fact['oracle_frame_id'] == 'world'
+    assert fact['oracle_child_frame_id'] == 'base_link'
+    assert fact['oracle_stamp_ns'] == f.clock.ros
+    assert fact['body_twist'] == [0.02, -0.03, 0.0]
+    assert calls == [SimulationContactState]
+
+
+def test_slow_oracle_join_deserializer_does_not_hold_ingress_lock(source, monkeypatch):
+    import rclpy.serialization as serialization
+    f = source
+    oracle = f.gt()
+    f.ingress.on_ground_truth(oracle)
+    original = serialization.deserialize_message
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+    def slow(raw, message_type):
+        if message_type is Odometry:
+            entered.set()
+            assert release.wait(2)
+        return original(raw, message_type)
+    monkeypatch.setattr(serialization, 'deserialize_message', slow)
+    def join():
+        try:
+            f.ingress.on_backend(f.backend(iteration=1, sequence=1))
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            done.set()
+    thread = threading.Thread(target=join)
+    thread.start()
+    try:
+        completed_before_release = done.wait(.2)
+        got_lock = f.ingress.lock.acquire(blocking=False)
+        if got_lock:
+            f.ingress.lock.release()
+    finally:
+        release.set(); thread.join(2)
+    assert not thread.is_alive() and not errors
+    assert completed_before_release and got_lock, 'oracle deserialize blocked join and ingress lock'
+    assert not entered.is_set()
+    assert f.ingress.physics_pairs[-1].oracle_bytes == serialize_message(oracle)

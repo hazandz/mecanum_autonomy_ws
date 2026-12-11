@@ -5610,7 +5610,9 @@ def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingres
 
     # Đây là đúng lỗi quan sát được: iteration 1 không thể nối với high-water 36.
     stale = object.__new__(LocalTrainingIngress)
-    stale._oracles = OrderedDict({10_000_000:(oracle_wire, 12)})
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import OracleJoinFields
+    stale._oracles = OrderedDict({10_000_000:(oracle_wire, 12,
+        OracleJoinFields('world', 'base_link', 10_000_000, (0., 0., 0.)))})
     stale._states = OrderedDict({10_000_000:(serialize_message(current), 13)})
     stale._last_join_iteration = 36
     stale.physics_pairs = deque()
@@ -5668,7 +5670,8 @@ def test_r07b_verified_time_rollback_starts_new_physics_pair_epoch_before_ingres
     assert sum(name == 'B23_R07B_PHYSICS_PAIR_EPOCH_RESET' for name, _facts in events) == 1
 
     # The next exact oracle/status pair in the verified new epoch can join.
-    ingress._oracles[10_000_000] = (oracle_wire, 71)
+    ingress._oracles[10_000_000] = (oracle_wire, 71,
+        OracleJoinFields('world', 'base_link', 10_000_000, (0., 0., 0.)))
     ingress._states[10_000_000] = (serialize_message(current), 72)
     pair = ingress._join_physics(10_000_000)
     assert pair[0] == 'PHYSICS_PAIR'
