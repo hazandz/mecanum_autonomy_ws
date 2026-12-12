@@ -242,6 +242,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     pending_receipts, published_receipts, request_times = [], [], []
     deferred_delivery = []
     next_scan = [(f.clock.ros // 100_000_000 + 1) * 100_000_000]
+    next_lifecycle = [f.clock.ros + 200_000_000]
+    heartbeat_times = []
     admission_times, receipt_times, application_times = [], {}, {}
     delayed_receive_times = {}
     invalidation_journal, pending_rejections = [], []
@@ -459,7 +461,14 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
             life = copy.deepcopy(f.life)
             life.header.stamp = ing.stamp(f.clock.ros)
-            adapter.on_lifecycle(life)
+            if split_backend:
+                if f.clock.ros >= next_lifecycle[0]:
+                    next_lifecycle[0] += 200_000_000
+                    f.ingress.bind_lifecycle(life)
+                    adapter.on_lifecycle(life)
+                    heartbeat_times.append((f.clock.ros, f.clock.steady))
+            else:
+                adapter.on_lifecycle(life)
             if deferred_delivery:
                 f.advance(1)
                 s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
@@ -575,6 +584,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 result = asyncio.run(exercise())
                 MATRIX_OUTCOMES.append((scenario, 'COMMIT'))
             except (TimeoutError, RuntimeError) as error:
+                if split_backend and scenario == 'mx_90_0_-10_-10':
+                    raise AssertionError('Heartbeat fixture phase 90 phải commit') from error
                 if scenario == 'mx_0_0_-10_-10':
                     if split_backend:
                         raise AssertionError('Lịch giả đã chọn phải commit theo ordering fixture') from error
@@ -768,7 +779,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     assert admission_times[0] <= receipt_times[sequence]
     assert application_times[sequence] - receipt_times[sequence] >= max(10_000_000, delay * 10_000_000)
     assert not io.control.owned_calls
-    if split_backend and scenario == 'mx_0_0_-10_-10':
+    if split_backend and scenario in ('mx_0_0_-10_-10', 'mx_90_0_-10_-10'):
+        if scenario == 'mx_90_0_-10_-10':
+            assert heartbeat_times
         assert result.issued_receipt_id == f'{publisher}:{sequence}'
         assert not pending_backend and not pending_final and not pending_native and not pending_rpc
         assert not cleanup_errors
