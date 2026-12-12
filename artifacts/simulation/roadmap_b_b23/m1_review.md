@@ -385,3 +385,7 @@ Tập tên 240 timeout trùng lượt cũ, nhưng trong 30 witness thành công,
 Tại source `8033efdd806d39464f265b19bde129a67b0c0598`, chạy lại `mx_0_0_-10_0` với ABI v2 và cả ba trace fixture sau khi native row được ghi sau gate Enqueue. Kết quả: **4 PASS** gồm lịch và ba kiểm synthetic; 4.648 snapshot direct, 4.620 history, đều 0 drop và không candidate theo checker điều kiện cần; có 4.188 mốc pause. Seq12 Enqueue ở steady 2.180000004 s/ROS 1.170 s, physics cùng pause tiến ROS 1.180 s trước yield. XML SHA256 `ba7981e0983385f52a8e056e8556f20dc46ea5413cfe0077707fb6dca3e1f530`; trace `_b23/m1/native-causal-trace-one`.
 
 Đây thay số trace **một lịch** tương ứng đã supersede. Checker chỉ hậu kiểm snapshot fixture, chưa phải oracle dự báo, chưa bao phủ mọi concurrent event hay 239 timeout còn lại; không suy runtime/DDS.
+
+### Receipt Python trễ một tick, C++ gate nhận trước
+
+Từ base `e7f4f4272231da03162224c84e4143ee8c086a24`, fixture đưa POLICY receipt vào C++ gate ngay khi Final phát, nhưng trì hoãn giao bản receipt cho Python ingress 10.000.001 ns. Gate sau đó trả Applied cùng key; `policy_step` kết thúc timeout do joined lifecycle freshness và không B1 commit. Test kiểm thứ tự Enqueue, callback trễ và gate Applied, với cleanup fixture như trước. Đây là vận chuyển giả, không chứng minh DDS hay độ trễ thực. Native probe + policy fixture **74 PASS**, XML SHA256 `d438529c7fac2156b520dcd6d5f89aa58abc52806a1e817ff1aa4efb5e992045`.

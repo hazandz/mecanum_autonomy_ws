@@ -354,7 +354,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 reordered_pairs.append((earlier.final_publish_sequence, delivered.final_publish_sequence))
                 f.ingress.on_receipt(delivered, received_ns=f.clock.steady)
                 f.ingress.on_receipt(earlier, received_ns=f.clock.steady)
-        if scenario == 'receipt_delay_one_tick' and receipt.source == receipt.SOURCE_POLICY:
+        if scenario in ('receipt_delay_one_tick', 'native_gate_receipt_delay_one_tick') and receipt.source == receipt.SOURCE_POLICY:
             deferred_delivery.append(delivered)
         elif scenario == 'missing_policy_receipt' and receipt.source == receipt.SOURCE_POLICY:
             pending_receipts.append((copy.deepcopy(receipt), f.clock.steady))
@@ -512,7 +512,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             delayed_receipt = deferred_delivery.pop(0)
             f.ingress.on_receipt(delayed_receipt, received_ns=f.clock.steady)
             delayed_receive_times[delayed_receipt.final_publish_sequence] = f.clock.steady
-            pending_receipts.append((delayed_receipt, f.clock.steady))
+            if not native_gate:
+                pending_receipts.append((delayed_receipt, f.clock.steady))
             f.advance(1)
             s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
         iteration = f.ingress._last_join_iteration + 1
@@ -675,7 +676,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             elif queue_case == 'queue_writer_error':
                 assert 'queued worker evidence writer failed' in str(raised.value)
                 assert isinstance(raised.value.__cause__, OSError)
-            elif scenario in ('writer_5ms', 'writer_25ms', 'receipt_delay_one_tick', 'early_bind_zero_superseded', 'native_gate_zero_superseded'):
+            elif scenario in ('writer_5ms', 'writer_25ms', 'receipt_delay_one_tick', 'native_gate_receipt_delay_one_tick', 'early_bind_zero_superseded', 'native_gate_zero_superseded'):
                 assert isinstance(raised.value, TimeoutError)
                 assert 'POLICY step missing facts before deadline' in str(raised.value)
             elif scenario == 'ros_clock_frozen':
@@ -843,11 +844,16 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario == 'missing_policy_receipt':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             assert policy_receipt.final_publish_sequence in application_times
-        if scenario == 'receipt_delay_one_tick':
+        if scenario in ('receipt_delay_one_tick', 'native_gate_receipt_delay_one_tick'):
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             sequence = policy_receipt.final_publish_sequence
             assert delayed_receive_times[sequence] - receipt_times[sequence] == 10_000_001
             assert application_times[sequence] >= delayed_receive_times[sequence]
+            if native_gate:
+                assert any(row[0] == 'enqueue' and row[2] == sequence
+                           and row[1] == receipt_times[sequence] for row in native_gate.trace)
+                assert any(row[0] == 'consume' and row[2] == 3 and row[3] == sequence
+                           for row in native_gate.trace)
             assert not deferred_delivery
         assert not (tmp_path/'b1_transition_committed.jsonl').exists()
         assert not b1.lifecycle.snapshot.step_in_progress
