@@ -78,3 +78,24 @@ Cleanup tự viết của fixture gọi `BackendControlSession.inhibit`: `CONTRO
 Từ base `a28f86404cc82044772d23270a7a3515c9f9e200`, fixture còn gửi lặp receipt POLICY cùng bytes: ingress chỉ phát một `RECEIPT_RECEIVED` cho mỗi key và transaction commit; cùng key nhưng bytes đổi bị từ chối, source sequence sai transition bị từ chối, không commit. Transport/producer vẫn là mô hình. Đối chứng mất receipt, đổi token, đảo thứ tự và bốn sổ bị tráo nhưng đủ số còn thiếu; 270 lịch vẫn chưa đi qua toàn transaction.
 
 Từ base `5a6f34249f3ad56a7345ebe3b5dc7a0482304bbd`, bỏ delivery receipt POLICY tới ingress trong khi Final và application backend mô hình vẫn có: `policy_step` timeout chờ receipt, không commit. Với bản sao bốn ledger đủ số dòng, test đổi UUID, tráo commit key sang receipt khác thực sự tồn tại, và thay key application khớp bằng key khác; comparator fixture phát hiện khi nhận thêm `CommittedRLTransition.issued_receipt_id` độc lập từ kết quả in-memory. Trước khi thêm key này, comparator chỉ dựa ledger đã **không phát hiện** tráo sang receipt khác cũng hợp lệ cùng transition (`_b23/m1/policy-books1.log`). Không có kết luận rằng campaign verifier production hay bộ ledger lưu bền tự phát hiện được tráo đó; đối chứng G mới ở mức fixture, cần audit source/evidence riêng.
+
+## Thăm dò 270 lịch qua `policy_step` — FAIL, chưa phải nghiệm thu
+
+Tại base `807296d84c6bf9e7d2eb757c80729f3cc5d0c3dd`, `ros2_ws/src/mecanum_nav_rl/test/b23_m1_policy_matrix_probe.py` tái lập tích 10 pha × 3 độ trễ native × 3 pha Safety × 3 offset Final. Test gọi `policy_step`, ingress, Safety, session và B1 production; observation0 dựng sẵn, packet B23_/R01a chỉ là fixture, transport/ACK/native application và INHIBIT là mô hình, không phải ReceiptGate C++. Steady tiến theo poll/sự kiện; ROS tiến 10 ms khi physics tick. Safety giả phát mỗi 20 ms (−10 và +10 tương đương modulo 20); offset Final được mô hình thành trễ transport 0/10/20 ms sau Safety, không đổi header clock. Native ingress trễ 0/1/2 tick, application không trước ingress và ít nhất một physics tick sau receipt; ACK Future đến sau request một tick trong khi scheduler tiếp tục. Một số mốc được cách 1 ns để tách callback; thứ tự event cùng hạn là quy ước fixture.
+
+Chạy đúng file tường minh bên dưới: **270 case không commit** và test tổng **FAIL** vì yêu cầu ít nhất một commit. Cụ thể 120 timeout chờ SAFE_STOP application trước pending, 120 timeout native SAFE_STOP trong bind window, 30 từ chối `R08 latest backend state is not a fresh healthy zero`. 270 case kiểm không có B1 commit giả; timeout/fault kiểm local hold/inhibit, abort B1, fake token rỗng, không fake RPC chờ và không lỗi cleanup fixture. Không tuyên bố cleanup native hay runtime. Không có oracle độc lập dự báo success/timeout cho từng lịch; tính khả thi với DDS/executor/native thật là **UNKNOWN**, không gọi 270 case là PASS nghiệm thu. Điều kiện ≥1 commit giữ nguyên, không xfail.
+
+Một lịch `mx_0_0_-10_-10` cho thấy giới hạn model: exact native receipt `55:11` ở 2.170 s steady, ACK giả 2.180 s, observer thấy receipt và application 2.182 s, nhưng sau admission status mới 2.190 s có `applied_receipt_valid=false`, nên R08 từ chối; fake INHIBIT ACK 2.200 s. Backend source `backend_system.cpp:4585–4605,4689–4692` phát application pending trong một status rồi reset; việc toàn bộ model timeout vẫn không chứng minh lỗi hệ thống hay tính khả thi của lịch thực. Log fixture từng event có SHA `4772ef04eaef066245dcea72a15cf1a21d8ea5cba15bd8405b952e39e4e66dbb`; không ghép sang run runtime.
+
+Test probe có tên không khớp `test_*.py`, không tự thu thập trong suite mặc định; kiểm collection `0 selected, 2748 deselected` (exit 5). Không đưa raw fixture vào Git. Lệnh cụ thể (tạo output trong `_b23/m1`):
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source _b23/m1/install/setup.bash
+PYTHONPATH="$PWD/ros2_ws/src/mecanum_nav_rl:$PWD/ros2_ws/src/mecanum_nav_bringup:$PYTHONPATH" \
+PYTHONDONTWRITEBYTECODE=1 /home/hazan/.venvs/b23-local-training-pydantic-2.10.6-py312/bin/python -m pytest -q -s -p no:cacheprovider \
+  --basetemp=_b23/m1/policy-pytest-portable-full --junitxml=_b23/m1/policy-portable-full.xml \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_policy_matrix_probe.py
+```
+
+Kết quả lệnh: `1 failed, 270 passed`, exit 1; JUnit SHA-256 `6d7fffe0cf4bfa602f1d42e7ec2cae14ccf7102ced9dc7d12be34f97c2bba585`, log SHA-256 `ae38a4eeeaa06dce8944299d99481ff9ee4a2cd546dd3f6e873f391d25c70c9f`. Chọn basetemp mới khi chạy lại để giữ artifact trước. Bước tiếp theo là có lịch có căn cứ đạt BIND/application/B1 với scheduler mô hình đúng hơn và oracle feasibility độc lập, cùng các đối chứng còn thiếu; không hạ ngưỡng hay đổi production. `PLAN_UPDATE_PROPOSAL`: B2.3/M1, nhánh công việc và base như trên, evidence `IMPLEMENTED_OFFLINE_ONLY`, blocker là oracle khả thi/expectation và 0 commit trên model; campaign/runtime vẫn dừng, M1 chưa hoàn tất.
