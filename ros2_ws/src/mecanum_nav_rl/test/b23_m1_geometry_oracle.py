@@ -26,10 +26,19 @@ def classify(phase_ms, native_ticks, safety_offset_ms, final_offset_ms):
     return 'NO_GEOMETRY'
 
 
+def classify_outcome(phase_ms, native_ticks, safety_offset_ms, final_offset_ms):
+    """Dự báo outcome cần thiết theo nhánh R01a early bind; không dự báo lỗi đầu."""
+    if classify(phase_ms, native_ticks, safety_offset_ms, final_offset_ms) == 'NO_GEOMETRY':
+        return 'NO_BIND_NO_B1'
+    return 'UNKNOWN'
+
+
 def test_geometry_oracle_exhaustive_grid():
     grid = list(itertools.product(range(0, 100, 10), range(3), (-10, 0, 10), (-10, 0, 10)))
     results = [classify(*axes) for axes in grid]
     assert len(results) == 270
     assert results.count('NO_GEOMETRY') == 240
     assert results.count('UNKNOWN') == 30
+    outcomes = [classify_outcome(*axes) for axes in grid]
+    assert outcomes.count('NO_BIND_NO_B1') == 240 and outcomes.count('UNKNOWN') == 30
     assert classify(5, 0, 0, -10) == 'UNKNOWN'

@@ -324,9 +324,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     _, phase, delay, safety_off, final_off = scenario.split('_')
     phase, delay, safety_off, final_off = map(int, (phase, delay, safety_off, final_off))
     geometry_prediction = None
+    outcome_prediction = None
     if os.environ.get('M1_GEOMETRY_ORACLE') == '1':
         oracle = _load('m1_geometry_oracle', 'b23_m1_geometry_oracle.py')
         geometry_prediction = oracle.classify(phase, delay, safety_off, final_off)
+        if os.environ.get('M1_GEOMETRY_OUTCOME') == '1':
+            outcome_prediction = oracle.classify_outcome(phase, delay, safety_off, final_off)
     trace_timeout = os.environ.get('M1_TRACE_TIMEOUT') == '1'
     fixture_trace = []
     pending_native = []
@@ -336,6 +339,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     assert ack_delay_ticks in (1, 2)
     use_native = os.environ.get('M1_NATIVE_GATE') == '1'
     assert not use_native or split_backend
+    if outcome_prediction is not None:
+        assert use_native and split_backend and ack_delay_ticks == 1
     native_gate = (_load('m1_native_gate', 'b23_m1_native_gate_helper.py').NativeGate()
                    if use_native else None)
     ing = _load('m1_policy_ingress_fixture', 'test_local_training_ingress.py')
@@ -967,6 +972,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         elif scenario.startswith('mx_'):
             try:
                 result = asyncio.run(exercise())
+                assert outcome_prediction != 'NO_BIND_NO_B1', (scenario, outcome_prediction)
                 MATRIX_OUTCOMES.append((scenario, 'COMMIT'))
             except (TimeoutError, RuntimeError) as error:
                 if not native_gate and split_backend and scenario == 'mx_90_0_-10_-10':
@@ -994,6 +1000,13 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 assert f.ingress.pending_ack is None
                 assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
                 assert adapter.policy_hold is True
+                if outcome_prediction == 'NO_BIND_NO_B1':
+                    events = [json.loads(line) for line in
+                              (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
+                    assert not any(row['event'] == 'CONTROL_REQUEST'
+                                   and row['facts'].get('operation') == Control.Request.OP_BIND_PENDING_STEP
+                                   for row in events)
+                    assert not (tmp_path / 'b1_transition_committed.jsonl').exists()
                 MATRIX_OUTCOMES.append((scenario, type(error).__name__ + ':' + str(error)))
                 print('M1_MATRIX', scenario, type(error).__name__, str(error))
                 return
