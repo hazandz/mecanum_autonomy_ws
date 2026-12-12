@@ -18,7 +18,9 @@ spec.loader.exec_module(chain)
                                       'native_gate_wrong_lifecycle', 'native_gate_wrong_publisher',
                                       'native_gate_wrong_config', 'native_gate_wrong_transition',
                                       'native_gate_wrong_source_instance', 'native_gate_lost_receipt',
-                                      'native_gate_queue_writer_full', 'native_gate_queue_writer_error'])
+                                      'native_gate_queue_writer_full', 'native_gate_queue_writer_error',
+                                      'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
+                                      'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms'])
 def test_native_gate_policy_chain(tmp_path, monkeypatch, scenario):
     chain.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
 

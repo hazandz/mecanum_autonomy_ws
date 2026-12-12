@@ -635,7 +635,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack'):
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(exercise())
-        elif scenario in ('native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+        elif scenario in ('native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
+                              'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
+                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
@@ -824,7 +826,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'admit' and row[3] == '08' * 16 and row[4] == 0
                    for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
-    if scenario not in ('native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+    if scenario not in ('native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
+                              'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
+                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             assert policy_receipt.final_publish_sequence in application_times
