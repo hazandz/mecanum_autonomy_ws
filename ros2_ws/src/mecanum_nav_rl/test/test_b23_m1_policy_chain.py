@@ -630,6 +630,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 selected = witness['selected_receipt']
                 actual = (selected.final_publish_sequence, selected.source_sequence,
                           selected.publish_stamp_ns)
+                assert aligned['receipt'] is selected
                 direct_fence.append((expected, actual))
                 return witness
             kwargs['after_native_ingress'] = after_native_ingress
