@@ -621,7 +621,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 assert aligned['receipt'] is None and aligned['native_direct_output']
                 expected = (aligned['final_publish_sequence'], aligned['source_sequence'],
                             aligned['publish_stamp_ns'])
+                before_requests = len(request_times)
+                before_bind = sum(row[0] == 'bind' and row[3] for row in native_gate.trace)
                 witness = await callback(aligned)
+                assert len(request_times) == before_requests + 1
+                assert sum(row[0] == 'bind' and row[3] for row in native_gate.trace) == before_bind + 1
+                assert aligned['native_receive_ns'] <= request_times[-1]
                 selected = witness['selected_receipt']
                 actual = (selected.final_publish_sequence, selected.source_sequence,
                           selected.publish_stamp_ns)
