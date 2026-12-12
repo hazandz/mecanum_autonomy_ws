@@ -79,7 +79,8 @@ def _check_fixture_books(books, *, run_id, invocation):
 @pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity',
                                       'wrong_receipt_uuid', 'wrong_receipt_publisher',
                                       'wrong_receipt_lifecycle', 'wrong_receipt_source',
-                                      'wrong_backend_session', 'queue_writer_full', 'queue_writer_error', 'queue_writer_0ms', 'queue_writer_5ms',
+                                      'wrong_backend_session', 'duplicate_policy_receipt', 'conflicting_policy_receipt',
+                                      'wrong_source_sequence', 'queue_writer_full', 'queue_writer_error', 'queue_writer_0ms', 'queue_writer_5ms',
                                       'queue_writer_25ms', 'queue_writer_100ms', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
 def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario):
@@ -251,10 +252,17 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 delivered.reset_epoch += 1
             elif scenario == 'wrong_receipt_source':
                 delivered.source_instance_id = 34
+            elif scenario == 'wrong_source_sequence':
+                delivered.sequence += 1
         if scenario == 'receipt_delay_one_tick' and receipt.source == receipt.SOURCE_POLICY:
             deferred_delivery.append(delivered)
         else:
             f.ingress.on_receipt(delivered, received_ns=f.clock.steady)
+            if receipt.source == receipt.SOURCE_POLICY and scenario in ('duplicate_policy_receipt', 'conflicting_policy_receipt'):
+                duplicate = copy.deepcopy(delivered)
+                if scenario == 'conflicting_policy_receipt':
+                    duplicate.transition_id = 'conflicting-transition'
+                f.ingress.on_receipt(duplicate, received_ns=f.clock.steady)
             pending_receipts.append((copy.deepcopy(receipt), f.clock.steady))
         if receipt.source == receipt.SOURCE_SAFE_STOP:
             native_row('B23_SAFE_STOP_RECEIPT_INGRESS', {
@@ -441,7 +449,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario == 'early_bind_cancel_late_ack':
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(exercise())
-        elif scenario in ('normal', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+        elif scenario in ('normal', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
@@ -460,8 +468,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 assert 'POLICY step missing facts before deadline' in str(raised.value)
             elif scenario == 'wrong_ack_identity':
                 assert 'backend ACK identity/schema mismatch' in str(raised.value)
-            elif scenario == 'wrong_receipt_uuid':
+            elif scenario in ('wrong_receipt_uuid', 'wrong_source_sequence'):
                 assert 'receipt B1 transition identity' in str(raised.value)
+            elif scenario == 'conflicting_policy_receipt':
+                assert 'receipt same publication key changed bytes' in str(raised.value)
             elif scenario == 'wrong_backend_session':
                 assert 'backend source identity/schema mismatch' in str(raised.value)
             elif scenario == 'wrong_receipt_source':
@@ -536,7 +546,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
         assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
         assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
-    if scenario not in ('normal', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+    if scenario not in ('normal', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'receipt_delay_one_tick':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             sequence = policy_receipt.final_publish_sequence
@@ -567,6 +577,13 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         books, run_id=run_id, invocation=invocation)
     assert transition_id == result.transition_identity.transition_id
     rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').read_text().splitlines()]
+    if scenario == 'duplicate_policy_receipt':
+        received_keys = [row['facts']['receipt_key'] for row in rows
+                         if row['event'] == 'RECEIPT_RECEIVED']
+        for receipt in published_receipts:
+            if receipt.source == receipt.SOURCE_POLICY:
+                key = f'{receipt.final_publisher_instance_id}:{receipt.final_publish_sequence}'
+                assert received_keys.count(key) == 1
     request_row = next(row for row in rows if row['event'] == 'CONTROL_REQUEST')
     ack_row = next(row for row in rows if row['event'] == 'ACK_OBSERVED')
     assert request_row['facts']['operation'] == Control.Request.OP_BIND_PENDING_STEP
