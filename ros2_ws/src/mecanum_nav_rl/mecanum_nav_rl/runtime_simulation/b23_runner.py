@@ -4662,7 +4662,9 @@ async def drain_final_publication_before_close(
                         policy_close_anchor, policy_close_application, output)
                 application = await await_r02g_exact_safe_stop_application(
                     io, receipt=receipt, deadline_ns=deadline_ns,
-                    route='last-output-before-close')
+                    route='last-output-before-close',
+                    nonblocking=(output_frozen and on_receipt_ready is not None
+                        and getattr(io, '_r01a_smoke', False)))
             else:
                 application_wait_started_ns = io.now()
                 io.emit(event_name + '_EXACT_APPLICATION_WAIT', {
@@ -5284,7 +5286,8 @@ def r02g_close_admission(io, adapter, *, zero_only):
     adapter.set_stream_enabled(True)
 
 
-async def await_r02g_exact_safe_stop_application(io, *, receipt, deadline_ns, route):
+async def await_r02g_exact_safe_stop_application(io, *, receipt, deadline_ns, route,
+        nonblocking=False):
     """Wait for application evidence keyed to the selected SAFE_STOP receipt.
 
     The backend-state subscription is a latest-value view and can advance to
@@ -5301,7 +5304,8 @@ async def await_r02g_exact_safe_stop_application(io, *, receipt, deadline_ns, ro
         raise RuntimeError('R02g exact application requires a zero SAFE_STOP receipt')
     wait_for_application = getattr(io, 'until_backend_application', io.until)
     application = await wait_for_application(
-        lambda: io.ingress.application_for_receipt(receipt),
+        lambda: (io.ingress.application_for_receipt(receipt, nonblocking=True)
+            if nonblocking else io.ingress.application_for_receipt(receipt)),
         deadline_ns=deadline_ns,
         phase='R02g exact native SAFE_STOP application: ' + route)
     if not isinstance(application, dict) or application.get('state') is None:
@@ -10422,7 +10426,9 @@ class TrainingWorkerIO:
         # freshness budget. A stale/future application still fails closed in
         # LocalTrainingResetAdapter when this fact is consumed.
         application = await self.until_backend_application(
-            lambda: self.ingress.application_for_receipt(receipt),
+            lambda: (self.ingress.application_for_receipt(receipt, nonblocking=True)
+                if getattr(self, '_r01a_smoke', False) and on_receipt_published is not None
+                else self.ingress.application_for_receipt(receipt)),
             deadline_ns=deadline_ns, phase='native applied SAFE_STOP receipt key')
         if not isinstance(application, dict) or application.get('state') is None:
             raise RuntimeError('reset W1 lacks immutable native SAFE_STOP application')

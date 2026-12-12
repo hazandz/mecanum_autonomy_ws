@@ -3983,3 +3983,169 @@ def test_scan_rebase_does_not_cross_lifecycle_barrier(source):
     f.ingress.on_scan(_reset_scan_fixture(f))
     assert f.ingress._r01a_reset_pair_window is window
     assert not f.ingress.is_physics_retention_token_current(window[0])
+
+
+@pytest.mark.parametrize('busy_acquire', [1, 2])
+def test_r01a_w1_application_busy_does_not_block_monitor(source, busy_acquire):
+    """Chờ exact application bằng try-lock, giữ nguyên proof và deadline."""
+    import asyncio
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO, await_r02g_exact_safe_stop_application
+    f = source
+    receipt = f.receipt(1)
+    status = f.backend(iteration=1, sequence=1)
+    status.applied_receipt_valid = True
+    status.applied_final_publisher_instance_id = 55
+    status.applied_final_publish_sequence = 1
+    status.applied_physics_iteration = 1
+    status.applied_sim_stamp = stamp(f.clock.ros)
+    f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
+    f.ingress.on_backend(status, received_steady_ns=f.clock.steady)
+    original = f.ingress.lock
+    first_done, held, release = threading.Event(), threading.Event(), threading.Event()
+    loop_tid = threading.get_ident()
+    class Lock:
+        def __init__(self): self.acquisitions = 0
+        def acquire(self, *args, **kwargs):
+            success = original.acquire(*args, **kwargs)
+            if success and threading.get_ident() == loop_tid: self.acquisitions += 1
+            return success
+        def release(self):
+            original.release()
+            if threading.get_ident() == loop_tid and self.acquisitions == 1 and busy_acquire == 2:
+                first_done.set()
+                assert held.wait(1)
+        def __enter__(self): self.acquire(); return self
+        def __exit__(self, *_args): self.release()
+    f.ingress.lock = Lock()
+    def holder():
+        if busy_acquire == 2: assert first_done.wait(1)
+        with original:
+            held.set()
+            assert release.wait(1)
+    thread = threading.Thread(target=holder)
+    thread.start()
+    if busy_acquire == 1: assert held.wait(1)
+    async def run():
+        worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+        worker.ingress = f.ingress
+        worker.now = time.monotonic_ns
+        worker.deadline_ns = worker.now() + 1_000_000_000
+        worker.check = lambda **_kwargs: None
+        worker._backend_application_event = asyncio.Event()
+        worker._backend_application_waiters = 0
+        observed = []
+        asyncio.get_running_loop().call_soon(lambda: observed.append(release.is_set()))
+        timer = threading.Timer(.04, release.set)
+        timer.start()
+        try:
+            application = await await_r02g_exact_safe_stop_application(worker, receipt=receipt,
+                deadline_ns=worker.deadline_ns, route='fixture', nonblocking=True)
+        finally:
+            release.set()
+            timer.join(1)
+        assert observed == [False]
+        assert application['state'].applied_final_publish_sequence == 1
+        assert worker._backend_application_waiters == 0
+    asyncio.run(run())
+    thread.join(1)
+    assert not thread.is_alive()
+
+
+@pytest.mark.parametrize('invalid', ['lifecycle', 'evicted'])
+def test_r01a_w1_application_busy_retry_rechecks_identity(source, invalid):
+    f = source
+    receipt = f.receipt(1)
+    status = f.backend(iteration=1, sequence=1)
+    status.applied_receipt_valid = True
+    status.applied_final_publisher_instance_id = 55
+    status.applied_final_publish_sequence = 1
+    status.applied_physics_iteration = 1
+    status.applied_sim_stamp = stamp(f.clock.ros)
+    f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
+    f.ingress.on_backend(status, received_steady_ns=f.clock.steady)
+    held, release = threading.Event(), threading.Event()
+    def mutate():
+        with f.ingress.lock:
+            held.set()
+            assert release.wait(1)
+            if invalid == 'lifecycle':
+                f.ingress.lifecycle.episode_generation += 1
+            else:
+                f.ingress._receipt_views.pop(receipt.final_publish_sequence)
+    thread = threading.Thread(target=mutate)
+    thread.start()
+    assert held.wait(1)
+    assert f.ingress.application_for_receipt(receipt, nonblocking=True) is None
+    release.set()
+    thread.join(1)
+    assert not thread.is_alive()
+    assert f.ingress.application_for_receipt(receipt, nonblocking=True) is None
+
+
+@pytest.mark.parametrize('cancel', [False, True])
+def test_r01a_w1_application_busy_preserves_deadline_and_cancel(source, cancel):
+    import asyncio
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    f = source
+    receipt = f.receipt(1)
+    held, release = threading.Event(), threading.Event()
+    def holder():
+        with f.ingress.lock:
+            held.set()
+            assert release.wait(1)
+    thread = threading.Thread(target=holder)
+    thread.start()
+    assert held.wait(1)
+    async def run():
+        worker = TrainingWorkerIO.__new__(TrainingWorkerIO)
+        worker.ingress = f.ingress
+        worker.now = time.monotonic_ns
+        worker.deadline_ns = worker.now() + 40_000_000
+        worker.check = lambda **_kwargs: None
+        worker._backend_application_event = asyncio.Event()
+        worker._backend_application_waiters = 0
+        task = asyncio.create_task(worker.until_backend_application(
+            lambda: f.ingress.application_for_receipt(receipt, nonblocking=True),
+            deadline_ns=worker.deadline_ns, phase='fixture busy'))
+        try:
+            await asyncio.sleep(.005)
+            if cancel:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                with pytest.raises(TimeoutError, match='deadline expired'):
+                    await task
+            assert worker._backend_application_waiters == 0
+        finally:
+            release.set()
+    asyncio.run(run())
+    thread.join(1)
+    assert not thread.is_alive()
+
+
+def test_r01a_w1_application_rechecks_receipt_evicted_between_acquires(source):
+    f = source
+    receipt = f.receipt(1)
+    status = f.backend(iteration=1, sequence=1)
+    status.applied_receipt_valid = True
+    status.applied_final_publisher_instance_id = 55
+    status.applied_final_publish_sequence = 1
+    status.applied_physics_iteration = 1
+    status.applied_sim_stamp = stamp(f.clock.ros)
+    f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
+    f.ingress.on_backend(status, received_steady_ns=f.clock.steady)
+    original = f.ingress.lock
+    class EvictAfterFirst:
+        def __init__(self): self.releases = 0
+        def acquire(self, *args, **kwargs): return original.acquire(*args, **kwargs)
+        def release(self):
+            self.releases += 1
+            if self.releases == 1:
+                f.ingress._receipt_views.pop(receipt.final_publish_sequence)
+            original.release()
+    f.ingress.lock = EvictAfterFirst()
+    assert f.ingress.application_for_receipt(receipt, nonblocking=True) is None
+    assert f.ingress.lock.releases == 2

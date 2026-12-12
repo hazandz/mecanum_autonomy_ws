@@ -8640,6 +8640,10 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch,
     adapter.try_disable_stream = try_disable_stream
     value.safety = NS(local_training=adapter)
     lifecycle = NS(episode_generation=0, barrier_stamp=NS(sec=0, nanosec=0))
+    application_modes = []
+    def application_for_receipt(selected, *, nonblocking=False):
+        application_modes.append(nonblocking)
+        return {'state':state, 'received_ns':clock.ns - 30_000_000} if selected is receipt else None
     value.ingress = NS(lifecycle=lifecycle, _noise_ready=False,
         observation0_ack=None, last_published_sample_sequence=0,
         pause_admission_publication=lambda: None,
@@ -8647,8 +8651,7 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch,
         # Its physics pair may not be joinable yet because the oracle callback
         # is delayed; W1 must not wait for that unrelated second half.
         physics_pairs=[NS(backend_received_steady_ns=clock.ns - 120_000_000)],
-        application_for_receipt=lambda selected: ({'state':state,
-            'received_ns':clock.ns - 30_000_000} if selected is receipt else None))
+        application_for_receipt=application_for_receipt)
     receipt = NS(
         source=CommandEnvelope.SOURCE_SAFE_STOP, sequence=2,
         final_publisher_instance_id=77, final_publish_sequence=10,
@@ -8708,6 +8711,7 @@ def test_freeze_zero_joins_latest_writer_receipt_before_reset_fence(monkeypatch,
     assert len(freeze_attempts) == (2 if r01a_async_freeze else 0)
     assert drain_calls == [(adapter, 'RESET_SAFE_STOP_OUTPUT_DRAINED', True, True)]
     assert receipt_callbacks == [receipt, ('pause', receipt)]
+    assert application_modes[-1] is r01a_async_freeze
     assert stream_states == [False]
     assert stream['enabled'] is False
 

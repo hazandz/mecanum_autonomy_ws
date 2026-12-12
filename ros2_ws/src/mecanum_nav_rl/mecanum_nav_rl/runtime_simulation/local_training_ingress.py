@@ -1603,7 +1603,7 @@ class LocalTrainingIngress:
         else:
             deferred_events.extend(events)
 
-    def application_for_receipt(self, receipt):
+    def application_for_receipt(self, receipt, *, nonblocking=False):
         """Return retained exact native application evidence for one receipt key.
 
         ``backend_state`` is a latest-value view and can advance past a valid
@@ -1615,14 +1615,24 @@ class LocalTrainingIngress:
         from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt, SimulationContactState
         from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
 
+        expected_view = expected_raw = None
         if isinstance(receipt, FinalIssuedCommandReceipt):
             # FinalPublicationView deserializes the exact retained CDR. Join
             # that generated message to the immutable scalar view by fields;
             # reserializing can change CDR padding and is not source evidence.
             key = receipt.final_publish_sequence
-            with self.lock:
-                retained_view = self._receipt_views.get(key)
-                retained_raw = self._receipt_bytes.get(key)
+            if nonblocking:
+                if not self.lock.acquire(blocking=False):
+                    return None
+                try:
+                    retained_view = self._receipt_views.get(key)
+                    retained_raw = self._receipt_bytes.get(key)
+                finally:
+                    self.lock.release()
+            else:
+                with self.lock:
+                    retained_view = self._receipt_views.get(key)
+                    retained_raw = self._receipt_bytes.get(key)
             if retained_raw is None or retained_view is None:
                 return None
             source = {FinalIssuedCommandReceipt.SOURCE_POLICY: ReceiptSource.POLICY,
@@ -1650,13 +1660,28 @@ class LocalTrainingIngress:
                 return None
             if not matches:
                 return None
+            expected_view, expected_raw = retained_view, retained_raw
             receipt = retained_view
         elif not isinstance(receipt, IssuedCommandReceiptView):
             return None
-        with self.lock:
-            raw = self._application_bytes.get(receipt.final_publish_sequence)
-            received = self._application_received_ns.get(receipt.final_publish_sequence)
-            lifecycle = self.lifecycle
+        if nonblocking:
+            if not self.lock.acquire(blocking=False):
+                return None
+            try:
+                if (expected_view is not None and
+                        (self._receipt_views.get(receipt.final_publish_sequence) is not expected_view
+                         or self._receipt_bytes.get(receipt.final_publish_sequence) != expected_raw)):
+                    return None
+                raw = self._application_bytes.get(receipt.final_publish_sequence)
+                received = self._application_received_ns.get(receipt.final_publish_sequence)
+                lifecycle = self.lifecycle
+            finally:
+                self.lock.release()
+        else:
+            with self.lock:
+                raw = self._application_bytes.get(receipt.final_publish_sequence)
+                received = self._application_received_ns.get(receipt.final_publish_sequence)
+                lifecycle = self.lifecycle
         if raw is None or type(received) is not int or lifecycle is None:
             return None
         state = deserialize_message(raw, SimulationContactState)
