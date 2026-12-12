@@ -7469,6 +7469,14 @@ class TrainingWorkerIO:
                         'wait_for':'exact_final_publisher_lifecycle_delivery'})
                     return None
                 if topic == '/mecanum/final_issued_command':
+                    if (getattr(self, '_r01a_smoke', False)
+                            and getattr(self, '_r01a_standstill_receipt_yield', False)
+                            and getattr(self, '_future_receipt_dispatch_active', False)
+                            and getattr(self, '_r01a_receipt_dispatch_message', None) is message
+                            and getattr(self, '_r01a_receipt_dispatch_tid', None) == threading.get_ident()
+                            and message.source == message.SOURCE_SAFE_STOP
+                            and callback == getattr(getattr(self, 'ingress', None), 'on_receipt', None)):
+                        return callback(message, received_ns=received_ns, nonblocking=True)
                     return callback(message, received_ns=received_ns)
                 if topic == '/mecanum/internal/ground_truth/odom':
                     return callback(message, received_steady_ns=received_ns)
@@ -8060,6 +8068,9 @@ class TrainingWorkerIO:
         """Process only after the owned ROS clock catches up, retaining DDS receive age."""
         if yield_after_safe_stop:
             from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+            from mecanum_nav_rl.runtime_simulation.local_training_ingress import RECEIPT_INGRESS_BUSY
+        else:
+            RECEIPT_INGRESS_BUSY = None
         queue_lock = self._pending_future_receipts_lock
         processed_safe_stop = 0
         batch_started_ns = time.monotonic_ns() if max_batch_wall_ns is not None else None
@@ -8130,17 +8141,28 @@ class TrainingWorkerIO:
             if selected is None:
                 return
             source_stamp_ns, received_ns, process, message, wire = selected
+            if yield_after_safe_stop:
+                self._r01a_receipt_dispatch_message = message
+                self._r01a_receipt_dispatch_tid = threading.get_ident()
             try:
-                process(message, wire, received_ns)
+                result = process(message, wire, received_ns)
             except BaseException:
                 with queue_lock:
                     self._future_receipt_dispatch_active = False
                 raise
+            finally:
+                if yield_after_safe_stop:
+                    self._r01a_receipt_dispatch_message = None
+                    self._r01a_receipt_dispatch_tid = None
             with queue_lock:
                 self._future_receipt_dispatch_active = False
                 if (not self._pending_future_receipts
                         or self._pending_future_receipts[0] is not selected):
                     raise RuntimeError('future receipt queue head changed during FIFO dispatch')
+                if yield_after_safe_stop and result is RECEIPT_INGRESS_BUSY:
+                    self._r01a_receipt_ingress_busy_count = getattr(
+                        self, '_r01a_receipt_ingress_busy_count', 0) + 1
+                    return False
                 self._pending_future_receipts.popleft()
             if yield_after_safe_stop:
                 if (isinstance(message, FinalIssuedCommandReceipt)
@@ -10769,7 +10791,8 @@ class TrainingWorkerIO:
         self.emit('WORKER_CLEANUP', {'errors': errors, 'owned_calls_pending': len(self.control.owned_calls),
             'rpc_pending': sum(not call.done() for call in self.calls),
             **({'r01a_receipt_yield_count':getattr(self, '_r01a_receipt_yield_count', 0),
-                'r01a_closed_receipt_batch_max':getattr(self, '_r01a_closed_receipt_batch_max', 0)}
+                'r01a_closed_receipt_batch_max':getattr(self, '_r01a_closed_receipt_batch_max', 0),
+                'r01a_receipt_ingress_busy_count':getattr(self, '_r01a_receipt_ingress_busy_count', 0)}
                if getattr(self, '_r01a_smoke', False) else {}),
             'pump_joined': self.pump_task is None or self.pump_task.done(), 'steady_ns': self.now()})
         self.cleanup_errors = tuple(errors)

@@ -30,6 +30,10 @@ from mecanum_nav_rl.simulation.simulated_odometry import SimulatedOdometryNoiseC
 from mecanum_nav_rl.simulation.local_training_io import validate_dual_clock_freshness
 
 
+# Head FIFO chưa được nhận vì ingress đang bận.
+RECEIPT_INGRESS_BUSY = object()
+
+
 def _producer_span_start(owner):
     try:
         if owner is not None and getattr(owner._timing_local, 'current', None) is not None:
@@ -224,13 +228,16 @@ class LocalTrainingIngress:
         self._last_safety_payload = None
 
     @contextmanager
-    def _timed_ingress_lock(self, section, identity=None):
+    def _timed_ingress_lock(self, section, identity=None, *, nonblocking=False):
         """Measure slow ingress-lock sections without writing evidence under lock."""
         wait_started_ns = time.monotonic_ns()
-        self.lock.acquire()
+        acquired = self.lock.acquire(False) if nonblocking else self.lock.acquire()
+        if nonblocking and not acquired:
+            yield False
+            return
         acquired_ns = time.monotonic_ns()
         try:
-            yield
+            yield True if nonblocking else None
         finally:
             released_ns = time.monotonic_ns()
             self.lock.release()
@@ -1273,7 +1280,7 @@ class LocalTrainingIngress:
                                 for pair in previous_window[1])):
                     self._r01a_reset_pair_window = (transition_token, previous_window[1])
 
-    def on_receipt(self, msg, *, received_ns=None):
+    def on_receipt(self, msg, *, received_ns=None, nonblocking=False):
         if not isinstance(msg, FinalIssuedCommandReceipt):
             self._fail('receipt generated type mismatch')
         deferred_events = []
@@ -1283,7 +1290,9 @@ class LocalTrainingIngress:
             'transition_id':str(msg.transition_id)}
         # Chỉ chuẩn bị CDR đầu vào; thứ tự và kiểm tra state giữ dưới khóa.
         raw = serialize_message(msg)
-        with self._timed_ingress_lock('receipt', lock_identity):
+        with self._timed_ingress_lock('receipt', lock_identity, nonblocking=nonblocking) as acquired:
+            if nonblocking and not acquired:
+                return RECEIPT_INGRESS_BUSY
             if msg.final_publish_sequence in self._receipt_bytes:
                 if self._receipt_bytes[msg.final_publish_sequence] != raw:
                     self._fail('receipt same publication key changed bytes')

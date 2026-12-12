@@ -522,3 +522,88 @@ def test_pump_latches_later_receipt_error_and_keeps_failed_head():
         assert io._future_receipt_dispatch_active is False
 
     asyncio.run(exercise())
+
+
+def test_busy_ingress_keeps_deferred_head_until_next_pump():
+    ingress_fixture = load_fixture('receipt_busy_ingress_fixture', 'test_local_training_ingress.py')
+    fixture = ingress_fixture.source.__wrapped__()
+    io, _ = receipt_worker()
+    io.ingress = fixture.ingress
+    io._receipt_max_age_ns = 500_000_000
+    io._r01a_smoke = True
+    io._r01a_standstill_receipt_yield = True
+    io.now = lambda: fixture.clock.steady
+    io.ros_now = lambda: fixture.clock.ros
+    events = []
+    io.emit = lambda event, facts: events.append((event, facts))
+    callback = io.observed_callback(FinalIssuedCommandReceipt,
+        '/mecanum/final_issued_command', fixture.ingress.on_receipt)
+    fixture.clock.ros += 10_000_000
+    first, second = fixture.receipt(1), fixture.receipt(2)
+    fixture.clock.ros -= 10_000_000
+    for msg in (first, second):
+        system_ns = time.time_ns()
+        callback(serialize_message(msg), {'source_timestamp': system_ns,
+                                          'received_timestamp': system_ns})
+    assert len(io._pending_future_receipts) == 2
+    first, second = [entry[3] for entry in io._pending_future_receipts]
+    fixture.clock.ros += 10_000_000
+    locked, release = threading.Event(), threading.Event()
+    def holder():
+        with fixture.ingress.lock:
+            locked.set()
+            assert release.wait(2)
+    thread = threading.Thread(target=holder)
+    thread.start()
+    try:
+        assert locked.wait(1)
+        assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True) is False
+        assert [entry[3] for entry in io._pending_future_receipts] == [first, second]
+        assert not io._future_receipt_dispatch_active
+        assert io._r01a_receipt_ingress_busy_count == 1
+        assert not fixture.ingress.receipts
+    finally:
+        release.set()
+        thread.join(2)
+    assert not thread.is_alive()
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True) is True
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True) is None
+    assert [item.final_publish_sequence for item in fixture.ingress.receipts] == [1, 2]
+    assert sum(name == 'RECEIPT_RECEIVED' for name, _ in fixture.events) == 2
+    assert sum(name == 'RECEIPT_CLOCK_CATCHUP_DEFERRED' for name, _ in events) == 2
+
+
+def test_busy_deferred_head_is_rechecked_for_expiry():
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import RECEIPT_INGRESS_BUSY
+    io, message = receipt_worker()
+    msg = message()
+    calls = []
+    def busy(*args):
+        calls.append(args)
+        return RECEIPT_INGRESS_BUSY
+    io._pending_future_receipts.append((900, 950, busy, msg, b'wire'))
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True) is False
+    io.now = lambda: 2000
+    with pytest.raises(TimeoutError, match='original B1 receipt freshness'):
+        io._deliver_future_receipts_after_clock(yield_after_safe_stop=True)
+    assert len(calls) == 1
+    assert io._pending_future_receipts[0][3] is msg
+    assert not io._future_receipt_dispatch_active
+
+
+def test_direct_receipt_preserves_blocking_ingress():
+    ingress_fixture = load_fixture('receipt_direct_fixture', 'test_local_training_ingress.py')
+    fixture = ingress_fixture.source.__wrapped__()
+    attempted, completed = threading.Event(), threading.Event()
+    def receive():
+        attempted.set()
+        fixture.ingress.on_receipt(fixture.receipt(1), received_ns=fixture.clock.steady)
+        completed.set()
+    with fixture.ingress.lock:
+        thread = threading.Thread(target=receive)
+        thread.start()
+        assert attempted.wait(1)
+        assert not completed.wait(.05)
+    thread.join(2)
+    assert completed.is_set() and not thread.is_alive()
+    assert fixture.ingress.receipts[-1].final_publish_sequence == 1
