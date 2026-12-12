@@ -96,7 +96,7 @@ class Selected(Exception):
         self.aligned = aligned
 
 
-def run_alignment_schedule(phase_ms, delay_ticks, safety_offset_ms, final_offset_ms, *, writer_delay_ns=0):
+def run_alignment_schedule(phase_ms, delay_ticks, safety_offset_ms, final_offset_ms, *, writer_delay_ns=0, after_selection=None):
     """270 lịch: gọi alignment/until thật; clock, native và publisher là port giả."""
     io = object.__new__(TrainingWorkerIO)
     io._r01a_smoke = True
@@ -153,6 +153,8 @@ def run_alignment_schedule(phase_ms, delay_ticks, safety_offset_ms, final_offset
     io.pause = pause
     async def selected(aligned):
         state['selected'] = aligned
+        if after_selection is not None:
+            await after_selection(aligned)
         raise Selected(aligned)
     async def run():
         expected = expected_selection(phase_ms, delay_ticks, safety_offset_ms, final_offset_ms)
@@ -241,3 +243,262 @@ def test_m1_r02b_gate_residence_40ms_boundary(tmp_path, residence, valid):
     else:
         with pytest.raises(RuntimeError, match='40 ms bounded gate hold'):
             verify_r02_policy_order(tmp_path,case='R02b',step_started_ns=999_999_999)
+
+
+@pytest.mark.parametrize('phase_ms,delay_ticks,safety_offset_ms,final_offset_ms', SCHEDULES)
+def test_m1_schedules_reach_real_b1_begin_bind_ack_then_abort_or_timeout(
+        phase_ms, delay_ticks, safety_offset_ms, final_offset_ms):
+    """40 lịch chọn nối B1 thật/control session; 230 timeout không mở B1."""
+    import importlib.util
+    from pathlib import Path
+    from mecanum_nav_rl.core.episode_lifecycle import EpisodeLifecycle
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl.runtime_simulation.local_training_coordinator import LocalTrainingB1Adapter
+    from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
+
+    def load(name, filename):
+        path = Path(__file__).resolve().parent / filename
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    core_fixture = load('m1_real_b1_core_fixture', 'test_episode_lifecycle.py')
+    control_fixture = load('m1_real_control_fixture', 'test_local_training_coordinator.py')
+    lifecycle = EpisodeLifecycle()
+    identity = EpisodeLifecycleIdentity(1, 1, 1)
+    core_fixture._commit_reset(lifecycle, identity)
+    b1 = object.__new__(LocalTrainingB1Adapter)
+    b1.lifecycle = lifecycle
+    b1.ingress = NS(identity=NS(session_id='session'), policy_source_id=33)
+    session, client, clock, events = control_fixture.setup()
+    before = lifecycle.snapshot
+    async def bind_then_abort(aligned):
+        assert aligned['source_sequence'] >= 63
+        token = b1.begin_step()
+        assert token.identity == identity
+        try:
+            ack = await session.transact(Control.Request.OP_BIND_PENDING_STEP,
+                deadline_ns=clock.ns + 1_000_000_000,
+                pending_step_index=token.step_index,
+                pending_source_sequence=token.step_index,
+                pending_transition_id=token.transition_id)
+            assert ack.response.result == Control.Response.RESULT_APPLIED
+            assert session.revision == 1
+            assert len(client.raw) == 1
+        finally:
+            aborted = lifecycle.abort_step('M1 giả lập dừng trước application')
+            assert aborted.snapshot.step_index == before.step_index
+            assert not aborted.snapshot.step_in_progress
+            inhibited = await session.transact(Control.Request.OP_INHIBIT,
+                deadline_ns=clock.ns + 1_000_000_000)
+            assert inhibited.response.result == Control.Response.RESULT_APPLIED
+            assert not session.owned_calls
+    outcome = run_alignment_schedule(phase_ms, delay_ticks, safety_offset_ms,
+                                     final_offset_ms, after_selection=bind_then_abort)
+    selected_expected = expected_selection(phase_ms, delay_ticks, safety_offset_ms, final_offset_ms)
+    assert (outcome[0] == 'selected') is selected_expected
+    assert [name for name, _ in events].count('CONTROL_REQUEST') == 2 * int(selected_expected)
+    assert [name for name, _ in events].count('ACK_OBSERVED') == 2 * int(selected_expected)
+    assert lifecycle.snapshot.step_index == before.step_index
+    assert not lifecycle.snapshot.step_in_progress
+
+
+@pytest.mark.parametrize('fault', ['bad_backend_identity', 'rejected', 'queued_timeout'])
+def test_m1_selected_bind_fault_aborts_b1_and_inhibits(fault):
+    """Một lịch đã chọn; ACK giả sai/reject/QUEUED không được commit."""
+    import importlib.util
+    from pathlib import Path
+    from mecanum_nav_rl.core.episode_lifecycle import EpisodeLifecycle
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl.runtime_simulation.local_training_coordinator import LocalTrainingB1Adapter
+    from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
+
+    def load(name, filename):
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / filename)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    core = load('m1_fault_core', 'test_episode_lifecycle.py')
+    controls = load('m1_fault_control', 'test_local_training_coordinator.py')
+    lifecycle = EpisodeLifecycle()
+    core._commit_reset(lifecycle, EpisodeLifecycleIdentity(1, 1, 1))
+    b1 = object.__new__(LocalTrainingB1Adapter)
+    b1.lifecycle = lifecycle
+    b1.ingress = NS(identity=NS(session_id='session'), policy_source_id=33)
+    def respond(req):
+        if req.operation == req.OP_INHIBIT:
+            return controls.response(req)
+        if fault == 'rejected':
+            return controls.response(req, Control.Response.RESULT_REJECTED)
+        if fault == 'queued_timeout':
+            return controls.response(req, Control.Response.RESULT_QUEUED)
+        result = controls.response(req)
+        result.backend_instance_id += 1
+        return result
+    session, client, clock, events = controls.setup(respond)
+    original_step = lifecycle.snapshot.step_index
+    async def bad_bind_then_abort(_aligned):
+        token = b1.begin_step()
+        try:
+            with pytest.raises((RuntimeError, TimeoutError)):
+                await session.transact(Control.Request.OP_BIND_PENDING_STEP,
+                    deadline_ns=clock.ns + 10_000_000, pending_step_index=token.step_index,
+                    pending_source_sequence=token.step_index,
+                    pending_transition_id=token.transition_id)
+        finally:
+            aborted = lifecycle.abort_step('M1 ACK không hợp lệ')
+            assert aborted.snapshot.step_index == original_step
+            inhibited = await session.transact(Control.Request.OP_INHIBIT,
+                                                deadline_ns=clock.ns+1_000_000_000)
+            assert inhibited.response.result == Control.Response.RESULT_APPLIED
+            assert not session.owned_calls
+    assert run_alignment_schedule(0, 0, 0, 0, after_selection=bad_bind_then_abort)[0] == 'selected'
+    assert lifecycle.snapshot.step_index == original_step
+    assert not lifecycle.snapshot.step_in_progress
+    assert [name for name, _ in events].count('ACK_OBSERVED') == 1
+
+
+def test_m1_cancel_pending_bind_then_inhibit_and_reap_owned_call():
+    """Cancel client không chứng minh native cancel; INHIBIT dùng ACK giả."""
+    import importlib.util
+    from pathlib import Path
+    from mecanum_nav_rl.core.episode_lifecycle import EpisodeLifecycle
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl.runtime_simulation.local_training_coordinator import (
+        BackendControlSession, BackendSessionIdentity, LocalTrainingB1Adapter)
+    from mecanum_nav_rl.runtime_simulation.local_training_ports import LocalTrainingBackendControlPort
+    from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
+    def load(name, filename):
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / filename)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    core = load('m1_cancel_core', 'test_episode_lifecycle.py')
+    controls = load('m1_cancel_control', 'test_local_training_coordinator.py')
+    lifecycle = EpisodeLifecycle()
+    core._commit_reset(lifecycle, EpisodeLifecycleIdentity(1, 1, 1))
+    b1 = object.__new__(LocalTrainingB1Adapter)
+    b1.lifecycle = lifecycle
+    b1.ingress = NS(identity=NS(session_id='session'), policy_source_id=33)
+    entered = None
+    pending = []
+    class Client:
+        def call_async(self, request):
+            future = asyncio.get_running_loop().create_future()
+            if request.operation == request.OP_INHIBIT:
+                future.set_result(controls.response(request))
+            else:
+                pending.append(future)
+            return future
+    async def callback(_aligned):
+        nonlocal entered
+        entered = asyncio.Event()
+        async def pause(_seconds):
+            entered.set()
+            await asyncio.Event().wait()
+        clock = controls.Clock()
+        session = BackendControlSession(LocalTrainingBackendControlPort(Client()),
+            BackendSessionIdentity('session', 'a'*64, 'b'*64, 7, 8),
+            emit=lambda *_:None, now_ns=clock.now, pause=pause)
+        token = b1.begin_step()
+        task = asyncio.create_task(session.transact(Control.Request.OP_BIND_PENDING_STEP,
+            deadline_ns=clock.ns+1_000_000_000, pending_step_index=token.step_index,
+            pending_source_sequence=token.step_index, pending_transition_id=token.transition_id))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert len(session.owned_calls) == 1 and not pending[0].done()
+        lifecycle.abort_step('M1 cancel')
+        ack = await session.inhibit(deadline_ns=clock.ns+1_000_000_000)
+        assert ack.response.result == Control.Response.RESULT_APPLIED
+        session.cancel_pending_calls()
+        assert pending[0].cancelled() and not session.owned_calls
+    assert run_alignment_schedule(0, 0, 0, 0, after_selection=callback)[0] == 'selected'
+    assert lifecycle.snapshot.step_index == 0 and not lifecycle.snapshot.step_in_progress
+
+
+def test_m1_selected_bind_rejects_b1_receipt_with_wrong_transition():
+    """Sau BIND giả APPLIED, receipt UUID sai bị core B1 abort, không commit."""
+    import importlib.util
+    from pathlib import Path
+    from dataclasses import replace
+    from mecanum_nav_rl.core.episode_lifecycle import EpisodeLifecycle, EpisodeOperationStatus
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity, TransitionIdentity
+    from mecanum_nav_rl.runtime_simulation.local_training_coordinator import LocalTrainingB1Adapter
+    from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
+    def load(name, filename):
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / filename)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    core = load('m1_uuid_core', 'test_episode_lifecycle.py')
+    controls = load('m1_uuid_control', 'test_local_training_coordinator.py')
+    lifecycle = EpisodeLifecycle()
+    identity = EpisodeLifecycleIdentity(1, 1, 1)
+    core._commit_reset(lifecycle, identity)
+    b1 = object.__new__(LocalTrainingB1Adapter)
+    b1.lifecycle = lifecycle
+    b1.ingress = NS(identity=NS(session_id='session'), policy_source_id=33)
+    session, client, clock, events = controls.setup()
+    async def bad_receipt(_aligned):
+        token = b1.begin_step()
+        ack = await session.transact(Control.Request.OP_BIND_PENDING_STEP,
+            deadline_ns=clock.ns+1_000_000_000, pending_step_index=token.step_index,
+            pending_source_sequence=token.step_index, pending_transition_id=token.transition_id)
+        assert ack.response.result == Control.Response.RESULT_APPLIED
+        candidate = core._step_candidate(identity, transition_id=token.transition_id)
+        bad_token = TransitionIdentity(identity, token.step_index, 'wrong-transition')
+        candidate = replace(candidate, transition_identity=token,
+                            command_receipt=replace(candidate.command_receipt,
+                                                    transition_identity=bad_token))
+        result = lifecycle.commit_step(candidate)
+        assert result.status is EpisodeOperationStatus.STEP_ABORT
+        assert result.snapshot.committed_transition_ids == ()
+        assert result.snapshot.consumed_receipt_ids == ()
+        await session.inhibit(deadline_ns=clock.ns+1_000_000_000)
+        assert not session.owned_calls
+    assert run_alignment_schedule(0, 0, 0, 0, after_selection=bad_receipt)[0] == 'selected'
+    assert lifecycle.snapshot.step_index == 0
+
+
+def test_m1_one_schedule_reaches_real_b1_core_commit_with_fixture_facts():
+    """Một lịch đến core STEP_COMMITTED; ACK/contact/receipt là facts giả lập."""
+    import importlib.util
+    from pathlib import Path
+    from mecanum_nav_rl.core.episode_lifecycle import EpisodeLifecycle, EpisodeOperationStatus
+    from mecanum_nav_rl.core.lifecycle_types import EpisodeLifecycleIdentity
+    from mecanum_nav_rl.runtime_simulation.local_training_coordinator import LocalTrainingB1Adapter
+    from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
+    def load(name, filename):
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / filename)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    core = load('m1_commit_core', 'test_episode_lifecycle.py')
+    controls = load('m1_commit_control', 'test_local_training_coordinator.py')
+    lifecycle = EpisodeLifecycle()
+    identity = EpisodeLifecycleIdentity(1, 1, 1)
+    core._commit_reset(lifecycle, identity)
+    b1 = object.__new__(LocalTrainingB1Adapter)
+    b1.lifecycle = lifecycle
+    b1.ingress = NS(identity=NS(session_id='session'), policy_source_id=33)
+    session, client, clock, events = controls.setup()
+    async def bind_and_commit(_aligned):
+        token = b1.begin_step()
+        ack = await session.transact(Control.Request.OP_BIND_PENDING_STEP,
+            deadline_ns=clock.ns+1_000_000_000, pending_step_index=token.step_index,
+            pending_source_sequence=token.step_index, pending_transition_id=token.transition_id)
+        assert ack.response.result == Control.Response.RESULT_APPLIED
+        candidate = core._step_candidate(identity, transition_id=token.transition_id)
+        staged = lifecycle.stage_contact_candidate(core._contact(lifecycle, 'm1-contact'))
+        assert staged.status is EpisodeOperationStatus.CONTACT_STAGED
+        result = lifecycle.commit_step(candidate)
+        assert result.status is EpisodeOperationStatus.STEP_COMMITTED
+        assert result.snapshot.step_index == 1
+        assert token.transition_id in result.snapshot.committed_transition_ids
+        await session.inhibit(deadline_ns=clock.ns+1_000_000_000)
+        assert not session.owned_calls
+    assert run_alignment_schedule(0, 0, 0, 0, after_selection=bind_and_commit)[0] == 'selected'
+    assert lifecycle.snapshot.step_index == 1
