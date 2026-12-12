@@ -23,7 +23,7 @@ grid = selector.grid
 
 
 def make_plan():
-    """Lập trước mọi plan; lỗi đầu chưa đủ căn cứ được giữ UNKNOWN."""
+    """Lập plan có điều kiện trước phiên; không suy lỗi ngoài giả định fixture."""
     entries = []
     for phase, delay, safety, final in itertools.product(
             range(0, 100, 10), range(3), (-10, 0, 10), (-10, 0, 10)):
@@ -37,15 +37,18 @@ def make_plan():
                      'safety_offset_ms': safety, 'final_offset_ms': final},
             'assumptions': ['R01a early bind', 'fixture split scheduler',
                             'physics 10ms', 'scan 100ms', 'fake ACK one tick',
-                            'Final delay 10+offset ms', 'no injected fault'],
+                            'Final delay 10+offset ms', 'no injected fault',
+                            'clock progresses', 'healthy periodic Safety 20ms',
+                            'no queue overflow or other fault', 'native watchdog 100ms'],
             'cause': 'NO_GEOMETRY' if no_bind else 'PREDICTED_APPLIED_BY_CUTOFF',
             'expected': 'NO_BIND_NO_B1' if no_bind else 'COMMIT',
-            'first_error': 'UNKNOWN' if no_bind else 'NONE',
+            'first_error': ('TimeoutError:post-cutoff native SAFE_STOP ingress with POLICY bind window: '
+                            'deadline expired') if no_bind else 'NONE',
             'cleanup': 'FIXTURE_INVALIDATE_FAULTED_EMPTY_NO_PENDING',
             'ledger': 'NO_B1' if no_bind else 'FOUR_LEDGER_FIXTURE_JOIN',
             'selector': selection,
         })
-    return {'schema': 'm1-fixed-plan/v1',
+    return {'schema': 'm1-fixed-plan/v2',
             'provenance': 'model after observing original grid; not independent liveness oracle',
             'cases': entries}
 
@@ -89,8 +92,17 @@ def test_fixed_plan_policy_gate(tmp_path, monkeypatch, frozen_plan, scenario):
     if plan['expected'] == 'NO_BIND_NO_B1':
         monkeypatch.setenv('M1_GEOMETRY_ORACLE', '1')
         monkeypatch.setenv('M1_GEOMETRY_OUTCOME', '1')
+        before = len(grid.matrix.MATRIX_OUTCOMES)
         grid.matrix.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
+        assert len(grid.matrix.MATRIX_OUTCOMES) == before + 1
+        assert grid.matrix.MATRIX_OUTCOMES[-1] == (scenario, plan['first_error'])
         assert not (tmp_path / 'b1_transition_committed.jsonl').exists()
+        native = [row for row in (json.loads(line) for line in
+                  (tmp_path / 'native-events.jsonl').read_text().splitlines())
+                  if row.get('kind') == 'B23_SAFE_STOP_RECEIPT_INGRESS']
+        times = [int(row['fields']['receive_ns']) for row in native]
+        assert len(times) > 2 and all(0 <= b - a <= 100_000_000
+                                      for a, b in zip(times, times[1:]))
     else:
         selector_plan = plan['selector']
         monkeypatch.setattr(grid, 'planned_grid_event', lambda _phase, _safety: dict(selector_plan))
