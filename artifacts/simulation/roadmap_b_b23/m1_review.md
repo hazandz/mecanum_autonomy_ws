@@ -467,3 +467,9 @@ Các phase này ngoài 270 ban đầu và holdout 2/12/22 trước đó; mô hì
 Từ base `a5404e12e9dd59bc0e41d2eeeecc0417535a6359`, wrapper test-only ghi tối đa 32 bộ receipt/cutoff/application riêng biệt quanh `_prove_application` production. Phase 15 chứng minh POLICY receipt stamp 1,185 s có application 1,195 s trước cutoff 1,205 s. Với phase 5 và 25, một POLICY receipt stamp 1,205 s được chọn tại cutoff 1,205 s nhưng application của key đó là 1,215 s, nên production trả `B1SnapshotPending`; các lần sau trong mẫu cũng pending. Tổng số gọi là 3/1.897/1.921 tương ứng phase 15/5/25, 0 observation bị bỏ theo giới hạn. **3 PASS**, XML `_b23/m1/b1-cutoff-sample-v3.xml` SHA256 `2b960dcd006ade9aaeb621e6bda90570ec0cc962029145f9677b108b918d8006`.
 
 Đây là assertion hậu kiểm các mốc đã quan sát trong fixture đơn luồng, không phải dự báo độc lập; wrapper đọc status và deserialize thêm, nên không đo chi phí runtime. Không suy lỗi runtime hay kết quả 30 lịch UNKNOWN. Các JSON sample nằm trong basetemp kèm XML; không sửa production.
+
+### Thử dự báo kết quả trên phase holdout mới
+
+Từ base `422d95db891f4665e3b41388434636247ad8e0d2`, giả thuyết rút ra từ phase 5/15/25 là parity của phase Safety/physics có thể phân biệt hai nhánh application ở Safety offset 0, Final/native delay 0. Trước khi chạy, đăng ký ba kỳ vọng mới: phase 35 commit, 45 timeout thiếu application trước cutoff, 55 commit. Với scheduler fixture và gate C++, **3/3 đúng**, XML `_b23/m1/outcome-holdout.xml` SHA256 `877fc8bfd74aa48ddb08b446beea1ad0b568f4b39220340f90fd627779b5227b`, log SHA256 `61e9565f021914ca67ac2cde0ddf49ee4d008df537c641e71c95182165dc2fa4`.
+
+Đây là ba kết quả holdout dự báo trước, nhưng giả thuyết được tạo sau khi đọc các lịch khác; không chứng minh parity là điều kiện đủ cho mọi phase, Safety offset, scheduler hay 30 lịch UNKNOWN. Observation0, RPC/ACK, physics, transport và cleanup vẫn giả; không kết luận runtime hoặc đóng M1.
