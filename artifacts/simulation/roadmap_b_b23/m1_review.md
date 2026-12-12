@@ -313,3 +313,7 @@ g++ -std=c++17 -O2 -shared -fPIC -I ros2_ws/src/mecanum_sim_backend/include \
   -o _b23/m1/receipt-gate-identity-v2.so
 # Thêm M1_GATE_LIBRARY="$PWD/_b23/m1/receipt-gate-identity-v2.so" vào các lệnh pytest ở trên.
 ```
+
+### Sai config, transition và source instance POLICY tại gate
+
+Từ base `ca40f97ebbd361a6ba0586c511b7ab04f4860e8e`, ba policy fixture độc lập sửa một field ở đường bridge tới C++ gate: config sai gây `session_or_config_mismatch`; transition ID sai và policy source instance sai đều gây `policy_issuance_binding_mismatch`. Ba lịch không B1 commit, cleanup vẫn là fixture; không suy hệ thống DDS hay plugin thật. Native probe cùng suite policy/replay **630 PASS**, XML SHA256 `f6f48b83da5494c24ffbc41231f2431a74f66c39764e49f04870804b72cf731d`.

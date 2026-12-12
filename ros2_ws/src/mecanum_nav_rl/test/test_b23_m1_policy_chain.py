@@ -301,9 +301,16 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                     gate_receipt.reset_epoch += 1
                 elif scenario == 'native_gate_wrong_publisher':
                     gate_receipt.final_publisher_instance_id += 1
+                elif scenario == 'native_gate_wrong_transition':
+                    gate_receipt.transition_id = 'incorrect-transition'
+                elif scenario == 'native_gate_wrong_source_instance':
+                    gate_receipt.source_instance_id += 1
             gate_session = ('wrong-session' if scenario == 'native_gate_wrong_session'
                             and receipt.source == receipt.SOURCE_POLICY else 'b23-test')
-            assert native_gate.enqueue(gate_receipt, f.clock.steady, session=gate_session), native_gate.reason()
+            gate_config = ('b' * 64 if scenario == 'native_gate_wrong_config'
+                           and receipt.source == receipt.SOURCE_POLICY else 'a' * 64)
+            assert native_gate.enqueue(gate_receipt, f.clock.steady,
+                                       session=gate_session, config=gate_config), native_gate.reason()
             if (scenario in ('native_gate_duplicate', 'native_gate_conflict') and receipt.source == receipt.SOURCE_POLICY
                     and not any(row[0] == 'duplicate_injected' for row in native_gate.trace)):
                 duplicate = copy.deepcopy(receipt)
@@ -629,10 +636,14 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
             if scenario in ('native_gate_wrong_session', 'native_gate_wrong_lifecycle',
-                            'native_gate_wrong_publisher'):
+                            'native_gate_wrong_publisher', 'native_gate_wrong_config',
+                            'native_gate_wrong_transition', 'native_gate_wrong_source_instance'):
                 reasons = {'native_gate_wrong_session': 'session_or_config_mismatch',
                            'native_gate_wrong_lifecycle': 'lifecycle_mismatch',
-                           'native_gate_wrong_publisher': 'final_publisher_instance_mismatch'}
+                           'native_gate_wrong_publisher': 'final_publisher_instance_mismatch',
+                           'native_gate_wrong_config': 'session_or_config_mismatch',
+                           'native_gate_wrong_transition': 'policy_issuance_binding_mismatch',
+                           'native_gate_wrong_source_instance': 'policy_issuance_binding_mismatch'}
                 assert str(raised.value) == 'C++ ReceiptGate fault: ' + reasons[scenario]
             elif scenario == 'native_gate_wrong_source_sequence':
                 assert str(raised.value) == 'C++ ReceiptGate fault: policy_issuance_binding_mismatch'
@@ -769,7 +780,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
         assert not any(row[0] == 'admit' and row[4] for row in native_gate.trace)
     if scenario in ('native_gate_wrong_session', 'native_gate_wrong_lifecycle',
-                    'native_gate_wrong_publisher'):
+                    'native_gate_wrong_publisher', 'native_gate_wrong_config',
+                    'native_gate_wrong_transition', 'native_gate_wrong_source_instance'):
         assert any(row[0] == 'consume' and row[2] == 6 for row in native_gate.trace)
     if scenario == 'native_gate_wrong_source_sequence':
         assert any(row[0] == 'enqueue' and row[3] == 1 and row[4] == 2 for row in native_gate.trace)
