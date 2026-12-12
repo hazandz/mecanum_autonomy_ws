@@ -20783,3 +20783,50 @@ def test_r01a_w1_freeze_waits_for_exact_native_watermark():
         assert events[0][1]['native_read_count'] == 3
         assert events[0][1]['last_sample_sequence'] == 1
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('r01a', [False, True])
+def test_r01a_safety_raw_subscription_uses_scoped_cdr_snapshots(tmp_path, monkeypatch, r01a):
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import LocalTrainingIngress
+    from mecanum_nav_rl.runtime_simulation.local_training_coordinator import BackendSessionIdentity
+    from rclpy.serialization import serialize_message
+    import mecanum_nav_rl.runtime_simulation.local_training_ingress as ingress_module
+
+    profile_path = Path(__file__).resolve().parents[1] / 'config/v3/resolved/sim_train_local_training_soak.resolved.json'
+    profile = json.loads(profile_path.read_text())['training']['local_training']
+    events = []
+    io = object.__new__(TrainingWorkerIO)
+    io.emit = lambda event, facts: events.append((event, facts))
+    io.events = []
+    io.now = time.monotonic_ns
+    io._last_dds_publication_sequences = {}
+    io.fault_hooks = set()
+    io._r07c_restart_started_ns = None
+    io._r01a_smoke = r01a
+    identity = BackendSessionIdentity('b23-test', 'a' * 64, 'b' * 64, 11, 22)
+    ingress = LocalTrainingIngress(identity, profile, final_publisher_id=55,
+        policy_source_id=33, safe_stop_source_id=44, safety_publish=lambda _: None,
+        emit=io.emit, now_ns=lambda: 2_000_000_000, now_ros_ns=lambda: 1_000_000_000)
+    io.ingress = ingress
+    ingress.bind_safety_publisher_gid(bytes(range(24)))
+    msg = SafetyState()
+    msg.header.frame_id = 'base_link'
+    msg.header.stamp.sec = 1
+    ingress.register_safety_publication(msg, source_instance_id=44)
+    original = ingress_module.deserialize_message
+    decoded = []
+
+    def traced(raw, message_type):
+        if message_type is SafetyState:
+            decoded.append(raw)
+        return original(raw, message_type)
+
+    monkeypatch.setattr(ingress_module, 'deserialize_message', traced)
+    now = time.time_ns()
+    callback = io.observed_callback(SafetyState, '/mecanum/safety_state', ingress.on_safety_state)
+    callback(serialize_message(msg), {'source_timestamp': now, 'received_timestamp': now,
+        'publication_sequence_number': 21})
+    assert len(decoded) == (2 if r01a else 0)
+    assert ingress.safety_state == msg
+    assert len([1 for event, _ in events if event == 'SAFETY_STATE_RECEIVED']) == 1

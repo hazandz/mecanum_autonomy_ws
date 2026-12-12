@@ -4236,3 +4236,95 @@ def test_r01a_clearance_geometry_cache_same_scan_and_rechecks(source, monkeypatc
     with pytest.raises(RuntimeError, match='transform differs'):
         io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
             _geometry_cache=cache)
+
+
+def test_r01a_safety_snapshot_uses_independent_cdr_copies_and_preserves_replay(source, monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    import mecanum_nav_rl.runtime_simulation.local_training_ingress as ingress_module
+
+    f = source
+    f.ingress.bind_safety_publisher_gid(bytes(range(24)))
+    state = SafetyState()
+    state.header.frame_id = 'base_link'
+    state.header.stamp = stamp(f.clock.ros)
+    state.intervention_reasons = ['an toàn']
+    state.raw_command.linear.x = -0.0
+    f.ingress.register_safety_publication(state, source_instance_id=44)
+    original = ingress_module.deserialize_message
+    calls = []
+
+    def traced(raw, message_type):
+        calls.append(raw)
+        return original(raw, message_type)
+
+    monkeypatch.setattr(ingress_module, 'deserialize_message', traced)
+    f.ingress.on_safety_state(state, r01a_cdr_snapshot=True)
+    first = f.ingress.safety_state
+    second = f.ingress.safety_states[-1][2]
+    assert len(calls) == 2 and calls[0] is calls[1]
+    assert first == second == state and first is not second and first is not state
+    assert first.header is not second.header and first.raw_command.linear is not second.raw_command.linear
+    assert first.intervention_reasons is not second.intervention_reasons
+    import math
+    assert math.copysign(1., first.raw_command.linear.x) == -1.
+    assert math.copysign(1., second.raw_command.linear.x) == -1.
+    before = f.ingress.safety_received_ns
+    f.advance()
+    f.ingress.on_safety_state(state, r01a_cdr_snapshot=True)
+    assert f.ingress.safety_received_ns == before
+    assert len([1 for event, _ in f.events if event == 'SAFETY_STATE_RECEIVED']) == 1
+
+
+@pytest.mark.parametrize('failure', ['mismatch', 'exception'])
+@pytest.mark.parametrize('failed_call', [1, 2])
+def test_r01a_safety_snapshot_failure_is_before_state_mutation(source, monkeypatch, failure, failed_call):
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    import mecanum_nav_rl.runtime_simulation.local_training_ingress as ingress_module
+
+    f = source
+    f.ingress.bind_safety_publisher_gid(bytes(range(24)))
+    state = SafetyState()
+    state.header.frame_id = 'base_link'
+    state.header.stamp = stamp(f.clock.ros)
+    f.ingress.register_safety_publication(state, source_instance_id=44)
+    original = ingress_module.deserialize_message
+
+    calls = []
+    def broken(raw, message_type):
+        calls.append(raw)
+        if len(calls) != failed_call:
+            return original(raw, message_type)
+        if failure == 'exception':
+            raise RuntimeError('decode failure')
+        clone = original(raw, message_type)
+        clone.motion_permitted = not state.motion_permitted
+        return clone
+
+    monkeypatch.setattr(ingress_module, 'deserialize_message', broken)
+    before = (f.ingress.safety_state, f.ingress.safety_received_ns, len(f.ingress.safety_states))
+    with pytest.raises((ValueError, RuntimeError)):
+        f.ingress.on_safety_state(state, r01a_cdr_snapshot=True)
+    assert (f.ingress.safety_state, f.ingress.safety_received_ns, len(f.ingress.safety_states)) == before
+    assert not any(event == 'SAFETY_STATE_RECEIVED' for event, _ in f.events)
+
+
+def test_r01a_safety_snapshot_nul_and_default_use_existing_deepcopy(source, monkeypatch):
+    from mecanum_nav_rl_interfaces.msg import SafetyState
+    import mecanum_nav_rl.runtime_simulation.local_training_ingress as ingress_module
+
+    f = source
+    f.ingress.bind_safety_publisher_gid(bytes(range(24)))
+    state = SafetyState()
+    state.header.frame_id = 'base_link'
+    state.header.stamp = stamp(f.clock.ros)
+    state.intervention_reasons = ['abc\x00xyz']
+    f.ingress.register_safety_publication(state, source_instance_id=44)
+    def no_decode(*args):
+        raise AssertionError('fallback must not deserialize')
+    monkeypatch.setattr(ingress_module, 'deserialize_message', no_decode)
+    f.ingress.on_safety_state(state, r01a_cdr_snapshot=True)
+    assert f.ingress.safety_state.intervention_reasons == ['abc\x00xyz']
+    state.intervention_reasons = ['plain']
+    f.ingress.register_safety_publication(state, source_instance_id=44)
+    f.ingress.on_safety_state(state)
+    assert f.ingress.safety_state.intervention_reasons == ['plain']

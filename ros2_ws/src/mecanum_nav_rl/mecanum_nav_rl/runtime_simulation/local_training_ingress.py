@@ -1504,7 +1504,7 @@ class LocalTrainingIngress:
             self.emit('INGRESS_LOCK_TIMING', lock_timing)
         self.emit('SAFETY_PUBLICATION_BOUND', event_facts)
 
-    def on_safety_state(self, msg):
+    def on_safety_state(self, msg, *, r01a_cdr_snapshot=False):
         from mecanum_nav_rl_interfaces.msg import SafetyState
         import hashlib
         # Serialize the DDS callback against its producer receipt, without
@@ -1516,8 +1516,16 @@ class LocalTrainingIngress:
             # Chuẩn bị bytes và snapshot đầu trước khi lấy khóa physics.
             raw, semantic = serialize_message(msg), safety_payload_bytes(msg)
             digest = hashlib.sha256(semantic).hexdigest()
-            snapshot = copy.deepcopy(msg)
-            history_snapshot = copy.deepcopy(msg)
+            if (r01a_cdr_snapshot and type(msg) is SafetyState
+                    and '\x00' not in msg.header.frame_id
+                    and all('\x00' not in reason for reason in msg.intervention_reasons)):
+                snapshot = deserialize_message(raw, SafetyState)
+                history_snapshot = deserialize_message(raw, SafetyState)
+                if snapshot != msg or history_snapshot != msg:
+                    raise ValueError('SafetyState CDR snapshot does not match source')
+            else:
+                snapshot = copy.deepcopy(msg)
+                history_snapshot = copy.deepcopy(msg)
             payload_sha256, raw_hex = hashlib.sha256(raw).hexdigest(), raw.hex()
             with self._timed_ingress_lock('safety_state', {
                     'stamp_ns':stamp_ns(msg.header.stamp)}):

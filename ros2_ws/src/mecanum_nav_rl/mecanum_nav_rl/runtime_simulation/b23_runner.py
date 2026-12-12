@@ -7423,6 +7423,10 @@ class TrainingWorkerIO:
                     return callback(message, received_steady_ns=received_ns)
                 if topic == '/mecanum/local_training/backend_state':
                     return callback(message, received_steady_ns=received_ns)
+                if (topic == '/mecanum/safety_state'
+                        and getattr(self, '_r01a_smoke', False)
+                        and callback == getattr(getattr(self, 'ingress', None), 'on_safety_state', None)):
+                    return callback(message, r01a_cdr_snapshot=True)
                 return callback(message)
             except BaseException as error:
                 self.emit('INGRESS_CALLBACK_ERROR', {'topic':topic,'error':repr(error),
