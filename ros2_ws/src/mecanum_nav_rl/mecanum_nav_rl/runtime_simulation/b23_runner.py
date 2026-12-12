@@ -10069,12 +10069,54 @@ class TrainingWorkerIO:
         return getattr(self, '_native_safe_stop_ingress', {}).get(key)
 
     async def freeze_admission(self, *, deadline_ns):
-        self.ingress.pause_admission_publication()
-        target = self.ingress.last_published_sample_sequence
+        w1_yield = (getattr(self, '_r01a_smoke', False)
+            and getattr(self, '_r01a_standstill_receipt_yield', False))
+        if w1_yield:
+            freeze_started_ns = self.now()
+            with self.ingress.lock:
+                self.ingress.pause_admission_publication()
+                target = self.ingress.last_published_sample_sequence
+                revision = self.ingress._admission_context_revision
+            pause_completed_ns = self.now()
+            await asyncio.sleep(0)
+            yield_completed_ns = self.now()
+            with self.ingress.lock:
+                if (self.ingress._admission_context_revision != revision
+                        or self.ingress.admission_publication_enabled
+                        or self.ingress.last_published_sample_sequence != target):
+                    self.ingress.pause_admission_publication()
+                    raise RuntimeError('admission context changed while freezing W1')
+            recheck_completed_ns = self.now()
+            self.check()
+            if self.now() >= min(deadline_ns, self.deadline_ns):
+                raise TimeoutError('native safety-input drain: observation completed late')
+        else:
+            self.ingress.pause_admission_publication()
+            target = self.ingress.last_published_sample_sequence
+        if w1_yield:
+            read_count = read_wall_ns = read_cpu_ns = 0
+            offset_before = self._native_offset
+            def drained():
+                nonlocal read_count, read_wall_ns, read_cpu_ns
+                started = self.now()
+                cpu_started = time.thread_time_ns()
+                try:
+                    return self.read_native_input_watermark() >= target
+                finally:
+                    read_count += 1
+                    read_wall_ns += self.now() - started
+                    read_cpu_ns += time.thread_time_ns() - cpu_started
         if target:
-            await self.until(lambda: self.read_native_input_watermark() >= target,
+            await self.until(drained if w1_yield else lambda: self.read_native_input_watermark() >= target,
                              deadline_ns=deadline_ns, phase='native safety-input drain')
-        self.emit('ADMISSION_STREAM_FROZEN', {'last_sample_sequence': target, 'steady_ns': self.now()})
+        frozen_ns = self.now()
+        self.emit('ADMISSION_STREAM_FROZEN', {'last_sample_sequence': target, 'steady_ns': frozen_ns,
+            **({'r01a_w1_yield': True, 'freeze_started_ns': freeze_started_ns,
+                'pause_completed_ns': pause_completed_ns, 'yield_completed_ns': yield_completed_ns,
+                'recheck_completed_ns': recheck_completed_ns, 'native_drain_completed_ns': frozen_ns,
+                'native_read_count': read_count, 'native_read_wall_ns': read_wall_ns,
+                'native_read_cpu_ns': read_cpu_ns, 'native_offset_before': offset_before,
+                'native_offset_after': self._native_offset} if w1_yield else {})})
 
     async def inhibit_and_drain(self, *, deadline_ns, zero_only=False):
         """Publish one fresh closing admission sample and observe it natively."""

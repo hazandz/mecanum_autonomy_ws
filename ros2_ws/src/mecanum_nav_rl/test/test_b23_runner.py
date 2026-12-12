@@ -10,6 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 import pytest
 import mecanum_nav_rl.runtime_simulation.b23_runner as runner_module
+from mecanum_nav_rl.runtime_simulation.local_training_ingress import LocalTrainingIngress
+
+
 from mecanum_nav_rl.runtime_simulation.b23_runner import (
     create_heartbeat_trace_staging_directory,
     TrainingWorkerIO, case_environment, case_fault_hooks, technical_outcome,
@@ -20097,3 +20100,158 @@ def test_safety_slow_double_failure_preserves_existing_exception_chain(monkeypat
         callback(serialize_message(SafetyState()), {'source_timestamp':now,
             'received_timestamp':now, 'publication_sequence_number':22})
     assert raised.value.__context__ is original
+
+
+def _freeze_yield_worker():
+    ingress = object.__new__(LocalTrainingIngress)
+    ingress.lock = threading.RLock()
+    ingress._admission_context_revision = 4
+    ingress.admission_publication_enabled = True
+    ingress.last_published_sample_sequence = 1
+    io = object.__new__(TrainingWorkerIO)
+    io.ingress = ingress
+    io.now = time.monotonic_ns
+    io.deadline_ns = io.now() + 1_000_000_000
+    io.pause = asyncio.sleep
+    io.check = lambda **kw: None
+    io._r01a_smoke = True
+    io._r01a_standstill_receipt_yield = True
+    io._native_offset = 0
+    io.emit = lambda *_: None
+    return io
+
+
+def test_r01a_w1_freeze_yields_to_ready_monitor_before_native_read():
+    async def run():
+        io = _freeze_yield_worker()
+        release = threading.Event()
+        observed = []
+        def read():
+            assert release.wait(1)
+            return 1
+        io.read_native_input_watermark = read
+        async def monitor():
+            observed.append((not release.is_set(), io.ingress.admission_publication_enabled))
+        timer = threading.Timer(.05, release.set)
+        timer.start()
+        task = asyncio.create_task(monitor())
+        try:
+            await io.freeze_admission(deadline_ns=io.deadline_ns)
+            await task
+        finally:
+            release.set()
+            timer.join(1)
+        assert observed == [(True, False)]
+        assert io.ingress._admission_context_revision == 5
+    asyncio.run(run())
+
+
+def test_r01a_w1_freeze_rejects_context_changed_during_yield():
+    async def run():
+        io = _freeze_yield_worker()
+        reads = []
+        io.read_native_input_watermark = lambda: reads.append(1) or 1
+        async def change():
+            with io.ingress.lock:
+                io.ingress._admission_context_revision += 1
+                io.ingress.admission_publication_enabled = True
+        task = asyncio.create_task(change())
+        with pytest.raises(RuntimeError, match='admission.*changed'):
+            await io.freeze_admission(deadline_ns=io.deadline_ns)
+        await task
+        assert reads == []
+        assert not io.ingress.admission_publication_enabled
+    asyncio.run(run())
+
+
+def test_r01a_w1_freeze_cancel_before_drain_keeps_stream_closed():
+    async def run():
+        io = _freeze_yield_worker()
+        reads = []
+        io.read_native_input_watermark = lambda: reads.append(1) or 1
+        task = asyncio.create_task(io.freeze_admission(deadline_ns=io.deadline_ns))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not io.ingress.admission_publication_enabled
+        assert reads == []
+    asyncio.run(run())
+
+
+def test_r01a_w1_freeze_checks_deadline_after_yield():
+    async def run():
+        io = _freeze_yield_worker()
+        reads = []
+        io.read_native_input_watermark = lambda: reads.append(1) or 1
+        deadline = io.now() + 500_000_000
+        async def expire():
+            io.now = lambda: deadline
+        task = asyncio.create_task(expire())
+        with pytest.raises(TimeoutError):
+            await io.freeze_admission(deadline_ns=deadline)
+        await task
+        assert not io.ingress.admission_publication_enabled
+        assert reads == []
+    asyncio.run(run())
+
+
+def test_non_w1_freeze_keeps_immediate_native_drain():
+    async def run():
+        io = _freeze_yield_worker()
+        io._r01a_standstill_receipt_yield = False
+        order = []
+        io.read_native_input_watermark = lambda: order.append('read') or 1
+        async def monitor():
+            order.append('monitor')
+        task = asyncio.create_task(monitor())
+        await io.freeze_admission(deadline_ns=io.deadline_ns)
+        await task
+        assert order == ['read', 'monitor']
+    asyncio.run(run())
+
+
+def test_r01a_w1_freeze_records_completed_drain_only():
+    async def run():
+        io = _freeze_yield_worker()
+        events = []
+        io.emit = lambda kind, facts: events.append((kind, facts))
+        io.read_native_input_watermark = lambda: 1
+        await io.freeze_admission(deadline_ns=io.deadline_ns)
+        assert len(events) == 1
+        name, facts = events[0]
+        assert name == 'ADMISSION_STREAM_FROZEN'
+        assert facts['r01a_w1_yield'] is True
+        assert facts['native_read_count'] == 1
+        assert facts['native_offset_before'] == facts['native_offset_after'] == 0
+        assert (facts['freeze_started_ns'] <= facts['pause_completed_ns']
+            <= facts['yield_completed_ns'] <= facts['recheck_completed_ns']
+            <= facts['native_drain_completed_ns'] == facts['steady_ns'])
+        assert facts['native_read_wall_ns'] >= 0
+        assert facts['native_read_cpu_ns'] >= 0
+
+        bad = _freeze_yield_worker()
+        errors = []
+        bad.emit = lambda *args: errors.append(args)
+        def fail():
+            raise OSError('native ledger failure')
+        bad.read_native_input_watermark = fail
+        with pytest.raises(OSError, match='native ledger failure'):
+            await bad.freeze_admission(deadline_ns=bad.deadline_ns)
+        assert errors == []
+        assert not bad.ingress.admission_publication_enabled
+    asyncio.run(run())
+
+
+def test_r01a_w1_freeze_waits_for_exact_native_watermark():
+    async def run():
+        io = _freeze_yield_worker()
+        marks = iter((0, 0, 1))
+        io.read_native_input_watermark = lambda: next(marks)
+        events = []
+        io.emit = lambda kind, facts: events.append((kind, facts))
+        await io.freeze_admission(deadline_ns=io.deadline_ns)
+        assert len(events) == 1
+        assert events[0][1]['native_read_count'] == 3
+        assert events[0][1]['last_sample_sequence'] == 1
+    asyncio.run(run())
