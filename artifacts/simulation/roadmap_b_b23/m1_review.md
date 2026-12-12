@@ -393,3 +393,9 @@ Từ base `e7f4f4272231da03162224c84e4143ee8c086a24`, fixture đưa POLICY recei
 ### ACK trễ một physics tick với producer tiếp tục
 
 Từ base `e9344a7ad280af26186b85fb190f939c2ba1da2b`, dùng matrix causal + gate C++ với cùng lịch `mx_0_0_-10_-10`, chỉ đổi delay RPC/ACK giả từ một sang hai physics tick qua `M1_ACK_DELAY_TICKS` (mặc định 1). Request→ACK lần lượt đúng 10 và 20 ms theo clock fixture; ở lượt 20 ms có Physics pair giữa request và ACK, chứng minh producer fixture tiếp tục thay vì bị dừng. Cả hai B1 commit cùng transition ID và receipt key, bốn ledger được checker fixture đối chiếu. Gate bind tại thời điểm fake service xử lý, ACK/RPC/physics/transport không phải runtime. Đây là một cặp lịch, không suy tất cả phase hay đổi oracle 270. Pair và ba kiểm matrix đại diện **4 PASS**, XML SHA256 `cebf9f1c0725d7644bdd6d318c8e414c3aa830299f9408d0dc388a67bb74805d`.
+
+### Production R08 motion verifier với ledger tổng hợp
+
+Từ base `c060e5a1a2a11ad869ecbb48d746fed6f2d04d1a`, dùng fixture synthetic có sẵn của `test_b23_runner.py`: 30 episode identity, 1.000 issuance, sáu receipt/application và sáu cửa sổ Physics. Gọi `_r08_motion_coverage` production: baseline nhận đủ sáu nhóm motion; từng fault riêng đổi UUID issue, đổi final receipt key metadata, đổi UUID application, tráo applied receipt key **trong status CDR**, hoặc bỏ application làm verifier báo thiếu motion. Đổi riêng hai `publish_sequence` metadata của application trong khi status CDR giữ nguyên vẫn được nhận: hàm này dùng key từ status CDR, nên đây không phải tráo receipt thực và không tự kết luận lỗi verifier.
+
+Bảy test **PASS**, XML SHA256 `f408445c7eff12318b4306339be6087713182ccae38ac7f935bb6d865ee7960f`. Fixture tổng hợp không được tạo bởi policy runtime; hàm này kiểm ba ledger issue/final/application cùng Physics, không đọc sổ B1 và không phải full packet verifier. Không suy R08 runtime hay nghiệm thu bốn ledger.
