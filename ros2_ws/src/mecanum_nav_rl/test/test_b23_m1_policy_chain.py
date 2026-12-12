@@ -258,6 +258,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     dropped_native_receipts = []
     deferred_delivery = []
     injected_physics_gap = []
+    injected_unhealthy_contact = []
+    injected_contact_pulse = []
     next_scan = [(f.clock.ros // 100_000_000 + 1) * 100_000_000]
     next_lifecycle = [f.clock.ros + 200_000_000]
     admission_times, receipt_times, application_times = [], {}, {}
@@ -531,6 +533,14 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             injected_physics_gap.append(iteration)
         f.ingress.on_ground_truth(f.gt())
         status = f.backend(iteration=iteration, sequence=iteration)
+        if (scenario == 'native_gate_contact_unhealthy' and b1.lifecycle.snapshot.step_in_progress
+                and not injected_unhealthy_contact):
+            status.contact_source_healthy = False
+            injected_unhealthy_contact.append((iteration, f.clock.steady, serialize_message(status)))
+        if (scenario == 'native_gate_contact_pulse' and b1.lifecycle.snapshot.step_in_progress
+                and not injected_contact_pulse):
+            status.contact_active = True
+            injected_contact_pulse.append((iteration, f.clock.steady))
         if native_gate:
             if native_gate.lib.m1_gate_watchdog(native_gate.ptr, f.clock.steady):
                 raise RuntimeError('C++ ReceiptGate watchdog expired')
@@ -665,7 +675,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
-            if scenario == 'native_gate_physics_gap':
+            if scenario in ('native_gate_contact_unhealthy', 'native_gate_contact_pulse'):
+                assert type(raised.value) is TimeoutError
+                assert str(raised.value) == 'exact POLICY receipt or pinned publisher cutoff evidence: deadline expired'
+            elif scenario == 'native_gate_physics_gap':
                 assert str(raised.value) == 'physics iteration missing or gap at exact oracle/status join'
             elif scenario == 'native_gate_lost_receipt':
                 assert str(raised.value) == 'C++ ReceiptGate fault: final_publication_sequence_gap'
@@ -826,6 +839,20 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'bind' and row[3] for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
         assert not any(row[0] == 'admit' and row[4] for row in native_gate.trace)
+    if scenario == 'native_gate_contact_pulse':
+        assert len(injected_contact_pulse) == 1
+        iteration, _injected_ns = injected_contact_pulse[0]
+        events = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
+        assert any(row['event'] == 'PHYSICS_PAIR' and row['facts']['iteration'] == iteration
+                   and row['facts']['contact_active'] for row in events)
+    if scenario == 'native_gate_contact_unhealthy':
+        assert len(injected_unhealthy_contact) == 1
+        iteration, injected_ns, raw_status = injected_unhealthy_contact[0]
+        assert not deserialize_message(raw_status, SimulationContactState).contact_source_healthy
+        events = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
+        assert any(row['event'] == 'PHYSICS_PAIR' and row['facts']['iteration'] == iteration for row in events)
+        assert any(row['event'] == 'SAFETY_REJECTED' and row['collected_ns'] >= injected_ns
+                   and 'BACKEND_CONTACT_UNHEALTHY' in row['facts']['reasons'] for row in events)
     if scenario == 'native_gate_physics_gap':
         assert len(injected_physics_gap) == 1
         assert f.ingress.fault == 'physics iteration missing or gap at exact oracle/status join'
