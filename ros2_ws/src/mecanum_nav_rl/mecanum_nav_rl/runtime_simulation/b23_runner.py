@@ -9739,17 +9739,43 @@ class TrainingWorkerIO:
             'iteration': status.physics_iteration, 'steady_ns': self.now()})
         return True
 
-    def read_native_input_watermark(self):
+    def read_native_input_watermark(self, *, bounded_pread=False):
         path = Path(self.descriptor['native_events_path'])
-        if not path.exists():
-            return self._native_input_watermark
+        if bounded_pread:
+            import os
+            import stat
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+            except FileNotFoundError:
+                return self._native_input_watermark
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size < self._native_offset:
+                    raise RuntimeError('native ledger is not a regular file or was truncated')
+                remaining = min(1_048_576, info.st_size - self._native_offset)
+                position = self._native_offset
+                chunks = []
+                while remaining:
+                    chunk = os.pread(fd, remaining, position)
+                    if not chunk:
+                        raise RuntimeError('native ledger short read before snapshot end')
+                    chunks.append(chunk)
+                    position += len(chunk)
+                    remaining -= len(chunk)
+                raw = self._native_partial + b''.join(chunks)
+            finally:
+                os.close(fd)
+            self._native_offset = position
+        else:
+            if not path.exists():
+                return self._native_input_watermark
+            with path.open('rb') as stream:
+                stream.seek(self._native_offset)
+                raw = self._native_partial + stream.read(1_048_576)
+                self._native_offset = stream.tell()
         safe_stop_ingress = getattr(self, '_native_safe_stop_ingress', None)
         if safe_stop_ingress is None:
             safe_stop_ingress = self._native_safe_stop_ingress = {}
-        with path.open('rb') as stream:
-            stream.seek(self._native_offset)
-            raw = self._native_partial + stream.read(1_048_576)
-            self._native_offset = stream.tell()
         lines = raw.split(b'\n'); self._native_partial = lines.pop()
         for line in lines:
             record = json.loads(line)
@@ -9861,11 +9887,14 @@ class TrainingWorkerIO:
                 rows.append(row)
         return tuple(rows)
 
-    def native_safe_stop_gate_acceptance_for_receipt(self, receipt):
+    def native_safe_stop_gate_acceptance_for_receipt(self, receipt, *, bounded_pread=False):
         """Return the invocation-bound native gate acceptance for one exact SAFE_STOP."""
         from mecanum_nav_rl.runtime_simulation.local_training_ingress import stamp_ns
 
-        self.read_native_input_watermark()
+        if bounded_pread:
+            self.read_native_input_watermark(bounded_pread=True)
+        else:
+            self.read_native_input_watermark()
         publisher = getattr(receipt, 'final_publisher_instance_id', None)
         publish_sequence = getattr(receipt, 'final_publish_sequence', None)
         source_sequence = getattr(receipt, 'source_sequence', getattr(receipt, 'sequence', None))
@@ -9930,7 +9959,9 @@ class TrainingWorkerIO:
             'stage_started_ns':stage_started_ns,
             'deadline_ns':min(deadline_ns, published_ns + 1_000_000_000)})
         acceptance = await self.until(
-            lambda: self.native_safe_stop_gate_acceptance_for_receipt(receipt),
+            lambda: self.native_safe_stop_gate_acceptance_for_receipt(receipt,
+                bounded_pread=True) if getattr(self, '_r01a_smoke', False)
+                else self.native_safe_stop_gate_acceptance_for_receipt(receipt),
             deadline_ns=min(deadline_ns, published_ns + 1_000_000_000),
             phase='native W1 SAFE_STOP receipt acceptance')
         gate_steady_ns = self.native_safe_stop_gate_acceptance_steady_ns(acceptance)

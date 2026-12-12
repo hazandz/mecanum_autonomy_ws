@@ -9384,6 +9384,121 @@ def test_native_ack_reader_retains_partial_and_raw_ownership(native_reader):
     assert value.read_native_input_watermark() == 9
 
 
+def test_w1_pread_reader_completes_short_reads_before_mutating(native_reader, monkeypatch):
+    import os
+    value, path, record = native_reader
+    raw = json.dumps(record).encode() + b'\n'
+    path.write_bytes(raw)
+    original = os.pread
+    calls = []
+    def short_read(fd, size, offset):
+        calls.append((size, offset, value._native_offset, value._native_input_watermark))
+        return original(fd, min(size, 7), offset)
+    monkeypatch.setattr(os, 'pread', short_read)
+    assert value.read_native_input_watermark(bounded_pread=True) == 9
+    assert len(calls) > 1 and all(row[2:] == (0, 0) for row in calls)
+    assert value._native_offset == len(raw)
+
+
+def test_w1_pread_reader_fails_closed_on_premature_eof(native_reader, monkeypatch):
+    import os
+    value, path, record = native_reader
+    path.write_bytes(json.dumps(record).encode() + b'\n')
+    monkeypatch.setattr(os, 'pread', lambda *_args: b'')
+    with pytest.raises(RuntimeError, match='native.*short read'):
+        value.read_native_input_watermark(bounded_pread=True)
+    assert value._native_offset == 0 and value._native_input_watermark == 0
+
+
+def test_w1_pread_reader_closes_descriptor_on_read_error(native_reader, monkeypatch):
+    import os
+    value, path, record = native_reader
+    path.write_bytes(json.dumps(record).encode() + b'\n')
+    closed = []
+    close = os.close
+    def fail(*_args):
+        raise OSError('read failed')
+    def observed_close(fd):
+        closed.append(fd)
+        return close(fd)
+    monkeypatch.setattr(os, 'pread', fail)
+    monkeypatch.setattr(os, 'close', observed_close)
+    with pytest.raises(OSError, match='read failed'):
+        value.read_native_input_watermark(bounded_pread=True)
+    assert len(closed) == 1 and value._native_offset == 0
+
+
+def test_w1_pread_reader_keeps_partial_and_offset(native_reader):
+    value, path, record = native_reader
+    raw = json.dumps(record).encode() + b'\n'
+    path.write_bytes(raw[:20])
+    assert value.read_native_input_watermark(bounded_pread=True) == 0
+    assert value._native_offset == 20 and value._native_partial == raw[:20]
+    with path.open('ab') as stream:
+        stream.write(raw[20:])
+    assert value.read_native_input_watermark(bounded_pread=True) == 9
+    assert value._native_offset == len(raw) and value._native_partial == b''
+    assert value.read_native_input_watermark() == 9
+
+
+def test_w1_pread_reader_rejects_nonregular_and_truncated(native_reader, tmp_path):
+    value, path, record = native_reader
+    value.descriptor['native_events_path'] = str(tmp_path)
+    with pytest.raises(RuntimeError, match='not a regular file'):
+        value.read_native_input_watermark(bounded_pread=True)
+    path.write_bytes(b'abc')
+    value.descriptor['native_events_path'] = str(path)
+    value._native_offset = 4
+    with pytest.raises(RuntimeError, match='truncated'):
+        value.read_native_input_watermark(bounded_pread=True)
+    assert value._native_offset == 4
+
+
+def test_w1_pread_reader_missing_and_permission_error(native_reader, monkeypatch):
+    import os
+    value, path, _record = native_reader
+    assert value.read_native_input_watermark(bounded_pread=True) == 0
+    path.write_bytes(b'')
+    original = os.open
+    def denied(name, flags, *args):
+        if Path(name) == path:
+            raise PermissionError('ledger denied')
+        return original(name, flags, *args)
+    monkeypatch.setattr(os, 'open', denied)
+    with pytest.raises(PermissionError, match='ledger denied'):
+        value.read_native_input_watermark(bounded_pread=True)
+    assert value._native_offset == 0
+
+
+def test_w1_pread_reader_rejects_native_ownership_mismatch(native_reader):
+    value, path, record = native_reader
+    record['invocation_id'] = 'wrong-invocation'
+    path.write_text(json.dumps(record) + '\n')
+    with pytest.raises(RuntimeError, match='ownership mismatch'):
+        value.read_native_input_watermark(bounded_pread=True)
+
+
+def test_w1_pread_gate_rejects_conflict_after_matching_acceptance(native_reader):
+    import copy
+    value, path, _record = native_reader
+    receipt = NS(final_publisher_instance_id=55, final_publish_sequence=12,
+        source_sequence=7, publish_stamp_ns=300_000_000)
+    ingress = dict(kind='B23_SAFE_STOP_RECEIPT_INGRESS', run_id='B23_TEST',
+        fields=dict(publisher='55', key='12', source_sequence='7',
+            stamp_ns='300000000', receive_ns='400000000'),
+        server_leader_pid=777, invocation_id='inv-1')
+    accepted = dict(kind='B23_RECEIPT_GATE_RESULT', run_id='B23_TEST',
+        fields=dict(disposition='3', key='12', reason='accepted_once',
+            sim_ns='1190000000', source='4', source_sequence='7', steady_ns='999000000',
+            accepted_receive_steady_ns='900000000'),
+        server_leader_pid=777, invocation_id='inv-1')
+    conflict = copy.deepcopy(accepted)
+    conflict['fields']['steady_ns'] = '999000001'
+    path.write_text(''.join(json.dumps(row) + '\n' for row in (ingress, accepted, conflict)))
+    with pytest.raises(RuntimeError, match='acceptance conflicts'):
+        value.native_safe_stop_gate_acceptance_for_receipt(receipt, bounded_pread=True)
+
+
 def test_native_safe_stop_acceptance_is_bound_to_exact_published_receipt(native_reader):
     value, path, _record = native_reader
     receipt = NS(final_publisher_instance_id=55, final_publish_sequence=12,
@@ -9425,8 +9540,16 @@ def test_w1_watchdog_anchor_uses_native_receipt_receive_time_not_physics_tick(na
     assert value.native_safe_stop_gate_acceptance_steady_ns(record) == 900_000_000
 
 
-def test_w1_pause_dispatch_uses_receive_time_for_remaining_watchdog_budget(native_reader):
+@pytest.mark.parametrize('r01a', [False, True])
+def test_w1_pause_dispatch_uses_receive_time_for_remaining_watchdog_budget(native_reader, r01a):
     value, path, _record = native_reader
+    value._r01a_smoke = r01a
+    reader = value.read_native_input_watermark
+    read_modes = []
+    def read(*, bounded_pread=False):
+        read_modes.append(bounded_pread)
+        return reader(bounded_pread=bounded_pread)
+    value.read_native_input_watermark = read
     from mecanum_nav_rl_interfaces.msg import SafetyLifecycleState
     from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
 
@@ -9492,6 +9615,7 @@ def test_w1_pause_dispatch_uses_receive_time_for_remaining_watchdog_budget(nativ
         receipt, deadline_ns=1_500_000_000, published_ns=900_000_000))
 
     assert result is ack and value.pause_ack is ack and value.expected_paused
+    assert read_modes == [r01a]
     assert len(calls) == len(transitions) == len(confirmations) == 1
     assert calls[0][0] == Control.Request.OP_PREPARE_RESET_PAUSE
     assert calls[0][1]['pause_fence_final_publish_sequence'] == 12
