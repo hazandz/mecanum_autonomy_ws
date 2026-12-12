@@ -12,21 +12,28 @@ matrix = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(matrix)
 
 
-def predict_first_error(phase):
-    """Model hẹp: Safety 0/20ms, native 10ms, Final 20ms, không fault.
+def predict_first_error(phase, safety_offset, native_ticks, final_offset):
+    """Model hẹp: Safety 20ms, ít nhất một delay dương, không fault.
 
     Giả định pause luôn tiến clock, receipt Safety đều, không overflow; native
     watchdog 100ms không hết và không có ngoại lệ khác. Ngoài phase pilot UNKNOWN.
     """
-    if phase not in (33, 43, 53):
+    if (phase not in (33, 43, 53) or safety_offset not in (-10, 0, 10)
+            or native_ticks not in (0, 1, 2) or final_offset not in (-10, 0, 10)
+            or (native_ticks == 0 and final_offset == -10)):
         return None
     return ('TimeoutError:post-cutoff native SAFE_STOP ingress with POLICY bind window: '
             'deadline expired')
 
 
 @pytest.mark.parametrize('phase', [33, 43, 53])
-def test_first_error_liveness_holdout(tmp_path, monkeypatch, phase):
-    expected = predict_first_error(phase)
+@pytest.mark.parametrize('safety_offset', [-10, 0, 10])
+@pytest.mark.parametrize(('native_ticks', 'final_offset'), [
+    (0, 0), (0, 10), (1, -10), (1, 0), (1, 10), (2, -10), (2, 0), (2, 10),
+])
+def test_first_error_liveness_holdout(tmp_path, monkeypatch, phase, safety_offset,
+                                      native_ticks, final_offset):
+    expected = predict_first_error(phase, safety_offset, native_ticks, final_offset)
     assert expected is not None
     monkeypatch.setenv('M1_NATIVE_GATE', '1')
     monkeypatch.setenv('M1_BACKEND_SPLIT', '1')
@@ -43,7 +50,7 @@ def test_first_error_liveness_holdout(tmp_path, monkeypatch, phase):
         return await original(self, *args, **kwargs)
     monkeypatch.setattr(TrainingWorkerIO, 'align_policy_step_launch_window', inspect)
     before = len(matrix.MATRIX_OUTCOMES)
-    scenario = f'mx_{phase}_1_0_10'
+    scenario = f'mx_{phase}_{native_ticks}_{safety_offset}_{final_offset}'
     matrix.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
     assert len(matrix.MATRIX_OUTCOMES) == before + 1
     name, observed = matrix.MATRIX_OUTCOMES[-1]
