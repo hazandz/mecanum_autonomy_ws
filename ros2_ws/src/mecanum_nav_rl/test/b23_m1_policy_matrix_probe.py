@@ -163,6 +163,37 @@ def test_observed_pause_candidate_proxy():
                                            baseline_sequence=3)
 
 
+
+def _direct_snapshot_candidates(trace, *, target_cutoff_ns, baseline_sequence):
+    """Điều kiện cần cho direct witness trên snapshot test; không kiểm receipt history."""
+    candidates = []
+    for row in trace:
+        stage, ros, steady, source, sequence, instance, episode, reset, runtime, vx, vy, wz, matches = row
+        if not (source == 4 and instance == 44 and (episode, reset, runtime) == (1, 2, 3)
+                and (vx, vy, wz) == (0.0, 0.0, 0.0)
+                and 25_000_000 <= 100_000_000 - ros % 100_000_000 <= 35_000_000):
+            continue
+        for publisher, key, source_sequence, raw_stamp, raw_receive in matches:
+            stamp, received = int(raw_stamp), int(raw_receive)
+            if (publisher == '55' and int(key) > baseline_sequence
+                    and int(source_sequence) == sequence and stamp > target_cutoff_ns
+                    and stamp // 100_000_000 == ros // 100_000_000
+                    and 25_000_000 <= 100_000_000 - stamp % 100_000_000 <= 35_000_000
+                    and 0 <= steady - received <= 100_000_000):
+                candidates.append((stage, ros, steady, sequence, int(key)))
+    return candidates
+
+
+def test_direct_snapshot_candidate_condition():
+    row = ['native_after', 1_170_000_000, 2_170_000_000, 4, 12, 44,
+           1, 2, 3, 0.0, 0.0, 0.0, [['55', '12', '12', '1170000000', '2170000000']]]
+    assert _direct_snapshot_candidates([row], target_cutoff_ns=1_100_000_000, baseline_sequence=3)
+    assert not _direct_snapshot_candidates([row], target_cutoff_ns=1_170_000_000, baseline_sequence=3)
+    damaged = copy.deepcopy(row)
+    damaged[4] = 13
+    assert not _direct_snapshot_candidates([damaged], target_cutoff_ns=1_100_000_000, baseline_sequence=3)
+
+
 def _check_one_timeout_clock_trace(trace, forced):
     """Kiểm interleaving fixture đã thu; không dự báo mọi lịch timeout."""
     seq = forced['safe_stop_sequence']
@@ -347,6 +378,38 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     io._final_events_offset, io._final_events_partial = 0, b''
     io._final_policy_deferral_events, io._final_policy_publication_events = [], []
     io._native_offset, io._native_partial, io._native_input_watermark = 0, b'', 0
+
+    trace_direct = os.environ.get('M1_TRACE_DIRECT') == '1'
+    direct_trace, direct_dropped = [], [0]
+    if trace_direct:
+        def capture_direct(stage):
+            output = adapter.last_output
+            if output is None:
+                return
+            matches = []
+            for key, value in getattr(io, '_native_safe_stop_ingress', {}).items():
+                if len(key) == 4 and key[2] == str(output.sequence):
+                    matches.append([*key, value.get('fields', {}).get('receive_ns')])
+            row = [stage, f.clock.ros, f.clock.steady, output.source, output.sequence,
+                   output.source_instance_id, output.episode_generation, output.reset_epoch,
+                   output.runtime_generation, output.twist.linear.x, output.twist.linear.y,
+                   output.twist.angular.z, matches]
+            if not direct_trace or row != direct_trace[-1]:
+                if len(direct_trace) < 16384:
+                    direct_trace.append(row)
+                else:
+                    direct_dropped[0] += 1
+        def observed_ros_now():
+            capture_direct('ros')
+            return f.clock.ros
+        original_native_read = io.read_native_input_watermark
+        def observed_native_read():
+            result = original_native_read()
+            capture_direct('native_after')
+            return result
+        io.ros_now = observed_ros_now
+        io.read_native_input_watermark = observed_native_read
+
     io._accepted_policy_event_keys = set()
     io._r01a_smoke = True
     io._event_sink, io._emit_lock, io.events = worker_emit, threading.RLock(), []
@@ -835,6 +898,18 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if scenario not in ('queue_writer_full', 'queue_writer_error'):
                     raise
         final_evidence.close()
+        if trace_direct:
+            (tmp_path / 'fixture-direct-trace.json').write_text(json.dumps(
+                {'rows': direct_trace, 'dropped': direct_dropped[0]}, indent=2))
+            if native_gate and split_backend and scenario == 'mx_0_0_-10_0':
+                assert direct_dropped[0] == 0
+                recorded = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
+                timeout = next(row['facts'] for row in recorded
+                               if row['event'] == 'POLICY_STEP_BIND_WINDOW_ALIGNMENT_TIMED_OUT')
+                assert any(row[0] == 'native_after' for row in direct_trace)
+                assert not _direct_snapshot_candidates(
+                    direct_trace, target_cutoff_ns=timeout['target_cutoff_ns'],
+                    baseline_sequence=timeout['baseline_publish_sequence'])
         if trace_timeout:
             (tmp_path / 'fixture-clock-trace.json').write_text(json.dumps(fixture_trace, indent=2))
             if native_gate and split_backend and scenario == 'mx_0_0_-10_0':
