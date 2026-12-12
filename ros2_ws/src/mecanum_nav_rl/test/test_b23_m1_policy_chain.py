@@ -94,7 +94,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     native_gate = (_load('m1_native_gate_helper', 'b23_m1_native_gate_helper.py').NativeGate()
                    if scenario.startswith('native_gate_') else None)
     f = ing.source.__wrapped__()
-    if scenario == 'native_gate_r09a_step':
+    if scenario in ('native_gate_r09a_step', 'native_gate_r09a_multi'):
         original_gt = f.gt
         def settled_gt(*args, **kwargs):
             sample = original_gt(*args, **kwargs)
@@ -157,7 +157,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     artifact = ScenarioArtifactLoader(expected_gazebo_world_name=asset['world_id'],
         expected_world_file_sha256=asset['world_file_sha256']).load(
             (root / 'ros2_ws/src/mecanum_nav_rl/scenarios/local_training' /
-         ('B2_GOAL_SETTLE_V1.json' if scenario == 'native_gate_r09a_step'
+         ('B2_GOAL_SETTLE_V1.json' if scenario in ('native_gate_r09a_step', 'native_gate_r09a_multi')
           else 'B2_SOAK_V1.json')).read_text())
     transform = NS(transform=NS(translation=NS(x=-.031765, y=0., z=.14),
                                 rotation=NS(x=0., y=0., z=0., w=1.)))
@@ -223,7 +223,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         io.last_clock_ns = f.clock.ros
         io._r07b_rollback_observed = None
         io._r07b_rollback_pending_before_ns = None
-    io.deadline_ns = f.clock.steady + 2_000_000_000
+    io.deadline_ns = f.clock.steady + (5_000_000_000 if scenario == 'native_gate_r09a_multi'
+                                      else 2_000_000_000)
     native_path = tmp_path/'native-events.jsonl'
     native_path.touch()
     io.descriptor = {'run_root':str(tmp_path), 'run_id':run_id, 'invocation_id':invocation,
@@ -241,7 +242,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     io._final_policy_deferral_events, io._final_policy_publication_events = [], []
     io._native_offset, io._native_partial, io._native_input_watermark = 0, b'', 0
     io._accepted_policy_event_keys = set()
-    io._r01a_smoke = scenario not in ('native_gate_r08_step', 'native_gate_r09a_step')
+    io._r01a_smoke = scenario not in ('native_gate_r08_step', 'native_gate_r09a_step', 'native_gate_r09a_multi')
     io._event_sink, io._emit_lock, io.events = worker_emit, threading.RLock(), []
     io.emit = io._emit
     io.final = FinalPublicationView(55)
@@ -249,6 +250,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     pending_receipts, published_receipts, request_times = [], [], []
     deferred_delivery = []
     next_scan = [(f.clock.ros // 100_000_000 + 1) * 100_000_000]
+    next_lifecycle = [f.clock.ros + 200_000_000]
     admission_times, receipt_times, application_times = [], {}, {}
     delayed_receive_times = {}
     fake_binding = {'token':None, 'bind_started_ns':None, 'transition_id':None, 'admitted':False}
@@ -356,6 +358,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         get_logger=lambda:NS(error=lambda error:None))
     monkeypatch.setattr(final_module, 'time', NS(monotonic_ns=lambda:f.clock.steady))
     s.node._accepted_pub.publish = lambda msg: final_module.FinalTwistPublisherNode._on_accepted(final_node, msg)
+    fake_writer_acks = []
+    if scenario == 'native_gate_r09a_multi':
+        def fake_writer_ack(timeout):
+            fake_writer_acks.append(f.clock.steady)
+            return True
+        s.node._accepted_pub.wait_for_all_acked = fake_writer_ack
     adapter.emit = io.emit
     def respond(req, _count):
         assert req.schema_version == req.SCHEMA_VERSION
@@ -363,7 +371,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert req.expected_backend_instance_id == 22 and req.coordinator_ingress_instance_id == 11
         assert req.operation in (req.OP_BIND_PENDING_STEP, req.OP_INHIBIT)
         if req.operation == req.OP_BIND_PENDING_STEP:
-            assert req.pending_step_index == req.pending_source_sequence == 1
+            assert req.pending_step_index == req.pending_source_sequence
+            assert scenario == 'native_gate_r09a_multi' or req.pending_step_index == 1
             assert req.pending_transition_id == b1.lifecycle.snapshot.active_transition_identity.transition_id
             request_times.append(f.clock.steady)
             fake_binding['bind_started_ns'] = f.clock.steady
@@ -467,6 +476,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         life = copy.deepcopy(f.life)
         life.header.stamp = ing.stamp(f.clock.ros)
         adapter.on_lifecycle(life)
+        if scenario == 'native_gate_r09a_multi' and f.clock.ros >= next_lifecycle[0]:
+            next_lifecycle[0] += 200_000_000
+            f.ingress.bind_lifecycle(life)
+            final_module.FinalTwistPublisherNode._on_lifecycle(final_node, life)
         if deferred_delivery:
             f.advance(1)
             s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
@@ -553,11 +566,23 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         io.align_policy_step_launch_window = align_with_one_intervening_tick
     cleanup_errors, close_errors, stop_errors, context_closed, stop_records = [], [], [], [], []
     clock_at_policy_start, clock_at_failure = [], []
+    r09_transitions = []
     async def exercise():
         outer_task.append(asyncio.current_task())
         primary_error = None
         clock_at_policy_start.append((f.clock.ros, f.clock.steady))
         try:
+            if scenario == 'native_gate_r09a_multi':
+                from mecanum_nav_rl.runtime_simulation.b23_runner import verify_r09a_goal_settle
+                for _ in range(30):
+                    transition = await io.policy_step(b1, (0., 0., 0.))
+                    r09_transitions.append(transition)
+                    assert transition.command_history == (0.0, 0.0, 0.0)
+                    if transition.termination.terminated:
+                        assert verify_r09a_goal_settle(transition)['goal_settled']
+                        return transition
+                    assert not transition.termination.truncated
+                raise TimeoutError('R09 fixture did not settle after 30 steps')
             return await io.policy_step(b1, (0., 0., 0.) if scenario == 'native_gate_r09a_step'
                                         else (0., .4, 0.))
         except BaseException as error:
@@ -590,7 +615,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack'):
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(exercise())
-        elif scenario in ('native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+        elif scenario in ('native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
@@ -748,7 +773,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'admit' and row[3] == '08' * 16 and row[4] == 0
                    for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
-    if scenario not in ('native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+    if scenario not in ('native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             assert policy_receipt.final_publish_sequence in application_times
@@ -774,6 +799,42 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
               'decision_before_release', decision_while_writer_blocked[0])
         if scenario != 'queue_writer_0ms':
             assert producer_during_wait
+    if scenario == 'native_gate_r09a_multi':
+        names = ('policy_adapter_issued', 'policy_final_published',
+                 'policy_backend_applied', 'b1_transition_committed')
+        all_books = {name: [json.loads(line) for line in (tmp_path / (name + '.jsonl')).read_text().splitlines()]
+                     for name in names}
+        assert len(r09_transitions) > 1
+        assert len(all_books['policy_adapter_issued']) == len(r09_transitions)
+        assert len(all_books['b1_transition_committed']) == len(r09_transitions)
+        worker_rows = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
+        bind_rows = [row for row in worker_rows if row['event'] == 'CONTROL_REQUEST'
+                     and row['facts']['operation'] == Control.Request.OP_BIND_PENDING_STEP]
+        ack_rows = [row for row in worker_rows if row['event'] == 'ACK_OBSERVED']
+        assert len(bind_rows) == len(r09_transitions)
+        for index, transition in enumerate(r09_transitions, 1):
+            expected_sequence = int(transition.issued_receipt_id.split(':')[1])
+            books = {name: [row for row in all_books[name]
+                            if row['facts']['step_index'] == index
+                            and (name not in ('policy_final_published', 'policy_backend_applied')
+                                 or row['facts']['publish_sequence'] == expected_sequence)]
+                     for name in names}
+            transition_id, publisher, sequence = _check_fixture_books(
+                books, run_id=run_id, invocation=invocation,
+                expected_receipt_key=transition.issued_receipt_id)
+            assert transition_id == transition.transition_identity.transition_id
+            assert publisher == 55
+            request = deserialize_message(bytes.fromhex(bind_rows[index - 1]['facts']['request_cdr_hex']), Control.Request)
+            assert request.pending_step_index == index and request.pending_transition_id == transition_id
+            matching_ack = [row for row in ack_rows if row['facts']['request_sequence'] == request.request_sequence]
+            assert len(matching_ack) == 1
+            assert bind_rows[index - 1]['collected_ns'] < matching_ack[0]['collected_ns']
+            assert matching_ack[0]['collected_ns'] <= books['policy_adapter_issued'][0]['collected_ns']
+            assert any(row[0] == 'consume' and row[2] == 3 and row[3] == sequence
+                       for row in native_gate.trace)
+        assert sum(row[0] == 'bind' and row[3] for row in native_gate.trace) == len(r09_transitions)
+        assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 0) for row in native_gate.trace)
+        return
     books = {}
     for name in ('policy_adapter_issued','policy_final_published',
                  'policy_backend_applied','b1_transition_committed'):
@@ -782,7 +843,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         books, run_id=run_id, invocation=invocation,
         expected_receipt_key=result.issued_receipt_id)
     assert transition_id == result.transition_identity.transition_id
-    if scenario == 'native_gate_r09a_step':
+    if scenario in ('native_gate_r09a_step', 'native_gate_r09a_multi'):
         from mecanum_nav_rl.runtime_simulation.b23_runner import (
             require_r09_scenario, verify_r09a_goal_settle,
         )
