@@ -607,3 +607,77 @@ def test_direct_receipt_preserves_blocking_ingress():
     thread.join(2)
     assert completed.is_set() and not thread.is_alive()
     assert fixture.ingress.receipts[-1].final_publish_sequence == 1
+
+
+@pytest.mark.parametrize('change', ['same', 'sequence', 'reason', 'stamp_back', 'stamp_future', 'fresh_boundary', 'fresh_inside', 'stale', 'old_invalid', 'barrier', 'pending', 'aba', 'reopen'])
+def test_w1_lifecycle_heartbeat_context_guard(change):
+    import copy
+    ingress_fixture = load_fixture('w1_heartbeat_ingress_fixture', 'test_local_training_ingress.py')
+    fixture = ingress_fixture.source.__wrapped__()
+    life = fixture.life
+    life.episode_generation = life.reset_epoch = life.runtime_generation = 1
+    life.sequence = 4
+    life.primary_state = life.PRIMARY_ACTIVE
+    life.barrier_state = life.BARRIER_NON_READY
+    life.barrier_stamp = ingress_fixture.stamp(390_000_000)
+    life.header.stamp = ingress_fixture.stamp(200_000_000 if change == 'old_invalid' else (400_000_000 if change in ('fresh_boundary', 'fresh_inside', 'stale') else 600_000_000))
+    life.motion_permitted = False
+    life.reason = 'RESET_BARRIER'
+    fixture.ingress.bind_lifecycle(life)
+    fixture.ingress.inhibit()
+    fixture.ingress.last_published_sample_sequence = 43
+    if change == 'pending':
+        fixture.ingress.pending_ack = object()
+    io = object.__new__(TrainingWorkerIO)
+    io.ingress = fixture.ingress
+    io._r01a_smoke = io._r01a_standstill_receipt_yield = True
+    io.now = time.monotonic_ns
+    io.deadline_ns = io.now() + 1_000_000_000
+    io._native_offset = 0
+    io.check = lambda **kwargs: None
+    io.emit = lambda *_: None
+    reads = []
+    async def read(**kwargs):
+        kwargs['verify_context']()
+        reads.append(43)
+        return 43
+    io._read_native_input_watermark_w1_async = read
+    async def run():
+        msg = copy.deepcopy(life)
+        msg.header.stamp = ingress_fixture.stamp(800_000_000)
+        if change == 'sequence':
+            msg.sequence += 1
+        elif change == 'reason':
+            msg.reason = 'OTHER'
+        elif change == 'stamp_back':
+            msg.header.stamp = ingress_fixture.stamp(500_000_000)
+        elif change == 'stamp_future':
+            msg.header.stamp = ingress_fixture.stamp(1_100_000_000)
+        elif change in ('fresh_boundary', 'fresh_inside', 'stale'):
+            msg.header.stamp = ingress_fixture.stamp({'fresh_boundary': 500_000_000,
+                'fresh_inside': 500_000_001, 'stale': 499_999_999}[change])
+        elif change == 'barrier':
+            msg.barrier_stamp = ingress_fixture.stamp(400_000_000)
+        def update():
+            try:
+                fixture.ingress.bind_lifecycle(msg)
+            except ValueError:
+                assert change == 'barrier'
+                return
+            if change == 'aba':
+                fixture.ingress.inhibit()
+                fixture.ingress.pause_admission_publication()
+            elif change == 'reopen':
+                fixture.ingress.resume_fixture_inhibited_admission()
+        asyncio.get_running_loop().call_soon(update)
+        if change in ('same', 'fresh_boundary', 'fresh_inside'):
+            await io.freeze_admission(deadline_ns=io.deadline_ns)
+            assert reads == [43]
+            assert io._r01a_w1_equivalent_lifecycle_count == 1
+        else:
+            with pytest.raises(RuntimeError, match='admission context changed'):
+                await io.freeze_admission(deadline_ns=io.deadline_ns)
+            assert reads == []
+        assert not fixture.ingress.admission_publication_enabled
+        assert not fixture.ingress._w1_lifecycle_tracking
+    asyncio.run(run())

@@ -201,6 +201,8 @@ class LocalTrainingIngress:
         self._physics_pairs_by_iteration = {}
         self._sample_sequence = 0
         self._admission_context_revision = 0
+        self._w1_equivalent_lifecycle_count = 0
+        self._w1_lifecycle_tracking = False
         self._freeze_after_first_policy_admission = False
         self.frozen_policy_admission_sequence = None
         self.last_published_admission_state = None
@@ -355,6 +357,20 @@ class LocalTrainingIngress:
         with self.lock:
             self._admission_context_revision += 1
             raw = copy.deepcopy(msg)
+            old = self.lifecycle
+            equivalent_w1_heartbeat = (
+                self._w1_lifecycle_tracking and old is not None
+                and self.fault is None and self.pending_ack is None
+                and self.observation0_ack is None
+                and self.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
+                and not self.admission_publication_enabled
+                and raw.primary_state == old.primary_state == SafetyLifecycleState.PRIMARY_ACTIVE
+                and raw.barrier_state == old.barrier_state == SafetyLifecycleState.BARRIER_NON_READY
+                and raw.reason == old.reason == 'RESET_BARRIER'
+                and raw.motion_permitted == old.motion_permitted is False
+                and raw.header.frame_id == old.header.frame_id
+                and lifecycle_identity(raw) == lifecycle_identity(old)
+                and raw.sequence == old.sequence and raw.barrier_stamp == old.barrier_stamp)
             if self.lifecycle is not None:
                 if raw.sequence < self.lifecycle.sequence:
                     self._fail('lifecycle source sequence regressed')
@@ -383,8 +399,15 @@ class LocalTrainingIngress:
                     self._pause_transition = None
                     self._paused_pose_raw = None
                 self.lifecycle_received_ns = self.now()
-                self._record_receive_clock(self.lifecycle_received_ns, self.ros_now())
+                ros_at_bind = self.ros_now()
+                self._record_receive_clock(self.lifecycle_received_ns, ros_at_bind)
                 self.lifecycle = raw
+                if (equivalent_w1_heartbeat
+                        and stamp_ns(raw.barrier_stamp) <= stamp_ns(old.header.stamp)
+                        < stamp_ns(raw.header.stamp)
+                        and 0 <= ros_at_bind - stamp_ns(raw.header.stamp)
+                            <= self.profile['lifecycle_max_age_ms'] * 1_000_000):
+                    self._w1_equivalent_lifecycle_count += 1
 
     def reset_noise(self, seed: int):
         """Gọi sau set-pose ACK; không sửa seed hoặc dữ liệu mẫu cũ."""

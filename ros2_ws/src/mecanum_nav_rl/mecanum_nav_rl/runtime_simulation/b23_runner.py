@@ -10421,24 +10421,40 @@ class TrainingWorkerIO:
         return getattr(self, '_native_safe_stop_ingress', {}).get(key)
 
     async def freeze_admission(self, *, deadline_ns):
+        w1 = (getattr(self, '_r01a_smoke', False)
+            and getattr(self, '_r01a_standstill_receipt_yield', False))
+        if not w1:
+            return await self._freeze_admission_impl(deadline_ns=deadline_ns)
+        try:
+            return await self._freeze_admission_impl(deadline_ns=deadline_ns)
+        finally:
+            with self.ingress.lock:
+                self.ingress._w1_lifecycle_tracking = False
+
+    async def _freeze_admission_impl(self, *, deadline_ns):
         w1_yield = (getattr(self, '_r01a_smoke', False)
             and getattr(self, '_r01a_standstill_receipt_yield', False))
         if w1_yield:
             freeze_started_ns = self.now()
             with self.ingress.lock:
                 self.ingress.pause_admission_publication()
+                self.ingress._w1_lifecycle_tracking = True
                 target = self.ingress.last_published_sample_sequence
                 revision = self.ingress._admission_context_revision
+                equivalent = getattr(self.ingress, '_w1_equivalent_lifecycle_count', 0)
             pause_completed_ns = self.now()
             await asyncio.sleep(0)
             yield_completed_ns = self.now()
             def verify_context():
                 with self.ingress.lock:
-                    if (self.ingress._admission_context_revision != revision
+                    if (self.ingress._admission_context_revision - revision !=
+                            getattr(self.ingress, '_w1_equivalent_lifecycle_count', 0) - equivalent
                             or self.ingress.admission_publication_enabled
                             or self.ingress.last_published_sample_sequence != target):
                         self.ingress.pause_admission_publication()
                         raise RuntimeError('admission context changed while freezing W1')
+                    self._r01a_w1_equivalent_lifecycle_count = (
+                        getattr(self.ingress, '_w1_equivalent_lifecycle_count', 0) - equivalent)
             verify_context()
             recheck_completed_ns = self.now()
             self.check()
@@ -10471,6 +10487,7 @@ class TrainingWorkerIO:
         frozen_ns = self.now()
         self.emit('ADMISSION_STREAM_FROZEN', {'last_sample_sequence': target, 'steady_ns': frozen_ns,
             **({'r01a_w1_yield': True, 'freeze_started_ns': freeze_started_ns,
+                'equivalent_lifecycle_count': self._r01a_w1_equivalent_lifecycle_count,
                 'pause_completed_ns': pause_completed_ns, 'yield_completed_ns': yield_completed_ns,
                 'recheck_completed_ns': recheck_completed_ns, 'native_drain_completed_ns': frozen_ns,
                 'native_read_count': read_count, 'native_read_wall_ns': read_wall_ns,
