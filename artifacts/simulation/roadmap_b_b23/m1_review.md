@@ -283,3 +283,17 @@ Từ base `2a2bf88fd83ad0cd2fba43a271f63240c1894fd1`, `M1_TRACE_TIMEOUT=1` ghi c
 Từ base `dacbd4d4e9f45a61594ca1e175fbef49ce584b36`, thêm checker test-only duyệt trace `mx_0_0_-10_0`: dùng SAFE_STOP accepted gần nhất làm proxy output, và toàn bộ native ingress record có receive không sau mốc quan sát làm tập ứng viên. Với từng mốc trước yield, checker tính độc lập cutoff, source sequence, publisher, tuổi và hai cửa sổ 25–35 ms. Không có candidate trong **4.188 mốc pause** của trace; test synthetic positive và hai biến thể sai cutoff/clock bảo đảm checker có thể chọn và loại ứng viên. Hai test PASS, XML SHA256 `6fde2cb815825e7a7419df39bf27d0bd377f776f94a90bcb09cea64e389097df`.
 
 Đây là proxy dựa output accepted, không chụp trực tiếp `adapter.last_output` tại mọi predicate, không chứng minh native watermark đã đọc hay direct check ngay sau forced tick. Tập record fixture và `sleep(0)` không mô phỏng DDS/scheduler thực. Do đó kết quả chỉ kiểm các mốc pause đã ghi của một lịch, không chứng minh trọn timeout hoặc kỳ vọng 240 lịch còn lại.
+
+### Proxy timeout theo tám biến thể fixture
+
+Từ base `d180e4a13e644b1431eca1daec40354a48a5be06`, chọn sau khảo sát tám lịch phase 0, Safety offset 0: delay 0 với Final offset 0/+10 ms, và delay 1/2 với Final offset −10/0/+10 ms. Chạy lại từng policy fixture + gate C++ với trace, cả tám timeout ở native bind window và proxy không tìm candidate tại các mốc pause đã ghi; mỗi lịch có 4.182–4.252 mốc, **8 PASS**, XML SHA256 `9d68dfbcf86cd73e239391a28f85d7aefa5286984d317ce06c08627f9b5554e2`. Kỳ vọng tám lịch được chọn sau khi đã thấy outcome trước; đây là hồi quy theo trace, không phải oracle độc lập dự báo. Proxy vẫn không bao phủ direct check sau forced tick, watermark tại mọi thời điểm hoặc DDS thực, không suy sang 232 timeout khác.
+
+Lệnh sau khi build bridge và source ROS/prefix như mục bridge:
+
+```bash
+M1_BACKEND_SPLIT=1 M1_NATIVE_GATE=1 M1_TRACE_TIMEOUT=1 \
+  PYTHONPATH="$PWD/ros2_ws/src/mecanum_nav_rl:$PWD/ros2_ws/src/mecanum_nav_bringup:$PYTHONPATH" \
+  PYTHONDONTWRITEBYTECODE=1 /home/hazan/.venvs/b23-local-training-pydantic-2.10.6-py312/bin/python -m pytest -q -s \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_timeout_proxy_probe.py \
+  --basetemp=_b23/m1/timeout-pause-group-final --junitxml=_b23/m1/timeout-pause-group-final.xml
+```
