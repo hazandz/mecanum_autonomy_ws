@@ -154,3 +154,17 @@ Chính probe portable ordering split chạy đủ 270: **30 commit/240 timeout**
 ### Sequence receipt tại ingress
 
 Từ base `923366bb8b8a19fec5b1f3cda5d8bfc9593bf0e1`, trên cùng policy fixture, đổi final publication sequence thành key cũ với bytes khác bị ingress production từ chối; giữ receipt POLICY đầu rồi giao receipt sau trước, tiếp theo receipt đầu, bị từ chối source/order/context. Test kiểm sequence sau lớn hơn trước; cả hai không B1 commit và fake cleanup hoàn tất. Reorder chỉ được tiêm tại transport Python; không suy DDS, ReceiptGate C++ hay runtime.
+
+### ReceiptGate C++ offline độc lập
+
+Tại source `e14aea27d237a230d8934f876492f7dbdb31d7fa`, biên dịch trực tiếp `receipt_gate.cpp` và test gtest hiện có vào `_b23/m1`, không sửa production hay build/install của Owner. **37/37 PASS**, gồm token sai/rỗng/trước bind, SAFE_STOP nhận trước và sau pending bind, sequence/duplicate/queue, watchdog và reset fence. Source SHA-256 `f5a38d61aae2a796be009fb9df8b8f187bdf17669e18cd20c1eb4ba5e995e60d`, test SHA `863a3e4390128ac15042723f9f4d2a5d850de0c2426020f27e0afc43b6641541`, JUnit SHA `9c1a9222db4ccdb831fd73ccb7996f214fad9a1d3b418ffbbe17c8a890fdda66`. Lệnh:
+
+```bash
+g++ -std=c++17 -O2 -pthread -I ros2_ws/src/mecanum_sim_backend/include \
+  ros2_ws/src/mecanum_sim_backend/src/receipt_gate.cpp \
+  ros2_ws/src/mecanum_sim_backend/test/test_receipt_gate.cpp \
+  -lgtest_main -lgtest -o _b23/m1/receipt-gate-offline
+_b23/m1/receipt-gate-offline --gtest_output=xml:_b23/m1/receipt-gate.xml
+```
+
+Đây kiểm ReceiptGate C++ thực bằng unit test độc lập; chưa nối gate C++ vào 270 lịch/policy_step Python, không xác minh plugin/Gazebo, RPC hay cleanup native. Không dùng 37 PASS để đóng M1 hoặc chấp nhận runtime.
