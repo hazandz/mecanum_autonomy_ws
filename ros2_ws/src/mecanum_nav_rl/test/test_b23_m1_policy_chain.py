@@ -94,6 +94,14 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     native_gate = (_load('m1_native_gate_helper', 'b23_m1_native_gate_helper.py').NativeGate()
                    if scenario.startswith('native_gate_') else None)
     f = ing.source.__wrapped__()
+    if scenario == 'native_gate_r09a_step':
+        original_gt = f.gt
+        def settled_gt(*args, **kwargs):
+            sample = original_gt(*args, **kwargs)
+            sample.pose.pose.position.x = 0.0
+            sample.twist.twist.linear.x = sample.twist.twist.linear.y = 0.0
+            return sample
+        f.gt = settled_gt
     s = safety.local_adapter.__wrapped__()
     run_id = 'B23_M1_FIXTURE' if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded')) else 'M1-FIXTURE'
     invocation = 'fixture-1'
@@ -148,7 +156,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     asset = json.loads((root/'artifacts/simulation/roadmap_b_b2/asset_manifest.json').read_text())
     artifact = ScenarioArtifactLoader(expected_gazebo_world_name=asset['world_id'],
         expected_world_file_sha256=asset['world_file_sha256']).load(
-            (root/'ros2_ws/src/mecanum_nav_rl/scenarios/local_training/B2_SOAK_V1.json').read_text())
+            (root / 'ros2_ws/src/mecanum_nav_rl/scenarios/local_training' /
+         ('B2_GOAL_SETTLE_V1.json' if scenario == 'native_gate_r09a_step'
+          else 'B2_SOAK_V1.json')).read_text())
     transform = NS(transform=NS(translation=NS(x=-.031765, y=0., z=.14),
                                 rotation=NS(x=0., y=0., z=0., w=1.)))
     b1 = LocalTrainingB1Adapter(f.ingress, artifact, asset, scan_transform=lambda:transform,
@@ -231,7 +241,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     io._final_policy_deferral_events, io._final_policy_publication_events = [], []
     io._native_offset, io._native_partial, io._native_input_watermark = 0, b'', 0
     io._accepted_policy_event_keys = set()
-    io._r01a_smoke = True
+    io._r01a_smoke = scenario not in ('native_gate_r08_step', 'native_gate_r09a_step')
     io._event_sink, io._emit_lock, io.events = worker_emit, threading.RLock(), []
     io.emit = io._emit
     io.final = FinalPublicationView(55)
@@ -548,7 +558,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         primary_error = None
         clock_at_policy_start.append((f.clock.ros, f.clock.steady))
         try:
-            return await io.policy_step(b1, (0., .4, 0.))
+            return await io.policy_step(b1, (0., 0., 0.) if scenario == 'native_gate_r09a_step'
+                                        else (0., .4, 0.))
         except BaseException as error:
             primary_error = error
             clock_at_failure.append((f.clock.ros, f.clock.steady))
@@ -579,7 +590,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack'):
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(exercise())
-        elif scenario in ('native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+        elif scenario in ('native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
@@ -737,7 +748,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'admit' and row[3] == '08' * 16 and row[4] == 0
                    for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
-    if scenario not in ('native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+    if scenario not in ('native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             assert policy_receipt.final_publish_sequence in application_times
@@ -771,6 +782,15 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         books, run_id=run_id, invocation=invocation,
         expected_receipt_key=result.issued_receipt_id)
     assert transition_id == result.transition_identity.transition_id
+    if scenario == 'native_gate_r09a_step':
+        from mecanum_nav_rl.runtime_simulation.b23_runner import (
+            require_r09_scenario, verify_r09a_goal_settle,
+        )
+        require_r09_scenario(artifact, 'B2_GOAL_SETTLE_V1')
+        assert result.command_history == (0.0, 0.0, 0.0)
+        assert not result.termination.terminated
+        with pytest.raises(RuntimeError, match='not a healthy zero-command B1 goal settle'):
+            verify_r09a_goal_settle(result)
     if scenario == 'native_gate_duplicate':
         duplicate_key = next(row[2] for row in native_gate.trace if row[0] == 'duplicate_injected')
         assert any(row[0] == 'consume' and row[2] == 4 and row[3] == 0

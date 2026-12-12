@@ -251,3 +251,9 @@ Từ base `148872d666e99b45080de969ef6301c4f036ed78`, fixture gọi Safety tick 
 ### Biên thời gian trực tiếp ReceiptGate C++
 
 Từ base `52f5caa8c31ec886561e566ccb02867b9556ee92`, kiểm gate đã anchor, queue rỗng: watchdog chưa hết tại 99.999.999 và 100.000.000 ns, hết tại 100.000.001 ns. Với POLICY post-barrier đã enqueue, pending bind nhưng chưa admission, gate chưa fault tại 39.999.999 ns và fault `policy_admission_wait_expired` tại 40.000.000 và 40.000.001 ns. Đây là biên thời gian chờ native admission của `ReceiptGate`, khác đối chứng 40 ms R02b phía Python nêu trước; test không có ROS/DDS/plugin và không thay ngưỡng. Tổng native probe cùng suite policy/replay **613 PASS**, XML SHA256 `e8dd0c08aeac00be26c50b0771611cd46100cdfa6f8de9f0664ad0dc14e7f566`.
+
+### Một policy step non-R01a với gate C++
+
+Từ base `82ff19ccd3af871cb8d7c4a4eddb0ccc6b12942c`, thử hai biến thể đặt `_r01a_smoke=False` trên policy fixture. Biến thể tương ứng đường `policy_step` dùng trong R08, action `(0,.4,0)` và artifact B2_SOAK, đi qua gate C++ Applied và B1 commit; không chạy `_run_b2_soak`, 30 seed hay motion coverage. Biến thể dùng đúng artifact `B2_GOAL_SETTLE_V1`, tạo pose/twist tại goal bằng fake Ground Truth và action zero: một step qua gate/B1 commit, command history zero nhưng chưa terminated; `verify_r09a_goal_settle` từ chối. Chưa chạy vòng nhiều step, reset hoặc chứng minh R09a goal settle. Các trạng thái physics, transport và ACK vẫn mô hình; không phải kết quả R08/R09a runtime.
+
+Tổng probe native và suite policy/replay **615 PASS**, XML SHA256 `22dfeb135d4683f5c6da96e168526ae6eeabad2f8f1c833f02a5883a7fb3b3dd`. Chưa có đối chứng diagnostic on/off qua executor thật: fixture này không tạo executor/ROS graph nên bật cờ đơn thuần không chứng minh các probe hoạt động. Chưa có oracle độc lập cho phần lớn matrix 270.
