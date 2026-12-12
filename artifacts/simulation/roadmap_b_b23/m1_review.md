@@ -485,3 +485,9 @@ Model đã bỏ sót chọn target cutoff trước alignment: source tính targe
 Model v2 riêng từ base `6be98ba63b9f196fb090e913164412219cb32bdd` dùng giả thuyết preparation tiến 30 ms ROS rồi lấy biên scan trần và parity Safety, chỉ phase residue 5 ms, Safety 0 và delay 0. Trước khi chạy đăng ký ba phase mới 95/105/115: tương ứng receipt/application/cutoff lần lượt 1,285/1,295/1,305 s, 1,305/1,315/1,305 s, 1,285/1,295/1,305 s; dự báo commit/pending/commit. Cả ba khớp production `_prove_application`, application ledger và C++ gate, **3 PASS**. XML `_b23/m1/selector-oracle-v2.xml` SHA256 `0512530c63890960caff05f874732c45f336574a6d4035adb007a0383a2fd2d6`, log SHA256 `3353444ae54ff197bf293e810190ff87aa983b5d27b20bcc2842bcd6c787c062`.
 
 Giả thuyết 30 ms và parity được xây sau phản ví dụ pilot; ba holdout mới chỉ kiểm subset đó và không chứng minh mọi interleaving hay 30 lịch residue 0. Pilot sai được giữ nguyên, không coi v2 là oracle đủ hoặc runtime evidence.
+
+### Pilot selector residue 0 trên phase holdout
+
+Từ base `45a19f1a9054dc762c9afc5c2f6078fa08bf58d3`, model riêng đăng ký trước receipt/application/cutoff cho phase 120/130 × ba Safety offset, Final/native delay 0. Với cutoff 1,4 s, model dự báo theo parity receipt tại 1,37 hoặc 1,38 s, application sau 10 ms và commit. Cả sáu lịch khớp `_prove_application`, exact key trong ledger application, `ReceiptGate::ConsumeNext` Applied và B1 commit: **6 PASS**, XML `_b23/m1/grid-selector-oracle.xml` SHA256 `9c2dae124f7d0abe450a901c83b05f10c4f105787d048735a525aa3a1f4f7f0a`, log SHA256 `ca315405df8fa16450c9cbf724b056656d9a754c99b3f06a598a9fdb710324a6`.
+
+Model này suy từ scheduler fixture và các lượt trước, chỉ nhận hai phase holdout trên; chưa chứng minh công thức cho 30 lịch gốc, đặc biệt ranh giới phase/Safety làm target scan thay đổi. Clock, ACK, physics và cleanup là fixture; không coi đây là oracle độc lập đầy đủ hay runtime evidence.
