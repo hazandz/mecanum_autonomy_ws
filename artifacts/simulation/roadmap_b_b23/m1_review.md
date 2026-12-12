@@ -335,12 +335,12 @@ Từ base `9acf227b15527141dfcc2decda0d231786653c5c`, một fixture riêng đị
 | A: thiếu application | Gate C++ Applied nhưng fixture bỏ status; không B1 | Chứng minh mất application hoặc cleanup qua plugin/transport thật |
 | B: ACK sau hủy | Gate C++ bind, fake inhibit trước fake future ACK; không POLICY/B1 | RPC/backend plugin và late completion thật |
 | C: zero bị thay | Closure production retry trước BIND; fixture có gate C++ | Các interleaving runtime và receipt thực |
-| D: writer chậm/đầy/lỗi | Producer fixture tiếp tục khi writer 0/5/25/100 ms; queue full/lỗi fail closed trong Python | Tích hợp gate C++ và cleanup production không stub cho các lỗi writer |
-| E: trễ một physics tick | Các nhánh ACK/admission/receipt/application trong fixture Python | Scheduler và gate C++ cho mọi biến thể, producer độc lập trong delay ACK |
+| D: writer chậm/đầy/lỗi | Producer fixture tiếp tục khi writer 0/5/25/100 ms; đã nối gate C++ và gọi `stop`/`close_context` production cho queue full/lỗi | RPC, context và transport vẫn giả; INHIBIT không được submit khi emit lỗi, không chứng minh cleanup native |
+| E: trễ một physics tick | ACK/admission/receipt và application fixture đã nối gate C++; các biến thể E gần nhất join bốn sổ và kiểm full-stream selection | Scheduler, ACK và transport giả; không bao phủ mọi interleaving runtime |
 | F: sai identity/token/sequence | Gate C++ fault sai session/config/lifecycle/publisher/source/UUID/token/sequence; duplicate và mất receipt | Transport CDR/DDS/native plugin; token sau mọi race thực |
-| G: bốn ledger sai UUID/receipt/bỏ application | Checker fixture phát hiện sai; R09a fixture join từng step qua gate C++ | Verifier campaign production và dữ liệu runtime |
+| G: bốn ledger sai UUID/receipt/bỏ application | Checker test-only bác UUID/key/CDR sai và thiếu application; 30 lịch commit trong matrix kiểm thêm full-stream selection | Verifier campaign độc lập và dữ liệu runtime chưa xác minh; checker không thay acceptance |
 
-R08 hiện mới một policy step non-R01a, chưa soak 30 seed; R09a multi-step goal dùng reset/observation0, physics, transport và ACK giả; diagnostic on/off qua executor thật chưa tích hợp. M1 chưa đủ oracle 270 hay evidence để đóng.
+Phân loại trên là trạng thái offline hiện tại; các đoạn trước bảng là lịch sử tại từng base. R08 hiện mới một policy step non-R01a, chưa soak 30 seed; R09a multi-step goal dùng reset/observation0, physics, transport và ACK giả; diagnostic on/off qua executor thật chưa tích hợp. M1 chưa đủ oracle 270 hay evidence để đóng.
 
 ### Queue đầy/lỗi writer với gate C++
 
