@@ -13221,6 +13221,106 @@ def test_future_receipt_drain_does_not_hold_queue_lock_while_processing_new_rece
     assert not value._pending_future_receipts
 
 
+def test_r01a_deferred_receipt_diagnostic_does_not_wait_for_emit_lock():
+    import hashlib
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+    from rclpy.serialization import serialize_message
+
+    value, clock = worker()
+    value._r01a_smoke = True
+    value._receipt_max_age_ns = 500_000_000
+    value._future_receipt_dispatch_active = False
+    value.ros_now = lambda: clock.ns
+    value.events = []
+    value._accepted_policy_event_keys = set()
+    value._emit_lock = threading.RLock()
+    class Sink:
+        def __init__(self): self.items = []
+        def record(self, event, facts, *, collected_ns): self.items.append((event, facts))
+        def sync(self): pass
+        def close(self): pass
+    sink = Sink()
+    queued = QueuedRunEvidence(sink)
+    value._event_sink = queued.record
+    value._event_sink_owner = queued
+    value.emit = value._emit
+    message = FinalIssuedCommandReceipt()
+    message.header.frame_id = 'base_link'
+    message.header.stamp.sec, message.header.stamp.nanosec = divmod(clock.ns + 10_000_000, 1_000_000_000)
+    message.source = message.SOURCE_SAFE_STOP
+    message.sequence = message.final_publish_sequence = 34
+    wire = serialize_message(message)
+    received = time.time_ns()
+    callback = value.observed_callback(FinalIssuedCommandReceipt, '/mecanum/final_issued_command',
+        lambda *_args, **_kwargs: None)
+    held, release, done = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+    def holder():
+        with value._emit_lock:
+            held.set()
+            assert release.wait(1)
+    def call():
+        try:
+            callback(wire, {'source_timestamp':received, 'received_timestamp':received})
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            done.set()
+    lock_thread = threading.Thread(target=holder)
+    lock_thread.start()
+    assert held.wait(1)
+    thread = threading.Thread(target=call)
+    thread.start()
+    try:
+        completed_while_locked = done.wait(.2)
+        assert len(value._pending_future_receipts) == 1
+    finally:
+        release.set()
+        thread.join(1)
+        lock_thread.join(1)
+        queued.close(deadline_ns=time.monotonic_ns() + 1_000_000_000)
+    assert completed_while_locked and not errors
+    deferred = [facts for event, facts in sink.items if event == 'RECEIPT_CLOCK_CATCHUP_DEFERRED']
+    assert len(deferred) == 1
+    assert deferred[0]['wire_sha256'] == hashlib.sha256(wire).hexdigest()
+
+
+@pytest.mark.parametrize('reason', ['queue full', 'writer failed'])
+def test_r01a_deferred_receipt_diagnostic_preserves_sink_errors(reason):
+    value, _clock = worker()
+    value._r01a_smoke = True
+    failure = RuntimeError(reason)
+    def fail(_name, _facts):
+        raise failure
+    value._event_sink = fail
+    with pytest.raises(RuntimeError) as captured:
+        value._emit('RECEIPT_CLOCK_CATCHUP_DEFERRED', {'queue_size': 1})
+    assert captured.value is failure
+
+
+def test_other_cases_keep_deferred_receipt_emit_lock():
+    value, _clock = worker()
+    value._r01a_smoke = False
+    value._emit_lock = threading.RLock()
+    value.events = []
+    value._accepted_policy_event_keys = set()
+    delivered = []
+    value._event_sink = lambda name, facts: delivered.append((name, facts))
+    started = threading.Event()
+    def emit():
+        started.set()
+        value._emit('RECEIPT_CLOCK_CATCHUP_DEFERRED', {'queue_size':1})
+    with value._emit_lock:
+        thread = threading.Thread(target=emit)
+        thread.start()
+        assert started.wait(1)
+        thread.join(.05)
+        assert thread.is_alive() and not delivered
+    thread.join(1)
+    assert not thread.is_alive()
+    assert [name for name, _facts in delivered].count('RECEIPT_CLOCK_CATCHUP_DEFERRED') == 1
+
+
 def test_future_receipt_waits_for_owned_ros_clock_and_keeps_original_receive_age(monkeypatch):
     from collections import deque
     from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
@@ -19938,7 +20038,8 @@ def test_safety_slow_scope_preserves_other_emit_lock():
 
 
 @pytest.mark.parametrize('failure', ['capacity', 'writer'])
-def test_safety_slow_queue_fail_closed_and_close(failure):
+@pytest.mark.parametrize('event', ['B23_INGRESS_CALLBACK_SLOW', 'RECEIPT_CLOCK_CATCHUP_DEFERRED'])
+def test_safety_slow_queue_fail_closed_and_close(failure, event):
     entered, release = threading.Event(), threading.Event()
     def write(*_args, **_kwargs):
         entered.set()
@@ -19947,6 +20048,7 @@ def test_safety_slow_queue_fail_closed_and_close(failure):
             raise ValueError('writer failed')
     sink = QueuedRunEvidence(NS(record=write, close=lambda: None), capacity=1)
     io = object.__new__(TrainingWorkerIO)
+    io._r01a_smoke = event == 'RECEIPT_CLOCK_CATCHUP_DEFERRED'
     io._emit_lock = threading.RLock()
     io._event_sink_owner, io._event_sink = sink, sink.record
     facts = {'topic':'/mecanum/safety_state', 'observed_ns':123}
@@ -19955,7 +20057,7 @@ def test_safety_slow_queue_fail_closed_and_close(failure):
     if failure == 'capacity':
         sink.record('second', {})
         with pytest.raises(RuntimeError, match='capacity exceeded'):
-            io._emit('B23_INGRESS_CALLBACK_SLOW', facts)
+            io._emit(event, facts)
         release.set()
     else:
         release.set()
@@ -19963,7 +20065,7 @@ def test_safety_slow_queue_fail_closed_and_close(failure):
         while sink.error is None and time.monotonic() < deadline:
             time.sleep(.001)
         with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
-            io._emit('B23_INGRESS_CALLBACK_SLOW', facts)
+            io._emit(event, facts)
     with pytest.raises(RuntimeError, match='queued worker evidence writer failed'):
         sink.close(deadline_ns=time.monotonic_ns()+2_000_000_000)
     assert not sink._thread.is_alive()

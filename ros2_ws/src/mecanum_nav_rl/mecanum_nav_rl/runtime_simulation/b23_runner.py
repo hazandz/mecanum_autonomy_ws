@@ -6881,6 +6881,7 @@ class TrainingWorkerIO:
         # Các record này được tạo sau cập nhật trạng thái hoặc chỉ quan sát
         # ingress. Giữ FIFO từng producer mà không chặn qua emit lock chung.
         if (name in ('PHYSICS_PAIR', 'RECEIPT_RECEIVED', 'SAFETY_PUBLICATION_BOUND',
+                    'RECEIPT_CLOCK_CATCHUP_DEFERRED',
                     'SAFETY_CRITICAL_CALLBACK_INGRESS', 'FINAL_RECEIPT_DDS_RECEIVE_AGE',
                     'INGRESS_WIRE_RECEIVED', 'B23_INGRESS_CALLBACK_SLOW',
                     'SAFETY_INPUT_CALLBACK_SLOW', 'RESET_PRE_SCAN_ORACLE_PAIR_DISCARDED')
