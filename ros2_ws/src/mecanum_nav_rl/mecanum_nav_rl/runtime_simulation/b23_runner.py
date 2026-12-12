@@ -6975,6 +6975,11 @@ class TrainingWorkerIO:
                     or (name == 'INGRESS_WIRE_RECEIVED'
                         and facts.get('topic') == '/mecanum/internal/ground_truth/odom'))):
             return self._event_sink(name, facts)
+        # Hai mốc provenance R01a không cần chờ khóa emit trước khi bind.
+        if (getattr(self, '_r01a_smoke', False)
+                and name in ('POLICY_STEP_NATIVE_ZERO_RECEIPT_OBSERVER_WAIT',
+                             'POLICY_STEP_DEADLINE_ARMED')):
+            return self._event_sink(name, facts)
         # Các dòng đo thời gian vẫn là evidence, không có consumer điều khiển.
         # Ghi qua queue để Safety và reset không đợi khóa _emit chung.
         # Thứ tự giữa các producer theo thứ tự enqueue vào queue.

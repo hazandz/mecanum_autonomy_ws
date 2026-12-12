@@ -20460,7 +20460,8 @@ def test_safety_slow_scope_preserves_other_emit_lock():
 
 
 @pytest.mark.parametrize('failure', ['capacity', 'writer'])
-@pytest.mark.parametrize('event', ['B23_INGRESS_CALLBACK_SLOW', 'RECEIPT_CLOCK_CATCHUP_DEFERRED'])
+@pytest.mark.parametrize('event', ['B23_INGRESS_CALLBACK_SLOW', 'RECEIPT_CLOCK_CATCHUP_DEFERRED',
+    'POLICY_STEP_NATIVE_ZERO_RECEIPT_OBSERVER_WAIT', 'POLICY_STEP_DEADLINE_ARMED'])
 def test_safety_slow_queue_fail_closed_and_close(failure, event):
     entered, release = threading.Event(), threading.Event()
     def write(*_args, **_kwargs):
@@ -20470,7 +20471,7 @@ def test_safety_slow_queue_fail_closed_and_close(failure, event):
             raise ValueError('writer failed')
     sink = QueuedRunEvidence(NS(record=write, close=lambda: None), capacity=1)
     io = object.__new__(TrainingWorkerIO)
-    io._r01a_smoke = event == 'RECEIPT_CLOCK_CATCHUP_DEFERRED'
+    io._r01a_smoke = event != 'B23_INGRESS_CALLBACK_SLOW'
     io._emit_lock = threading.RLock()
     io._event_sink_owner, io._event_sink = sink, sink.record
     facts = {'topic':'/mecanum/safety_state', 'observed_ns':123}
@@ -20830,3 +20831,43 @@ def test_r01a_safety_raw_subscription_uses_scoped_cdr_snapshots(tmp_path, monkey
     assert len(decoded) == (2 if r01a else 0)
     assert ingress.safety_state == msg
     assert len([1 for event, _ in events if event == 'SAFETY_STATE_RECEIVED']) == 1
+
+
+@pytest.mark.parametrize('r01a', [True, False])
+def test_policy_alignment_diagnostics_queue_only_for_r01a(tmp_path, r01a):
+    io = object.__new__(TrainingWorkerIO)
+    io._emit_lock = threading.RLock()
+    io._r01a_smoke = r01a
+    sink = QueuedRunEvidence(RunEvidence(tmp_path, 'worker', run_id='offline', invocation_id='offline'))
+    io._event_sink_owner, io._event_sink = sink, sink.record
+    io.events = []
+    entered, done = threading.Event(), threading.Event()
+    errors = []
+    diagnostics = ['POLICY_STEP_NATIVE_ZERO_RECEIPT_OBSERVER_WAIT', 'POLICY_STEP_DEADLINE_ARMED']
+
+    def producer():
+        try:
+            entered.set()
+            for sequence, name in enumerate(diagnostics):
+                io._emit(name, {'sequence': sequence})
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=producer)
+    try:
+        with io._emit_lock:
+            thread.start()
+            assert entered.wait(1.)
+            completed_while_locked = done.wait(.3)
+        thread.join(2.)
+    finally:
+        thread.join(2.)
+        sink.close(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+    assert not errors and not thread.is_alive()
+    assert completed_while_locked is r01a
+    rows = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').open()]
+    selected = [(row['event'], row['facts']['sequence']) for row in rows if row['event'] in diagnostics]
+    assert selected == list(zip(diagnostics, range(2)))
+    assert io.events == []
