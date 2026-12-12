@@ -321,3 +321,21 @@ Từ base `ca40f97ebbd361a6ba0586c511b7ab04f4860e8e`, ba policy fixture độc l
 ### Mất receipt POLICY trên đường fixture tới gate
 
 Từ base `63ff7019897c77d2cb0d39c02008e6c584b9e5ce`, bỏ receipt POLICY đầu khỏi đường giả tới gate C++ trong khi Python ingress vẫn nhận; khi receipt key kế tiếp đến gate, `ConsumeNext` fault `final_publication_sequence_gap` và không B1 commit. Test kiểm key bị bỏ thực sự không được Enqueue, key sau đã Enqueue và gate fault. Đây là fault injection của transport fixture, không chứng minh mất DDS hoặc hành vi plugin runtime. Native probe cùng suite policy/replay **631 PASS**, XML SHA256 `a02b98fb8fcb3a1328563d38cbdfd9223bd1addd4680b85cf3bfb08c08a020cc`.
+
+### Oracle feasibility hẹp: một forced tick
+
+Từ base `9acf227b15527141dfcc2decda0d231786653c5c`, một fixture riêng định nghĩa trước scheduler ảo: forced tick tại 30 ms trước cutoff, physics 10 ms, Final delay 0/10/20 ms, native delay 0/1/2 tick; Final cùng thời điểm physics được xử lý trước physics, và pause kết thúc sau physics. Không có periodic Safety tick hoặc DDS backlog. Kỳ vọng xác định **trước khi chạy**: chỉ tổng delay bằng 0 cho phép direct check gặp witness trong cửa sổ; tám trường hợp còn lại rời cửa sổ ở lần poll kế và timeout trong horizon fixture. Đối chiếu `align_policy_step_launch_window` production: **9/9 PASS**, XML SHA256 `6ec063292f6e7f22d2c8918118d9d58056d494681dbdba86ed03d9bb3fbc91e0`. Test phải thất bại nếu cả chín bị từ chối.
+
+Đây chỉ chứng minh oracle trên một forced tick và horizon giả; không có C++ gate, BIND/application/B1 hoặc tick định kỳ. Không diễn giải 1/9 là tỉ lệ runtime và không dùng oracle này thay kỳ vọng độc lập của 270 lịch policy matrix.
+
+| Đối chứng M1 | Đã kiểm offline | Còn thiếu |
+|---|---|---|
+| A: thiếu application | Gate C++ Applied nhưng fixture bỏ status; không B1 | Chứng minh mất application hoặc cleanup qua plugin/transport thật |
+| B: ACK sau hủy | Gate C++ bind, fake inhibit trước fake future ACK; không POLICY/B1 | RPC/backend plugin và late completion thật |
+| C: zero bị thay | Closure production retry trước BIND; fixture có gate C++ | Các interleaving runtime và receipt thực |
+| D: writer chậm/đầy/lỗi | Producer fixture tiếp tục khi writer 0/5/25/100 ms; queue full/lỗi fail closed trong Python | Tích hợp gate C++ và cleanup production không stub cho các lỗi writer |
+| E: trễ một physics tick | Các nhánh ACK/admission/receipt/application trong fixture Python | Scheduler và gate C++ cho mọi biến thể, producer độc lập trong delay ACK |
+| F: sai identity/token/sequence | Gate C++ fault sai session/config/lifecycle/publisher/source/UUID/token/sequence; duplicate và mất receipt | Transport CDR/DDS/native plugin; token sau mọi race thực |
+| G: bốn ledger sai UUID/receipt/bỏ application | Checker fixture phát hiện sai; R09a fixture join từng step qua gate C++ | Verifier campaign production và dữ liệu runtime |
+
+R08 hiện mới một policy step non-R01a, chưa soak 30 seed; R09a multi-step goal dùng reset/observation0, physics, transport và ACK giả; diagnostic on/off qua executor thật chưa tích hợp. M1 chưa đủ oracle 270 hay evidence để đóng.
