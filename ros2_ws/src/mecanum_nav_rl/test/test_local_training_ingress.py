@@ -3588,7 +3588,7 @@ def test_measurements_reuses_committed_next_pair_while_ingress_lock_held(source)
     io.check = lambda **kwargs: None
     io.pause = asyncio.sleep
     io.fresh_reset_scan = lambda **kwargs: NS(stamp_ns=f.clock.ros, received_steady_ns=f.clock.steady)
-    io._reset_scan_clearance = lambda _pair: 1.0
+    io._reset_scan_clearance = lambda _pair, *, geometry_cache=None: 1.0
     events = []
     io.emit = lambda event, facts: events.append((event, facts))
     held, release = threading.Event(), threading.Event()
@@ -3647,7 +3647,7 @@ def test_measurements_finds_later_committed_pair_while_ingress_lock_held(source)
     io.check = lambda **kwargs: None
     io.pause = asyncio.sleep
     io.fresh_reset_scan = lambda **kwargs: NS(stamp_ns=f.clock.ros, received_steady_ns=f.clock.steady)
-    io._reset_scan_clearance = lambda _pair: 1.0
+    io._reset_scan_clearance = lambda _pair, *, geometry_cache=None: 1.0
     events = []
     io.emit = lambda event, facts: events.append((event, facts))
     held, release = threading.Event(), threading.Event()
@@ -3823,7 +3823,7 @@ def test_measurements_reuses_pair_after_successful_scan_while_lock_held(source):
     io.check = lambda **kwargs: None
     io.pause = asyncio.sleep
     io.fresh_reset_scan = lambda **kwargs: NS(stamp_ns=f.clock.ros, received_steady_ns=f.clock.steady)
-    io._reset_scan_clearance = lambda _pair: 1.0
+    io._reset_scan_clearance = lambda _pair, *, geometry_cache=None: 1.0
     events = []
     io.emit = lambda event, facts: events.append((event, facts))
     held, release = threading.Event(), threading.Event()
@@ -4149,3 +4149,90 @@ def test_r01a_w1_application_rechecks_receipt_evicted_between_acquires(source):
     f.ingress.lock = EvictAfterFirst()
     assert f.ingress.application_for_receipt(receipt, nonblocking=True) is None
     assert f.ingress.lock.releases == 2
+
+
+def test_r01a_clearance_geometry_cache_same_scan_and_rechecks(source, monkeypatch):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+    import rclpy.serialization as serialization
+    f = source
+    f.advance()
+    scan = LaserScan()
+    scan.header.frame_id, scan.header.stamp = 'lidar_frame', stamp(f.clock.ros)
+    scan.range_min, scan.range_max = .1, 8.
+    scan.angle_min, scan.angle_max = -math.pi, math.pi
+    scan.angle_increment = (scan.angle_max - scan.angle_min) / 499
+    scan.ranges = [2.] * 500
+    f.ingress.on_scan(scan)
+    io = TrainingWorkerIO.__new__(TrainingWorkerIO)
+    io.ingress = f.ingress
+    tf = NS(transform=NS(translation=NS(x=0., y=0., z=.14),
+        rotation=NS(x=0., y=0., z=0., w=1.)))
+    calls = []
+    io.safety = NS(_tf_buffer=NS(lookup_transform=lambda *_: calls.append(True) or tf))
+    io.asset = {'sensor': {'extrinsic_xyz_m': [0., 0., .14]}}
+    cache = {'entry': None, 'hit': False}
+    original = math.hypot
+    geometry_calls = []
+    decoded = []
+    deserialize = serialization.deserialize_message
+    def counted_decode(raw, message_type):
+        decoded.append(message_type)
+        return deserialize(raw, message_type)
+    monkeypatch.setattr(serialization, 'deserialize_message', counted_decode)
+    monkeypatch.setattr(math, 'hypot', lambda *args: geometry_calls.append(1) or original(*args))
+    first = io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+        _geometry_cache=cache)
+    second = io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+        _geometry_cache=cache)
+    assert first == second and cache['hit'] and len(geometry_calls) == 500
+    assert len(calls) == 2 and decoded == [LaserScan, LaserScan]
+    tf.transform.translation.x = .01
+    io.asset['sensor']['extrinsic_xyz_m'][0] = .01
+    io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+        _geometry_cache=cache)
+    assert not cache['hit'] and len(geometry_calls) == 1000
+    f.ingress.profile['robot_bounding_radius_m'] += .01
+    io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+        _geometry_cache=cache)
+    assert not cache['hit'] and len(geometry_calls) == 1500
+    f.advance()
+    scan.header.stamp = stamp(f.clock.ros)
+    f.ingress.on_scan(scan)
+    io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+        _geometry_cache=cache)
+    assert not cache['hit'] and len(geometry_calls) == 2000
+    f.ingress.reset_noise(2026102901)
+    with pytest.raises(RuntimeError, match='fresh post-barrier'):
+        io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+            _geometry_cache=cache)
+    f.advance()
+    scan.header.stamp = stamp(f.clock.ros)
+    f.ingress.on_scan(scan)
+    io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+        _geometry_cache=cache)
+    assert not cache['hit'] and len(geometry_calls) == 2500
+    life = copy.deepcopy(f.life)
+    life.sequence += 1
+    life.episode_generation += 1
+    f.ingress.bind_lifecycle(life)
+    with pytest.raises(RuntimeError, match='fresh post-barrier'):
+        io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+            _geometry_cache=cache)
+    f.advance()
+    scan.header.stamp = stamp(f.clock.ros)
+    f.ingress.on_scan(scan)
+    io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+        _geometry_cache=cache)
+    assert not cache['hit'] and len(geometry_calls) == 3000
+    with pytest.raises(RuntimeError, match='fresh post-barrier'):
+        io.scan_clearance(now_ros_ns=f.clock.ros + 1_000_000_000,
+            now_steady_ns=f.clock.steady + 1_000_000_000, _geometry_cache=cache)
+    io.safety._tf_buffer.lookup_transform = lambda *_: (_ for _ in ()).throw(RuntimeError('TF missing'))
+    with pytest.raises(RuntimeError, match='TF missing'):
+        io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+            _geometry_cache=cache)
+    tf.transform.rotation.x = .1
+    io.safety._tf_buffer.lookup_transform = lambda *_: tf
+    with pytest.raises(RuntimeError, match='transform differs'):
+        io.scan_clearance(now_ros_ns=f.clock.ros, now_steady_ns=f.clock.steady,
+            _geometry_cache=cache)

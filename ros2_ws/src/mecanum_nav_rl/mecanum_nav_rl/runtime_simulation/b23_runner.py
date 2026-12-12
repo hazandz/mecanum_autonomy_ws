@@ -11022,11 +11022,13 @@ class TrainingWorkerIO:
             scans = ingress_scan_snapshot(self.ingress)
         return select(scans, barrier)
 
-    def scan_clearance(self, *, now_ros_ns, now_steady_ns, _scan_probe=None):
+    def scan_clearance(self, *, now_ros_ns, now_steady_ns, _scan_probe=None, _geometry_cache=None):
         from sensor_msgs.msg import LaserScan
         from rclpy.serialization import deserialize_message
         from rclpy.time import Time
         from mecanum_nav_rl.simulation.local_training_io import validate_dual_clock_freshness
+        if _geometry_cache is not None:
+            _geometry_cache['hit'] = False
         if _scan_probe is not None:
             _scan_split_mark(_scan_probe, 'fresh_started')
         if _scan_probe is None:
@@ -11063,15 +11065,37 @@ class TrainingWorkerIO:
         if _scan_probe is not None:
             _scan_split_mark(_scan_probe, 'tf_validated')
             _scan_split_mark(_scan_probe, 'geometry_started')
+        view = None
+        geometry_key = None
+        if _geometry_cache is not None:
+            from mecanum_nav_rl.runtime_simulation.local_training_ingress import ResetScanView
+            view = getattr(self.ingress, '_reset_scan_view', None)
+            values = (t.x, t.y, t.z, q.x, q.y, q.z, q.w,
+                self.ingress.profile['robot_bounding_radius_m'])
+            if (isinstance(view, ResetScanView) and view.lifecycle_identity is not None
+                    and type(saved.message_bytes) is bytes and all(math.isfinite(v) for v in values)
+                    and any(sample is saved for _, sample in view.entries)):
+                geometry_key = (saved.message_bytes, values)
+                entry = _geometry_cache.get('entry')
+                if (entry is not None and entry[0] is view and entry[1] is saved
+                        and entry[2] == geometry_key
+                        and self.ingress.is_reset_scan_view_current(view)):
+                    _geometry_cache['hit'] = True
+                    if _scan_probe is not None:
+                        _scan_split_mark(_scan_probe, 'geometry_completed')
+                    return entry[3]
         points = ((t.x + (scan.range_max if value == math.inf else value) * math.cos(scan.angle_min + i * scan.angle_increment),
                    t.y + (scan.range_max if value == math.inf else value) * math.sin(scan.angle_min + i * scan.angle_increment))
                   for i, value in enumerate(scan.ranges))
         result = min(math.hypot(x, y) for x, y in points) - self.ingress.profile['robot_bounding_radius_m']
+        if (_geometry_cache is not None and geometry_key is not None and math.isfinite(result)
+                and self.ingress.is_reset_scan_view_current(view)):
+            _geometry_cache['entry'] = (view, saved, geometry_key, result)
         if _scan_probe is not None:
             _scan_split_mark(_scan_probe, 'geometry_completed')
         return result
 
-    def _reset_scan_clearance(self, pair):
+    def _reset_scan_clearance(self, pair, *, geometry_cache=None):
         """Đo giai đoạn scan chỉ trong cửa sổ probe của reset đầu."""
         scan_probe = None
         if getattr(self, '_lock_attribution', False):
@@ -11088,14 +11112,18 @@ class TrainingWorkerIO:
             except Exception:
                 self._scan_split_dropped += 1
         if scan_probe is None:
-            clearance = self.scan_clearance(now_ros_ns=self.ros_now(), now_steady_ns=self.now())
+            if geometry_cache is None:
+                clearance = self.scan_clearance(now_ros_ns=self.ros_now(), now_steady_ns=self.now())
+            else:
+                clearance = self.scan_clearance(now_ros_ns=self.ros_now(), now_steady_ns=self.now(),
+                    _geometry_cache=geometry_cache)
         else:
             _scan_split_mark(scan_probe, 'clocks_started')
             try:
                 scan_ros_now, scan_steady_now = self.ros_now(), self.now()
                 _scan_split_mark(scan_probe, 'clocks_completed')
                 clearance = self.scan_clearance(now_ros_ns=scan_ros_now, now_steady_ns=scan_steady_now,
-                    _scan_probe=scan_probe)
+                    _scan_probe=scan_probe, **({'_geometry_cache':geometry_cache} if geometry_cache is not None else {}))
                 scan_probe['success'] = True
             finally:
                 _scan_split_mark(scan_probe, 'clearance_finished')
@@ -11137,6 +11165,7 @@ class TrainingWorkerIO:
             'steady_ns': self.now(),
         })
         previous_yield_ns = None
+        geometry_cache = {'entry':None, 'hit':False} if getattr(self, '_r01a_smoke', False) else None
         snapshot_profile = {}
         cached_pair = None
         def next_pair():
@@ -11207,7 +11236,8 @@ class TrainingWorkerIO:
             pose, twist = oracle.pose.pose, oracle.twist.twist
             roll, pitch, yaw = quaternion_rpy(pose.orientation)
             decode_completed_ns = self.now()
-            clearance = self._reset_scan_clearance(pair)
+            clearance = (self._reset_scan_clearance(pair, geometry_cache=geometry_cache)
+                if geometry_cache is not None else self._reset_scan_clearance(pair))
             clearance_completed_ns = self.now()
             sample = ResetMeasurement(pair.iteration, pair.stamp_ns, pose.position.x, pose.position.y,
                 pose.position.z, roll, pitch, yaw, (twist.linear.x, twist.linear.y, twist.linear.z),
@@ -11238,6 +11268,7 @@ class TrainingWorkerIO:
                 'previous_yield_ns':previous_yield_ns, 'join_started_ns':join_started_ns,
                 **({'reused_snapshot_pair':snapshot_profile.get('cached_pair', False),
                     'reused_published_pair':snapshot_profile.get('published_pair', False),
+                    'reused_scan_geometry':geometry_cache['hit'],
                     'snapshot_busy_polls':snapshot_profile.get('busy_polls', 0)}
                    if getattr(self, '_r01a_smoke', False) else {}),
                 'pair_selected_ns':snapshot_profile.get('selected_ns'),
