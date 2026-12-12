@@ -170,6 +170,18 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                                 rotation=NS(x=0., y=0., z=0., w=1.)))
     b1 = LocalTrainingB1Adapter(f.ingress, artifact, asset, scan_transform=lambda:transform,
                                 emit=worker_emit)
+    injected_noisy_skew = []
+    if scenario == 'native_gate_noisy_stamp_skew':
+        from dataclasses import replace
+        original_noise_accept = f.ingress.noise_port.accept_ground_truth
+        def skew_noise(sample):
+            result = original_noise_accept(sample)
+            if b1.lifecycle.snapshot.step_in_progress and not injected_noisy_skew:
+                injected_noisy_skew.append((sample.stamp_ns, result.snapshot.timestamp_ns + 1))
+                result = replace(result, snapshot=replace(
+                    result.snapshot, timestamp_ns=result.snapshot.timestamp_ns + 1))
+            return result
+        f.ingress.noise_port.accept_ground_truth = skew_noise
     b1.begin_reset()
     anchor_one = f.receipt(1)
     f.ingress.on_receipt(anchor_one)
@@ -260,6 +272,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     injected_physics_gap = []
     injected_unhealthy_contact = []
     injected_contact_pulse = []
+    dropped_scans = []
     next_scan = [(f.clock.ros // 100_000_000 + 1) * 100_000_000]
     next_lifecycle = [f.clock.ros + 200_000_000]
     admission_times, receipt_times, application_times = [], {}, {}
@@ -588,8 +601,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             next_scan[0] += 100_000_000
             fresh_scan = copy.deepcopy(scan)
             fresh_scan.header.stamp = ing.stamp(f.clock.ros)
-            f.ingress.on_scan(fresh_scan)
-            adapter.on_scan(fresh_scan)
+            if scenario == 'native_gate_missing_scan' and b1.lifecycle.snapshot.step_in_progress:
+                dropped_scans.append(f.clock.ros)
+            else:
+                f.ingress.on_scan(fresh_scan)
+                adapter.on_scan(fresh_scan)
         adapter.tick()
         await asyncio.sleep(0)
     io.pause = pause
@@ -675,7 +691,13 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
-            if scenario in ('native_gate_contact_unhealthy', 'native_gate_contact_pulse'):
+            if scenario == 'native_gate_noisy_stamp_skew':
+                assert type(raised.value) is ValueError
+                assert str(raised.value) == 'future timestamps are invalid'
+            elif scenario == 'native_gate_missing_scan':
+                assert type(raised.value) is TimeoutError
+                assert str(raised.value) == 'POLICY step missing facts before deadline: None'
+            elif scenario in ('native_gate_contact_unhealthy', 'native_gate_contact_pulse'):
                 assert type(raised.value) is TimeoutError
                 assert str(raised.value) == 'exact POLICY receipt or pinned publisher cutoff evidence: deadline expired'
             elif scenario == 'native_gate_physics_gap':
@@ -839,6 +861,17 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'bind' and row[3] for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
         assert not any(row[0] == 'admit' and row[4] for row in native_gate.trace)
+    if scenario == 'native_gate_noisy_stamp_skew':
+        assert len(injected_noisy_skew) == 1
+        assert injected_noisy_skew[0][1] == injected_noisy_skew[0][0] + 1
+        assert any(row[0] == 'bind' and row[3] for row in native_gate.trace)
+        assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
+    if scenario == 'native_gate_missing_scan':
+        assert dropped_scans and not any(stamp in f.ingress.scans for stamp in dropped_scans)
+        policy_keys = {row[2] for row in native_gate.trace
+                       if row[0] == 'enqueue' and row[3] == 1 and row[5]}
+        assert any(row[0] == 'consume' and row[2] == 3 and row[3] in policy_keys
+                   for row in native_gate.trace)
     if scenario == 'native_gate_contact_pulse':
         assert len(injected_contact_pulse) == 1
         iteration, _injected_ns = injected_contact_pulse[0]
