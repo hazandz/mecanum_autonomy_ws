@@ -1,0 +1,334 @@
+"""M1: một lịch policy_step production với transport và đồng hồ giả.
+
+Các record trong thư mục pytest là dữ liệu kiểm thử, không là evidence runtime.
+"""
+import asyncio
+import copy
+import importlib.util
+import json
+import threading
+
+import pytest
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+from rclpy.serialization import deserialize_message, serialize_message
+from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt, SimulationContactState
+from mecanum_nav_rl.runtime_simulation.b23_runner import (
+    FinalPublicationView, RunEvidence, TrainingWorkerIO,
+)
+from mecanum_nav_rl.runtime_simulation.local_training_coordinator import (
+    BackendControlAck, BackendControlSession, BackendSessionIdentity,
+    LocalTrainingB1Adapter,
+)
+from mecanum_nav_rl.runtime_simulation.local_training_ports import LocalTrainingBackendControlPort
+from mecanum_nav_rl.runtime_safety import final_twist_publisher_node as final_module
+from mecanum_nav_rl.runtime_safety.safety_supervisor_node import LocalTrainingSafetyAdapter
+from mecanum_nav_rl.tasks.scenario_artifact import ScenarioArtifactLoader
+from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
+
+
+def _load(name, filename):
+    path = Path(__file__).resolve().parent / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _check_fixture_books(books, *, run_id, invocation):
+    """Kiểm join fixture; không thay verifier campaign hoặc ReceiptGate C++."""
+    issued = books['policy_adapter_issued']
+    committed = books['b1_transition_committed']
+    assert len(issued) == len(committed) == 1
+    for name, rows in books.items():
+        for row in rows:
+            assert row['event'] == name and row['run_id'] == run_id
+            assert row['invocation_id'] == invocation
+            assert row['role'] == ('final' if name == 'policy_final_published' else 'worker')
+    issue, commit = issued[0], committed[0]
+    token = issue['facts']['transition_id']
+    assert token and token == commit['facts']['transition_id']
+    publisher, sequence = map(int, commit['facts']['receipt_key'].split(':'))
+    finals = [row for row in books['policy_final_published']
+              if row['facts']['publish_sequence'] == sequence]
+    applied = [row for row in books['policy_backend_applied']
+               if row['facts']['publish_sequence'] == sequence]
+    assert len(finals) == len(applied) == 1
+    final, application = finals[0], applied[0]
+    assert final['facts']['publisher_instance_id'] == publisher == application['facts']['publisher_instance_id']
+    assert final['facts']['transition_id'] == application['facts']['transition_id'] == token
+    assert issue['facts']['identity'] == final['facts']['identity'] == application['facts']['identity']
+    assert issue['facts']['source_instance_id'] == final['facts']['source_instance_id'] == application['facts']['source_instance_id']
+    assert issue['facts']['sequence'] == final['facts']['source_sequence'] == application['facts']['source_sequence']
+    assert issue['facts']['step_index'] == final['facts']['step_index'] == application['facts']['step_index'] == commit['facts']['step_index']
+    receipt = deserialize_message(bytes.fromhex(final['facts']['receipt_cdr_hex']), FinalIssuedCommandReceipt)
+    status = deserialize_message(bytes.fromhex(application['facts']['status_cdr_hex']), SimulationContactState)
+    assert receipt.final_publisher_instance_id == status.applied_final_publisher_instance_id == publisher
+    assert receipt.final_publish_sequence == status.applied_final_publish_sequence == sequence
+    assert receipt.transition_id == token and status.applied_receipt_valid
+    assert status.session_id == 'b23-test' and status.config_hash == 'a'*64
+    assert (status.episode_generation, status.reset_epoch, status.runtime_generation) == tuple(issue['facts']['identity'])
+    assert application['facts']['status_received_ns'] >= final['facts']['receipt_publish_started_steady_ns']
+    assert issue['collected_ns'] <= final['collected_ns'] <= application['collected_ns'] <= commit['collected_ns']
+    return token, publisher, sequence
+
+
+@pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity'])
+def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario):
+    """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
+    ing = _load('m1_policy_ingress_fixture', 'test_local_training_ingress.py')
+    safety = _load('m1_policy_safety_fixture', 'test_local_training_safety.py')
+    runner = _load('m1_policy_worker_fixture', 'test_b23_runner.py')
+    controls = _load('m1_policy_control_fixture', 'test_local_training_coordinator.py')
+    f = ing.source.__wrapped__()
+    s = safety.local_adapter.__wrapped__()
+    run_id, invocation = 'M1-FIXTURE', 'fixture-1'
+    worker_evidence = RunEvidence(tmp_path, 'worker', run_id=run_id, invocation_id=invocation)
+    final_evidence = RunEvidence(tmp_path, 'final', run_id=run_id, invocation_id=invocation)
+    def worker_emit(name, facts):
+        worker_evidence.record(name, facts, collected_ns=f.clock.steady)
+    def final_emit(name, facts):
+        final_evidence.record(name, facts, collected_ns=f.clock.steady)
+    f.ingress.emit = worker_emit
+    root = Path(__file__).resolve().parents[4]
+    asset = json.loads((root/'artifacts/simulation/roadmap_b_b2/asset_manifest.json').read_text())
+    artifact = ScenarioArtifactLoader(expected_gazebo_world_name=asset['world_id'],
+        expected_world_file_sha256=asset['world_file_sha256']).load(
+            (root/'ros2_ws/src/mecanum_nav_rl/scenarios/local_training/B2_SOAK_V1.json').read_text())
+    transform = NS(transform=NS(translation=NS(x=-.031765, y=0., z=.14),
+                                rotation=NS(x=0., y=0., z=0., w=1.)))
+    b1 = LocalTrainingB1Adapter(f.ingress, artifact, asset, scan_transform=lambda:transform,
+                                emit=worker_emit)
+    b1.begin_reset()
+    f.ingress.on_receipt(f.receipt(1))
+    f.advance()
+    f.ingress.on_ground_truth(f.gt())
+    initial_status = f.backend(iteration=1, sequence=1)
+    initial_status.applied_receipt_valid = True
+    initial_status.applied_final_publisher_instance_id = 55
+    initial_status.applied_final_publish_sequence = 1
+    initial_status.applied_physics_iteration = 1
+    initial_status.applied_sim_stamp = ing.stamp(f.clock.ros)
+    f.ingress.on_backend(initial_status)
+    scan = copy.deepcopy(s.scan)
+    scan.header.stamp = ing.stamp(f.clock.ros)
+    f.ingress.on_scan(scan)
+    reset_cutoff = f.clock.ros
+    f.advance()
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.on_backend(f.backend(iteration=2, sequence=2))
+    f.ingress.on_receipt(f.receipt(2))
+    _, selected = b1.commit_observation0(reset_cutoff)
+    pending_ack = f.ack(Control.Request.OP_CONFIRM_OBSERVATION0)
+    request = pending_ack.request
+    request.observation0_cutoff = ing.stamp(reset_cutoff)
+    request.selected_zero_final_publish_sequence = selected.receipt.final_publish_sequence
+    request.adjacent_boundary_final_publish_sequence = selected.adjacent_receipt.final_publish_sequence
+    f.ingress.confirm_observation0(BackendControlAck(serialize_message(request),
+        pending_ack.response_bytes, pending_ack.observed_steady_ns))
+
+    s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
+    adapter = LocalTrainingSafetyAdapter(s.node, s.adapter.context,
+        now_steady_ns=lambda:s.clock.steady, emit=worker_emit)
+    f.life.header.stamp = ing.stamp(f.clock.ros)
+    adapter.on_lifecycle(f.life)
+    adapter.set_policy_hold(True)
+    scan.header.stamp = ing.stamp(f.clock.ros)
+    adapter.on_scan(scan)
+    f.ingress.bind_safety_publisher_gid(bytes(range(24)))
+    def state_pub(msg):
+        f.ingress.register_safety_publication(msg, source_instance_id=44)
+        f.ingress.on_safety_state(msg)
+    s.node._state_pub.publish = state_pub
+
+    io, _ = runner.worker()
+    io.ingress, io.safety = f.ingress, NS(local_training=adapter)
+    io.now, io.ros_now = lambda:f.clock.steady, lambda:f.clock.ros
+    io.deadline_ns = f.clock.steady + 2_000_000_000
+    native_path = tmp_path/'native-events.jsonl'
+    native_path.touch()
+    io.descriptor = {'run_root':str(tmp_path), 'run_id':run_id, 'invocation_id':invocation,
+        'session_id':'b23-test', 'config_hash':'a'*64, 'backend_instance_id':22,
+        'coordinator_ingress_instance_id':11, 'server_leader_pid':999,
+        'native_events_path':str(native_path)}
+    io.document = {'training':{'local_training':{'max_vx_mps':.25,
+        'max_vy_mps':.2, 'max_wz_radps':.8}}}
+    io.policy_source_id, io.safe_stop_source_id = 33, 44
+    io._final_events_offset, io._final_events_partial = 0, b''
+    io._final_policy_deferral_events, io._final_policy_publication_events = [], []
+    io._native_offset, io._native_partial, io._native_input_watermark = 0, b'', 0
+    io._accepted_policy_event_keys = set()
+    io._r01a_smoke = True
+    io._event_sink, io._emit_lock, io.events = worker_emit, threading.RLock(), []
+    io.emit = io._emit
+    io.final = FinalPublicationView(55)
+    io.final.ingress = f.ingress
+    pending_receipts, published_receipts, request_times = [], [], []
+    admission_times, receipt_times, application_times = [], {}, {}
+    fake_binding = {'token':None, 'bind_started_ns':None, 'transition_id':None}
+    def native_row(kind, fields):
+        row = {'kind':kind, 'fields':fields, 'run_id':run_id,
+               'invocation_id':invocation, 'server_leader_pid':999}
+        with native_path.open('a') as stream:
+            stream.write(json.dumps(row)+'\n')
+    def safety_input(msg):
+        assert msg.session_id == 'b23-test' and msg.config_hash == 'a'*64
+        assert msg.ingress_instance_id == 11
+        if msg.admission_state == msg.ADMISSION_POLICY_OPEN:
+            assert fake_binding['token'] is not None
+            assert bytes(msg.admission_token) == fake_binding['token']
+            admission_times.append(f.clock.steady)
+        adapter.on_safety_input(msg)
+        native_row('B23_SAFETY_INPUT_OBSERVED', {'session':'b23-test',
+            'backend':'22','ingress':'11','sample':str(msg.sample_sequence)})
+    f.ingress.publish = safety_input
+    def receipt_pub(receipt):
+        published_receipts.append(copy.deepcopy(receipt))
+        receipt_times[receipt.final_publish_sequence] = f.clock.steady
+        f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
+        pending_receipts.append((copy.deepcopy(receipt), f.clock.steady))
+        if receipt.source == receipt.SOURCE_SAFE_STOP:
+            native_row('B23_SAFE_STOP_RECEIPT_INGRESS', {
+                'publisher':str(receipt.final_publisher_instance_id),
+                'key':str(receipt.final_publish_sequence),
+                'source_sequence':str(receipt.sequence),
+                'stamp_ns':str((receipt.header.stamp.sec*1_000_000_000 + receipt.header.stamp.nanosec)),
+                'receive_ns':str(f.clock.steady)})
+    final_node = NS(_local_training=True, _local_admitted=True, _session_id='b23-test',
+        _policy_source=33, _safe_stop_source=44, _identity=f.life,
+        _identity_received_ns=f.clock.steady, _final_publish_sequence=2,
+        _publisher_instance_id=55, _scan_period_ns=100_000_000, _physics_step_ns=10_000_000,
+        _cmd_pub=NS(publish=lambda _:None), _receipt_pub=NS(publish=receipt_pub),
+        _emit=final_emit,
+        get_clock=lambda:NS(now=lambda:NS(nanoseconds=f.clock.ros, to_msg=lambda:ing.stamp(f.clock.ros))),
+        get_logger=lambda:NS(error=lambda error:None))
+    monkeypatch.setattr(final_module, 'time', NS(monotonic_ns=lambda:f.clock.steady))
+    s.node._accepted_pub.publish = lambda msg: final_module.FinalTwistPublisherNode._on_accepted(final_node, msg)
+    adapter.emit = io.emit
+    def respond(req, _count):
+        assert req.schema_version == req.SCHEMA_VERSION
+        assert req.session_id == 'b23-test' and req.config_hash == 'a'*64
+        assert req.expected_backend_instance_id == 22 and req.coordinator_ingress_instance_id == 11
+        assert req.operation in (req.OP_BIND_PENDING_STEP, req.OP_INHIBIT)
+        if req.operation == req.OP_BIND_PENDING_STEP:
+            assert req.pending_step_index == req.pending_source_sequence == 1
+            assert req.pending_transition_id == b1.lifecycle.snapshot.active_transition_identity.transition_id
+            request_times.append(f.clock.steady)
+            fake_binding['bind_started_ns'] = f.clock.steady
+            fake_binding['transition_id'] = req.pending_transition_id
+        f.advance(10_000_000)
+        s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
+        out = Control.Response()
+        out.schema_version, out.backend_instance_id = out.RESPONSE_SCHEMA_VERSION, (23 if scenario == 'wrong_ack_identity' and req.operation == req.OP_BIND_PENDING_STEP else 22)
+        out.request_sequence, out.result, out.reason_code = req.request_sequence, out.RESULT_APPLIED, out.REASON_NONE
+        out.binding_revision = out.applied_binding_revision = req.expected_binding_revision + 1
+        out.applied_physics_iteration = max(1, f.ingress._last_join_iteration)
+        out.applied_sim_stamp = ing.stamp(f.clock.ros)
+        if req.operation == req.OP_BIND_PENDING_STEP:
+            out.pending_admission_token = [7]*16
+            fake_binding['token'] = bytes(out.pending_admission_token)
+        else:
+            fake_binding['token'] = None
+        return out
+    client = controls.Client(respond)
+    io.control = BackendControlSession(LocalTrainingBackendControlPort(client),
+        BackendSessionIdentity('b23-test','a'*64,'b'*64,11,22),
+        emit=worker_emit, now_ns=io.now, pause=lambda seconds:pause(seconds))
+    io.policy_publisher = NS(publish=adapter.on_command)
+    async def pause(seconds):
+        f.advance(max(10_000_000, round(seconds*1e9)))
+        s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
+        life = copy.deepcopy(f.life)
+        life.header.stamp = ing.stamp(f.clock.ros)
+        adapter.on_lifecycle(life)
+        iteration = f.ingress._last_join_iteration + 1
+        f.ingress.on_ground_truth(f.gt())
+        status = f.backend(iteration=iteration, sequence=iteration)
+        if pending_receipts:
+            receipt, received_ns = pending_receipts.pop(0)
+            if (receipt.source == receipt.SOURCE_SAFE_STOP
+                    and fake_binding['bind_started_ns'] is not None
+                    and received_ns > fake_binding['bind_started_ns']):
+                fake_binding['token'] = None
+            if receipt.source == receipt.SOURCE_POLICY:
+                assert fake_binding['token'] is not None
+                assert receipt.transition_id == fake_binding['transition_id']
+                assert receipt.source_instance_id == 33 and receipt.sequence == 1
+            if not (scenario == 'missing_application' and receipt.source == receipt.SOURCE_POLICY):
+                status.applied_receipt_valid = True
+                status.applied_final_publisher_instance_id = receipt.final_publisher_instance_id
+                status.applied_final_publish_sequence = receipt.final_publish_sequence
+                status.applied_physics_iteration = iteration
+                status.applied_sim_stamp = ing.stamp(f.clock.ros)
+                application_times[receipt.final_publish_sequence] = f.clock.steady
+        f.ingress.on_backend(status)
+        adapter.on_backend(status)
+        if f.clock.ros % 100_000_000 == 0:
+            fresh_scan = copy.deepcopy(scan)
+            fresh_scan.header.stamp = ing.stamp(f.clock.ros)
+            f.ingress.on_scan(fresh_scan)
+            adapter.on_scan(fresh_scan)
+        adapter.tick()
+        await asyncio.sleep(0)
+    io.pause = pause
+    async def exercise():
+        try:
+            return await io.policy_step(b1, (0., .4, 0.))
+        finally:
+            adapter.set_policy_hold(True)
+            f.ingress.inhibit()
+            if b1.lifecycle.snapshot.step_in_progress:
+                b1.lifecycle.abort_step('M1 fixture cleanup')
+            await io.control.inhibit(deadline_ns=io.now()+1_000_000_000)
+            io.control.cancel_pending_calls()
+    try:
+        if scenario == 'normal':
+            result = asyncio.run(exercise())
+        else:
+            with pytest.raises((RuntimeError, TimeoutError)) as raised:
+                asyncio.run(exercise())
+            print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
+            if scenario == 'missing_application':
+                assert isinstance(raised.value, TimeoutError)
+                assert 'POLICY step missing facts before deadline' in str(raised.value)
+            else:
+                assert 'backend ACK identity/schema mismatch' in str(raised.value)
+    finally:
+        worker_evidence.close()
+        final_evidence.close()
+    if scenario != 'normal':
+        assert not (tmp_path/'b1_transition_committed.jsonl').exists()
+        assert not b1.lifecycle.snapshot.step_in_progress
+        assert not io.control.owned_calls and fake_binding['token'] is None
+        return
+    books = {}
+    for name in ('policy_adapter_issued','policy_final_published',
+                 'policy_backend_applied','b1_transition_committed'):
+        books[name] = [json.loads(line) for line in (tmp_path/(name+'.jsonl')).read_text().splitlines()]
+    transition_id, publisher, sequence = _check_fixture_books(
+        books, run_id=run_id, invocation=invocation)
+    assert transition_id == result.transition_identity.transition_id
+    rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').read_text().splitlines()]
+    request_row = next(row for row in rows if row['event'] == 'CONTROL_REQUEST')
+    ack_row = next(row for row in rows if row['event'] == 'ACK_OBSERVED')
+    assert request_row['facts']['operation'] == Control.Request.OP_BIND_PENDING_STEP
+    assert request_row['facts']['started_ns'] == request_times[0]
+    assert request_times[0] < ack_row['facts']['observed_ns']
+    assert request_row['collected_ns'] < ack_row['collected_ns']
+    assert admission_times and ack_row['facts']['observed_ns'] <= admission_times[0]
+    assert publisher == 55
+    assert any(receipt.final_publish_sequence == sequence and receipt.transition_id == transition_id
+               for receipt in published_receipts)
+    assert admission_times[0] <= receipt_times[sequence]
+    assert application_times[sequence] - receipt_times[sequence] >= 10_000_000
+    assert not io.control.owned_calls
+    wrong_uuid = copy.deepcopy(books)
+    next(row for row in wrong_uuid['policy_backend_applied']
+         if row['facts']['publish_sequence'] == sequence)['facts']['transition_id'] = 'wrong-uuid'
+    with pytest.raises(AssertionError):
+        _check_fixture_books(wrong_uuid, run_id=run_id, invocation=invocation)
+    wrong_receipt = copy.deepcopy(books)
+    wrong_receipt['b1_transition_committed'][0]['facts']['receipt_key'] = '55:999999'
+    with pytest.raises(AssertionError):
+        _check_fixture_books(wrong_receipt, run_id=run_id, invocation=invocation)
