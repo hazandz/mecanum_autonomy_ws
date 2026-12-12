@@ -298,6 +298,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     pending_native = []
     pending_backend = []
     split_backend = os.environ.get('M1_BACKEND_SPLIT') == '1'
+    ack_delay_ticks = int(os.environ.get('M1_ACK_DELAY_TICKS', '1'))
+    assert ack_delay_ticks in (1, 2)
     use_native = os.environ.get('M1_NATIVE_GATE') == '1'
     assert not use_native or split_backend
     native_gate = (_load('m1_native_gate', 'b23_m1_native_gate_helper.py').NativeGate()
@@ -698,7 +700,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 request_times.append(f.clock.steady)
                 fake_binding['bind_started_ns'] = f.clock.steady
             future = DeferredFuture(None)
-            pending_rpc.append((f.clock.steady + 10_000_000, request, future, len(self.raw)))
+            pending_rpc.append((f.clock.steady + ack_delay_ticks * 10_000_000,
+                                request, future, len(self.raw)))
             return future
     client = MatrixClient(respond) if scenario.startswith('mx_') else (DeferredClient(respond) if scenario == 'early_bind_cancel_late_ack' else controls.Client(respond))
     outer_task = []
@@ -1147,6 +1150,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     assert request_row['facts']['operation'] == Control.Request.OP_BIND_PENDING_STEP
     assert request_row['facts']['started_ns'] == request_times[0]
     assert request_times[0] < ack_row['facts']['observed_ns']
+    if native_gate and split_backend and ack_delay_ticks == 2:
+        assert ack_row['facts']['observed_ns'] - request_times[0] >= 20_000_000
+        assert any(row['event'] == 'PHYSICS_PAIR'
+                   and request_times[0] < row['collected_ns'] < ack_row['facts']['observed_ns']
+                   for row in rows)
     if scenario == 'ack_delay_one_tick':
         assert ack_row['facts']['observed_ns'] - request_times[0] == 20_000_000
     assert request_row['collected_ns'] < ack_row['collected_ns']

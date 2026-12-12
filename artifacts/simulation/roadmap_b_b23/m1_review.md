@@ -389,3 +389,7 @@ Tại source `8033efdd806d39464f265b19bde129a67b0c0598`, chạy lại `mx_0_0_-1
 ### Receipt Python trễ một tick, C++ gate nhận trước
 
 Từ base `e7f4f4272231da03162224c84e4143ee8c086a24`, fixture đưa POLICY receipt vào C++ gate ngay khi Final phát, nhưng trì hoãn giao bản receipt cho Python ingress 10.000.001 ns. Gate sau đó trả Applied cùng key; `policy_step` kết thúc timeout do joined lifecycle freshness và không B1 commit. Test kiểm thứ tự Enqueue, callback trễ và gate Applied, với cleanup fixture như trước. Đây là vận chuyển giả, không chứng minh DDS hay độ trễ thực. Native probe + policy fixture **74 PASS**, XML SHA256 `d438529c7fac2156b520dcd6d5f89aa58abc52806a1e817ff1aa4efb5e992045`.
+
+### ACK trễ một physics tick với producer tiếp tục
+
+Từ base `e9344a7ad280af26186b85fb190f939c2ba1da2b`, dùng matrix causal + gate C++ với cùng lịch `mx_0_0_-10_-10`, chỉ đổi delay RPC/ACK giả từ một sang hai physics tick qua `M1_ACK_DELAY_TICKS` (mặc định 1). Request→ACK lần lượt đúng 10 và 20 ms theo clock fixture; ở lượt 20 ms có Physics pair giữa request và ACK, chứng minh producer fixture tiếp tục thay vì bị dừng. Cả hai B1 commit cùng transition ID và receipt key, bốn ledger được checker fixture đối chiếu. Gate bind tại thời điểm fake service xử lý, ACK/RPC/physics/transport không phải runtime. Đây là một cặp lịch, không suy tất cả phase hay đổi oracle 270. Pair và ba kiểm matrix đại diện **4 PASS**, XML SHA256 `cebf9f1c0725d7644bdd6d318c8e414c3aa830299f9408d0dc388a67bb74805d`.
