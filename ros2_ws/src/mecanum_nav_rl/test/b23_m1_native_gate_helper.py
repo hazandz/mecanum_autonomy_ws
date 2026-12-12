@@ -53,7 +53,8 @@ class NativeGate:
             msg.reset_epoch, msg.runtime_generation, stamp, now, msg.step_index,
             msg.transition_id.encode(), t.linear.x, t.linear.y, t.linear.z,
             t.angular.x, t.angular.y, t.angular.z)
-        self.trace.append(('enqueue', now, msg.final_publish_sequence, msg.source, msg.sequence, okay))
+        self.trace.append(('enqueue', now, msg.final_publish_sequence, msg.source, msg.sequence, okay,
+                           msg.final_publisher_instance_id, stamp))
         return okay
     def consume(self, ros, steady):
         key = C.c_uint64()

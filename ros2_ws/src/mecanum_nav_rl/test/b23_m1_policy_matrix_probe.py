@@ -244,6 +244,34 @@ def _check_one_timeout_clock_trace(trace, forced):
     assert 100_000_000 - trace[yield_index][2] % 100_000_000 == 20_000_000
 
 
+
+def _check_native_ingress_after_enqueue(native_rows, native_trace):
+    """Native witness không thể có trước Enqueue gate thành công cùng key."""
+    enqueued = {(str(row[6]), str(row[2]), str(row[4]), str(row[7])): row[1]
+                for row in native_trace if row[0] == 'enqueue' and row[5]}
+    for row in native_rows:
+        if row.get('kind') != 'B23_SAFE_STOP_RECEIPT_INGRESS':
+            continue
+        fields = row['fields']
+        key = (fields['publisher'], fields['key'], fields['source_sequence'], fields['stamp_ns'])
+        assert key in enqueued
+        assert enqueued[key] <= int(fields['receive_ns'])
+
+
+def test_native_witness_must_follow_gate_enqueue():
+    trace = [('enqueue', 101, 7, 4, 3, 1, 55, 970)]
+    row = {'kind': 'B23_SAFE_STOP_RECEIPT_INGRESS', 'fields': {
+        'publisher': '55', 'key': '7', 'source_sequence': '3',
+        'stamp_ns': '970', 'receive_ns': '101'}}
+    _check_native_ingress_after_enqueue([row], trace)
+    old_order = copy.deepcopy(row)
+    old_order['fields']['receive_ns'] = '100'
+    with pytest.raises(AssertionError):
+        _check_native_ingress_after_enqueue([old_order], trace)
+    with pytest.raises(AssertionError):
+        _check_native_ingress_after_enqueue([row], [])
+
+
 def _fixture_safe_stop_revokes_pending(*, native_receive_ns, bound_ns):
     """Mô hình ranh giới ReceiptGate: đến sau bind mới revoke pending."""
     return bound_ns is not None and native_receive_ns > bound_ns
@@ -500,10 +528,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     delayed_receive_times = {}
     invalidation_journal, pending_rejections = [], []
     fake_binding = {'token':None, 'bind_started_ns':None, 'bound_ns':None, 'inhibited':False, 'transition_id':None}
-    def native_row(kind, fields):
+    def native_row(kind, fields, *, gate_arrival=False):
+        if native_gate and kind == 'B23_SAFE_STOP_RECEIPT_INGRESS' and not gate_arrival:
+            return
         row = {'kind':kind, 'fields':fields, 'run_id':run_id,
                'invocation_id':invocation, 'server_leader_pid':999}
-        if kind == 'B23_SAFE_STOP_RECEIPT_INGRESS' and delay:
+        if kind == 'B23_SAFE_STOP_RECEIPT_INGRESS' and delay and not gate_arrival:
             due = f.clock.steady + delay * 10_000_000
             row['fields']['receive_ns'] = str(due)
             pending_native.append((due, row))
@@ -711,8 +741,15 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if trace_timeout:
                     fixture_trace.append(('gate_enqueue', f.clock.steady, f.clock.ros, receipt.source,
                                           receipt.sequence, receipt.final_publish_sequence))
-                if not native_gate.enqueue(receipt, received + delay * 10_000_000):
+                if not native_gate.enqueue(receipt, f.clock.steady):
                     raise RuntimeError('C++ ReceiptGate enqueue: ' + native_gate.reason())
+                if receipt.source == receipt.SOURCE_SAFE_STOP:
+                    stamp = receipt.header.stamp.sec * 1_000_000_000 + receipt.header.stamp.nanosec
+                    native_row('B23_SAFE_STOP_RECEIPT_INGRESS', {
+                        'publisher': str(receipt.final_publisher_instance_id),
+                        'key': str(receipt.final_publish_sequence),
+                        'source_sequence': str(receipt.sequence), 'stamp_ns': str(stamp),
+                        'receive_ns': str(f.clock.steady)}, gate_arrival=True)
         ready_rpc = [(request, future, count) for due, request, future, count in pending_rpc
                      if due <= f.clock.steady]
         pending_rpc[:] = [(due, request, future, count) for due, request, future, count in pending_rpc
@@ -1012,6 +1049,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                     fixture_trace, native_rows, target_cutoff_ns=timeout['target_cutoff_ns'],
                     baseline_sequence=timeout['baseline_publish_sequence'])
         if native_gate:
+            native_rows = [json.loads(line) for line in native_path.read_text().splitlines()]
+            _check_native_ingress_after_enqueue(native_rows, native_gate.trace)
             (tmp_path/'native-gate-trace.json').write_text(json.dumps(native_gate.trace, indent=2))
             native_gate.close()
     if scenario in ('queue_writer_full', 'queue_writer_error'):

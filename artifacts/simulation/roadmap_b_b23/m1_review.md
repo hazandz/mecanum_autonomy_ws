@@ -1,3 +1,5 @@
+> **Correction causal matrix — SUPERSEDES:** trước bản sửa ở cuối report, native ingress row trong matrix được ghi tại Final callback trước khi C++ gate Enqueue. Các kết quả matrix 270, so sánh oracle và proxy rút ra từ matrix cũ không còn chứng minh timeline causal hợp lệ; giữ như lịch sử, chờ chạy lại. Các probe policy riêng không dùng matrix vẫn giữ phạm vi đã ghi.
+
 # B2.3 M1 — replay offline và giới hạn bằng chứng
 
 **Trạng thái: IMPLEMENTED_OFFLINE_ONLY, M1 CHƯA HOÀN TẤT.** Source production được đối chiếu tại `3e9486b8da94e3f2e0fd5329d785d6e2edb4f36f`; không sửa production, không launch runtime. Nhánh làm việc `roadmap-b-b23-local-training-integration`. Kết quả dưới đây không phải R01a PASS, không phê duyệt campaign hay robot thật.
@@ -365,3 +367,9 @@ Snapshot đến từ fixture và có thể làm thay đổi chi phí CPU, dù vi
 Từ base `4e0acbcd5013a23b14e26ca5f6a93f2fc2c3eaac`, bật `M1_TRACE_DIRECT=1 M1_TRACE_HISTORY=1`: wrapper test-only chụp receipt history trả bởi `ingress_receipt_snapshot` production và lại chụp sau native watermark read, gắn Safety output hiện tại. Checker độc lập xét các điều kiện cần identity/zero, receipt key, cutoff/window và native receive age, với dữ liệu snapshot. Ở `mx_0_0_-10_0` có 4.620 snapshot (4.180 history, 440 native-after), 0 drop, không candidate thỏa điều kiện cần; synthetic positive và sai cutoff/native bị bác. Hai test **PASS**, XML SHA256 `dcf9a1a1d1c2026b62cb6c67d72e09669d2aabb929f342dbfbf8c212486fee2e`; trace tắt, ba test đại diện PASS.
 
 Wrapper chỉ dùng trong fixture, có thêm chi phí CPU và chỉ quan sát các snapshot đã chụp, không đo runtime. Checker chưa kiểm đầy đủ publication join, health hay mọi sự kiện đồng thời; điều kiện cần là tập rộng hơn acceptance. Không dùng kết quả một lịch để dự báo 240 timeout hay kết luận feasibility của 270 lịch.
+
+### Correction causal native ingress trong matrix
+
+Từ base `e00bdbe7a3ca53cc7d29adcb21e47374921642ff`, phát hiện matrix native ghi SAFE_STOP native ingress ngay khi Final fixture phát, trong khi C++ gate chỉ `Enqueue` ở lượt pause sau. Ví dụ lịch `mx_0_0_-10_-10` cũ row ghi steady 2.170000000 s nhưng gate Enqueue ở 2.170000001 s. Không được dùng row đó như bằng chứng native đã nhận trước khi enqueue. Đã chuyển việc ghi row sau `Enqueue` C++ thành công, dùng đúng timestamp enqueue; helper trace thêm publisher/stamp. Checker test-only buộc mọi SAFE_STOP native row có enqueue thành công cùng key/publisher/source/stamp trước hoặc cùng receive timestamp; synthetic old ordering và thiếu enqueue bị bác. Đây là thứ tự fixture, không chứng minh runtime.
+
+Hai lịch focused cùng test checker **3 PASS**; lịch commit vẫn commit nhưng witness key đổi 11→12, enqueue và receive đều 2.170000001 s; lịch timeout vẫn timeout. Hai native probe policy riêng **2 PASS**. XML SHA256 tương ứng `486334feb4f5ca98dab13c59003c2b058d8f26d4878f200bcfd750b56a05d240` và `6af8400b95131c8b6c034119d02935ea58d5ea65635fffaea6f3f0f25ca7e737`. Matrix 270 và các phân tích hậu kiểm dựa row cũ ở trên được supersede; chưa có số mới ở mốc này, tiếp tục chạy lại sau Audit.
