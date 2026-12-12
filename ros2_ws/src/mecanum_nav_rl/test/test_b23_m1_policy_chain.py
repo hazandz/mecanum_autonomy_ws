@@ -77,7 +77,8 @@ def _check_fixture_books(books, *, run_id, invocation):
 @pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity',
                                       'wrong_receipt_uuid', 'wrong_receipt_publisher',
                                       'wrong_receipt_lifecycle', 'wrong_receipt_source',
-                                      'wrong_backend_session', 'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
+                                      'wrong_backend_session', 'ack_delay_one_tick', 'application_delay_one_tick',
+                                      'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
 def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario):
     """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
     ing = _load('m1_policy_ingress_fixture', 'test_local_training_ingress.py')
@@ -239,7 +240,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             request_times.append(f.clock.steady)
             fake_binding['bind_started_ns'] = f.clock.steady
             fake_binding['transition_id'] = req.pending_transition_id
-        f.advance(10_000_000)
+        ack_delay = 20_000_000 if (scenario == 'ack_delay_one_tick' and req.operation == req.OP_BIND_PENDING_STEP) else 10_000_000
+        f.advance(ack_delay)
         s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
         out = Control.Response()
         out.schema_version, out.backend_instance_id = out.RESPONSE_SCHEMA_VERSION, (23 if scenario == 'wrong_ack_identity' and req.operation == req.OP_BIND_PENDING_STEP else 22)
@@ -276,7 +278,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         iteration = f.ingress._last_join_iteration + 1
         f.ingress.on_ground_truth(f.gt())
         status = f.backend(iteration=iteration, sequence=iteration)
-        if pending_receipts:
+        if (pending_receipts and not (scenario == 'application_delay_one_tick'
+                and pending_receipts[0][0].source == pending_receipts[0][0].SOURCE_POLICY
+                and f.clock.steady - pending_receipts[0][1] < 20_000_000)):
             receipt, received_ns = pending_receipts.pop(0)
             if (receipt.source == receipt.SOURCE_SAFE_STOP
                     and fake_binding['bind_started_ns'] is not None
@@ -317,7 +321,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             await io.control.inhibit(deadline_ns=io.now()+1_000_000_000)
             io.control.cancel_pending_calls()
     try:
-        if scenario in ('normal', 'writer_100ms'):
+        if scenario in ('normal', 'writer_100ms', 'ack_delay_one_tick', 'application_delay_one_tick'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
@@ -342,7 +346,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     finally:
         worker_evidence.close()
         final_evidence.close()
-    if scenario not in ('normal', 'writer_100ms'):
+    if scenario not in ('normal', 'writer_100ms', 'ack_delay_one_tick', 'application_delay_one_tick'):
         if scenario == 'receipt_delay_one_tick':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             sequence = policy_receipt.final_publish_sequence
@@ -366,13 +370,16 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     assert request_row['facts']['operation'] == Control.Request.OP_BIND_PENDING_STEP
     assert request_row['facts']['started_ns'] == request_times[0]
     assert request_times[0] < ack_row['facts']['observed_ns']
+    if scenario == 'ack_delay_one_tick':
+        assert ack_row['facts']['observed_ns'] - request_times[0] == 20_000_000
     assert request_row['collected_ns'] < ack_row['collected_ns']
     assert admission_times and ack_row['facts']['observed_ns'] <= admission_times[0]
     assert publisher == 55
     assert any(receipt.final_publish_sequence == sequence and receipt.transition_id == transition_id
                for receipt in published_receipts)
     assert admission_times[0] <= receipt_times[sequence]
-    assert application_times[sequence] - receipt_times[sequence] >= 10_000_000
+    assert application_times[sequence] - receipt_times[sequence] >= (
+        20_000_000 if scenario == 'application_delay_one_tick' else 10_000_000)
     assert not io.control.owned_calls
     wrong_uuid = copy.deepcopy(books)
     next(row for row in wrong_uuid['policy_backend_applied']
