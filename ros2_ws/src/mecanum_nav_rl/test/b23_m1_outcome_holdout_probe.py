@@ -31,3 +31,20 @@ def test_phase_outcome_holdout(tmp_path, monkeypatch, phase, expected):
     else:
         assert observed == ('TimeoutError:POLICY step missing facts before deadline: '
                             'selected receipt lacks native application at/before cutoff')
+
+
+@pytest.mark.parametrize('phase', [100, 110])
+@pytest.mark.parametrize('safety_offset', [-10, 0, 10])
+def test_periodic_grid_holdout(tmp_path, monkeypatch, phase, safety_offset):
+    # Giả thuyết trước chạy: dịch phase tròn 100 ms giữ kết quả commit
+    # với Final/native delay 0. Không khẳng định tính tuần hoàn runtime.
+    monkeypatch.setenv('M1_NATIVE_GATE', '1')
+    monkeypatch.setenv('M1_BACKEND_SPLIT', '1')
+    monkeypatch.delenv('M1_GEOMETRY_ORACLE', raising=False)
+    before = len(matrix.MATRIX_OUTCOMES)
+    scenario = f'mx_{phase}_0_{safety_offset}_-10'
+    matrix.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
+    assert len(matrix.MATRIX_OUTCOMES) == before + 1
+    name, observed = matrix.MATRIX_OUTCOMES[-1]
+    print('M1_GRID_HOLDOUT', name, observed)
+    assert name == scenario and observed == 'COMMIT'

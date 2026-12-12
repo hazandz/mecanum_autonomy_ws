@@ -279,7 +279,7 @@ def _lattice_witness_possible(phase_ms, native_delay_ticks, final_offset_ms):
     Bỏ qua current output, identity, sức khỏe và publication join: True chỉ
     là có thể theo lưới thời gian; False không phải kết luận runtime.
     """
-    assert type(phase_ms) is int and 0 <= phase_ms < 100
+    assert type(phase_ms) is int and phase_ms >= 0
     assert native_delay_ticks in (0, 1, 2) and final_offset_ms in (-10, 0, 10)
     minimum_advance = 0 if native_delay_ticks == 0 and final_offset_ms == -10 else 10_000_000
     for tick in range(10):
