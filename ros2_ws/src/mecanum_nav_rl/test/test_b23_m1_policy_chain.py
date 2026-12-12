@@ -281,7 +281,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             last_safe_source_sequence[0] = receipt.sequence
         published_receipts.append(copy.deepcopy(receipt))
         if native_gate:
-            assert native_gate.enqueue(receipt, f.clock.steady), native_gate.reason()
+            gate_receipt = copy.deepcopy(receipt)
+            if scenario == 'native_gate_wrong_source_sequence' and receipt.source == receipt.SOURCE_POLICY:
+                gate_receipt.sequence += 1
+            assert native_gate.enqueue(gate_receipt, f.clock.steady), native_gate.reason()
             if (scenario in ('native_gate_duplicate', 'native_gate_conflict') and receipt.source == receipt.SOURCE_POLICY
                     and not any(row[0] == 'duplicate_injected' for row in native_gate.trace)):
                 duplicate = copy.deepcopy(receipt)
@@ -374,6 +377,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         else:
             if native_gate:
                 native_gate.inhibit(f.clock.steady)
+                if scenario == 'native_gate_wrong_source_sequence':
+                    assert not native_gate.enqueue(published_receipts[-1], f.clock.steady)
+                    assert native_gate.reason() == 'policy_issuance_binding_mismatch'
                 if scenario == 'native_gate_bad_token':
                     assert native_gate.reason() == 'policy_admission_wait_expired'
                     assert not native_gate.admit(bytes([7] * 16), f.clock.ros, f.clock.steady)
@@ -579,7 +585,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
-            if scenario == 'native_gate_conflict':
+            if scenario == 'native_gate_wrong_source_sequence':
+                assert str(raised.value) == 'C++ ReceiptGate fault: policy_issuance_binding_mismatch'
+            elif scenario == 'native_gate_conflict':
                 assert str(raised.value) == 'C++ ReceiptGate fault: publication_key_content_conflict'
             elif scenario == 'native_gate_missing_application':
                 assert isinstance(raised.value, TimeoutError)
@@ -704,6 +712,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
         assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
         assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
+    if scenario == 'native_gate_wrong_source_sequence':
+        assert any(row[0] == 'enqueue' and row[3] == 1 and row[4] == 2 for row in native_gate.trace)
+        inhibit_index = next(i for i, row in enumerate(native_gate.trace) if row[0] == 'inhibit')
+        assert any(row[0] == 'enqueue' and row[5] == 0
+                   for row in native_gate.trace[inhibit_index + 1:])
+        assert any(row[0] == 'consume' and row[2] == 6 for row in native_gate.trace)
     if scenario == 'native_gate_conflict':
         assert any(row[0] == 'consume' and row[2] == 6 for row in native_gate.trace)
     if scenario == 'native_gate_missing_application':

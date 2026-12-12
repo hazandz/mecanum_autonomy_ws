@@ -235,3 +235,7 @@ Từ base `cff95698519dcd34635a78396cf5c6c92f7ec506`, thêm đối chứng giữ
 ### Receipt POLICY lặp hoặc đổi nội dung tại gate C++
 
 Từ base `efe0928e474c28601724a04e0ecc990243c55d93`, fixture đưa thêm vào C++ gate một receipt POLICY có cùng key: bản lặp nguyên nội dung được gate phân loại `Duplicate` sau một lần `Applied`, và lịch hoàn thành B1; bản thứ hai đổi `linear.x` bị gate fault `publication_key_content_conflict`, không B1 commit. Việc chèn xảy ra riêng tại bridge gate; ingress Python chỉ nhận một bản nên không kiểm duplicate DDS hay đường vận chuyển thật. Cleanup vẫn là fake control có gọi gate Invalidate. Sáu probe native cùng suite policy/replay **604 PASS**, XML SHA256 `8b4af0f4f5734849e54353623d9ec7ae00f6deaeac017329708445a1125ba063`; trace tại `_b23/m1/native-gate-replay-final`.
+
+### Source sequence POLICY sai và receipt đến sau inhibit
+
+Từ base `5c9d2131408a1d02f4976b31a2819084816d6161`, fixture giữ receipt do Final Python tạo nhưng tăng source sequence từ 1 lên 2 ở bản chuyển riêng tới C++ gate. Gate fault `policy_issuance_binding_mismatch`, không B1 commit. Sau fake INHIBIT gọi `Invalidate`, fixture thử đưa receipt hợp lệ đến muộn vào chính gate: `Enqueue` từ chối và giữ lỗi đầu. Đây là đối chứng C++ độc lập cho hai sự kiện trên đường giả, không kết luận về callback DDS, backend plugin, emergency zero hoặc receipt đến muộn ở runtime. Bảy probe native cùng suite policy/replay **605 PASS**, XML SHA256 `0f627924dec8d9719c2bd40e2b2509bf021b9856a16a58d6ea9ac96b50879bdb`; trace tại `_b23/m1/native-gate-seq-final`.
