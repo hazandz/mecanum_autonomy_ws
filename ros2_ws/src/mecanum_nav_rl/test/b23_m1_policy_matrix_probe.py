@@ -82,6 +82,43 @@ def _check_fixture_books(books, *, run_id, invocation, expected_receipt_key):
     return token, publisher, sequence
 
 
+
+def _check_selected_native_witness(facts, native_trace):
+    """Kiểm độc lập arithmetic và key của witness đã chọn, không dự báo liveness."""
+    stamp = facts['zero_publish_stamp_ns']
+    observed = facts['steady_ns']
+    received = facts['native_receive_ns']
+    native = facts['native_ingress_event']['fields']
+    key = int(native['key'])
+    source_sequence = int(native['source_sequence'])
+    assert stamp > facts['target_cutoff_ns']
+    assert 25_000_000 <= 100_000_000 - stamp % 100_000_000 <= 35_000_000
+    assert 0 <= observed - received <= 100_000_000
+    assert int(native['publisher']) == 55
+    assert int(native['stamp_ns']) == stamp and int(native['receive_ns']) == received
+    assert any(row[0] == 'enqueue' and row[1] == received and row[2] == key
+               and row[3] == 4 and row[4] == source_sequence and row[5] == 1
+               for row in native_trace)
+
+
+def test_selected_native_witness_rejects_changed_facts():
+    facts = {'zero_publish_stamp_ns': 1_170_000_000, 'target_cutoff_ns': 1_100_000_000,
+             'steady_ns': 2_170_000_000, 'native_receive_ns': 2_170_000_000,
+             'native_ingress_event': {'fields': {'publisher': '55', 'key': '11',
+                  'source_sequence': '11', 'stamp_ns': '1170000000', 'receive_ns': '2170000000'}}}
+    trace = [['enqueue', 2_170_000_000, 11, 4, 11, 1]]
+    _check_selected_native_witness(facts, trace)
+    for key, wrong in (('zero_publish_stamp_ns', 1_160_000_000),
+                       ('target_cutoff_ns', 1_170_000_000),
+                       ('steady_ns', 2_270_000_001)):
+        damaged = copy.deepcopy(facts)
+        damaged[key] = wrong
+        with pytest.raises(AssertionError):
+            _check_selected_native_witness(damaged, trace)
+    with pytest.raises(AssertionError):
+        _check_selected_native_witness(facts, [])
+
+
 def _fixture_safe_stop_revokes_pending(*, native_receive_ns, bound_ns):
     """Mô hình ranh giới ReceiptGate: đến sau bind mới revoke pending."""
     return bound_ns is not None and native_receive_ns > bound_ns
@@ -800,6 +837,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'consume' and row[2] == 3 and row[3] == sequence
                    for row in native_gate.trace)
     rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').read_text().splitlines()]
+    if native_gate:
+        selected = [row for row in rows if row['event'] == 'POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF']
+        assert selected
+        for row in selected:
+            _check_selected_native_witness(row['facts'], native_gate.trace)
     if not native_gate and split_backend and scenario == 'mx_0_0_-10_-10':
         events = [row['event'] for row in rows]
         assert events.index('EXACT_ZERO_APPLICATION_JOINED_WITH_PENDING_BIND') < next(
