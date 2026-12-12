@@ -323,6 +323,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
     _, phase, delay, safety_off, final_off = scenario.split('_')
     phase, delay, safety_off, final_off = map(int, (phase, delay, safety_off, final_off))
+    geometry_prediction = None
+    if os.environ.get('M1_GEOMETRY_ORACLE') == '1':
+        oracle = _load('m1_geometry_oracle', 'b23_m1_geometry_oracle.py')
+        geometry_prediction = oracle.classify(phase, delay, safety_off, final_off)
     trace_timeout = os.environ.get('M1_TRACE_TIMEOUT') == '1'
     fixture_trace = []
     pending_native = []
@@ -888,6 +892,18 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             fixture_trace.append(('pause_before_yield', f.clock.steady, f.clock.ros))
         await asyncio.sleep(0)
     io.pause = pause
+    if geometry_prediction is not None:
+        original_align_for_oracle = io.align_policy_step_launch_window
+        async def align_with_oracle_check(*args, **kwargs):
+            callback = kwargs.get('after_native_ingress')
+            if callback is not None:
+                async def after_native_ingress(aligned):
+                    assert geometry_prediction != 'NO_GEOMETRY', (
+                        'geometry oracle bị phản ví dụ trước callback', scenario, aligned)
+                    return await callback(aligned)
+                kwargs['after_native_ingress'] = after_native_ingress
+            return await original_align_for_oracle(*args, **kwargs)
+        io.align_policy_step_launch_window = align_with_oracle_check
     retries = []
     if scenario == 'early_bind_zero_superseded':
         original_align = io.align_policy_step_launch_window
