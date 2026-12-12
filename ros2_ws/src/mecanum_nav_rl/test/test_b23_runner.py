@@ -9400,6 +9400,300 @@ def test_w1_pread_reader_completes_short_reads_before_mutating(native_reader, mo
     assert value._native_offset == len(raw)
 
 
+def test_w1_admission_read_does_not_block_ready_receipt_pump(native_reader, monkeypatch):
+    import os
+    from collections import deque
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+    from mecanum_nav_rl.runtime_simulation.local_training_ingress import LocalTrainingIngress
+    value, path, record = native_reader
+    path.write_bytes(json.dumps(record).encode() + b'\n')
+    ingress = object.__new__(LocalTrainingIngress)
+    ingress.lock = threading.RLock()
+    ingress._admission_context_revision = 0
+    ingress.admission_publication_enabled = True
+    ingress.last_published_sample_sequence = 9
+    value.ingress = ingress
+    value._r01a_smoke = True
+    value._r01a_standstill_receipt_yield = True
+    value.now = time.monotonic_ns
+    value.deadline_ns = value.now() + 1_000_000_000
+    value.check = lambda **kwargs: None
+    value.pause = asyncio.sleep
+    value.emit = lambda *_: None
+    value._pending_future_receipts = deque()
+    value._pending_future_receipts_lock = threading.Lock()
+    value._future_receipt_dispatch_active = False
+    value._receipt_max_age_ns = 500_000_000
+    value._oracle_deferred_owner_enabled = True
+    value.fault_hooks = ()
+    value.stop_requested = False
+    value.pump_error = None
+    value.ros_now = lambda: 1_000_000_000
+    for name in ('safety_executor_error', 'worker_executor_error', 'receipt_executor_error',
+                 'control_executor_error', 'backend_status_executor_error', 'oracle_executor_error'):
+        setattr(value, name, None)
+    value._deliver_r04d_ingress_lifecycle_if_due = lambda: None
+    entered, release = threading.Event(), threading.Event()
+    original_open, original_pread = Path.open, os.pread
+
+    class BlockedFile:
+        def __init__(self, stream): self.stream = stream
+        def __enter__(self): self.stream.__enter__(); return self
+        def __exit__(self, *args): return self.stream.__exit__(*args)
+        def seek(self, *args): return self.stream.seek(*args)
+        def tell(self): return self.stream.tell()
+        def read(self, *args):
+            entered.set()
+            assert release.wait(1)
+            return self.stream.read(*args)
+
+    def open_file(p, *args, **kwargs):
+        stream = original_open(p, *args, **kwargs)
+        return BlockedFile(stream) if p == path else stream
+
+    def pread(fd, size, offset):
+        entered.set()
+        assert release.wait(1)
+        return original_pread(fd, size, offset)
+
+    monkeypatch.setattr(Path, 'open', open_file)
+    monkeypatch.setattr(os, 'pread', pread)
+    observed = []
+    message = FinalIssuedCommandReceipt()
+    message.source = message.SOURCE_SAFE_STOP
+    def process(_message, _wire, _received):
+        observed.append(not release.is_set())
+        release.set()
+    value._pending_future_receipts.append((0, value.now(), process, message, b'receipt'))
+    async def run():
+        async def receipt_pump():
+            while not entered.is_set():
+                await asyncio.sleep(0)
+            await value._pump()
+        task = asyncio.create_task(receipt_pump())
+        timer = threading.Timer(.08, release.set)
+        timer.start()
+        try:
+            await value.freeze_admission(deadline_ns=value.deadline_ns)
+            value.stop_requested = True
+            await task
+        finally:
+            release.set()
+            timer.join(1)
+        assert observed == [True]
+        assert value._native_input_watermark == 9
+    asyncio.run(run())
+
+
+def test_w1_async_reader_discards_stale_offset_snapshot(native_reader, monkeypatch):
+    import os
+    value, path, record = native_reader
+    raw = json.dumps(record).encode() + b'\n'
+    path.write_bytes(raw)
+    value.now = time.monotonic_ns
+    value.deadline_ns = value.now() + 1_000_000_000
+    value.check = lambda **kwargs: None
+    entered, release = threading.Event(), threading.Event()
+    original = os.pread
+    calls = []
+    def blocked(fd, size, offset):
+        calls.append(offset)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(1)
+        return original(fd, size, offset)
+    monkeypatch.setattr(os, 'pread', blocked)
+    async def run():
+        task = asyncio.create_task(value._read_native_input_watermark_w1_async(
+            deadline_ns=value.deadline_ns, verify_context=lambda: None))
+        assert await asyncio.to_thread(entered.wait, 1)
+        assert value.read_native_input_watermark() == 9
+        release.set()
+        assert await task == 9
+        assert value._native_offset == len(raw) and value._native_partial == b''
+        assert calls == [0]
+    asyncio.run(run())
+
+
+def test_w1_async_reader_cancel_waits_for_owned_read(native_reader, monkeypatch):
+    import os
+    value, path, record = native_reader
+    path.write_bytes(json.dumps(record).encode() + b'\n')
+    value.now = time.monotonic_ns
+    value.deadline_ns = value.now() + 1_000_000_000
+    value.check = lambda **kwargs: None
+    entered, release = threading.Event(), threading.Event()
+    original = os.pread
+    def blocked(fd, size, offset):
+        entered.set()
+        assert release.wait(1)
+        return original(fd, size, offset)
+    monkeypatch.setattr(os, 'pread', blocked)
+    async def run():
+        task = asyncio.create_task(value._read_native_input_watermark_w1_async(
+            deadline_ns=value.deadline_ns, verify_context=lambda: None))
+        assert await asyncio.to_thread(entered.wait, 1)
+        task.cancel()
+        await asyncio.sleep(.01)
+        assert not task.done() and value._native_offset == 0
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert value._native_offset == 0
+    asyncio.run(run())
+
+
+def test_w1_async_reader_checks_deadline_after_parse(native_reader, monkeypatch):
+    value, path, record = native_reader
+    path.write_bytes(json.dumps(record).encode() + b'\n')
+    now = [time.monotonic_ns()]
+    value.now = lambda: now[0]
+    value.deadline_ns = now[0] + 1_000_000_000
+    value.check = lambda **kwargs: None
+    apply = value._apply_native_input_bytes
+    def late(raw):
+        result = apply(raw)
+        now[0] = value.deadline_ns
+        return result
+    monkeypatch.setattr(value, '_apply_native_input_bytes', late)
+    async def run():
+        with pytest.raises(TimeoutError, match='observation completed late'):
+            await value._read_native_input_watermark_w1_async(
+                deadline_ns=value.deadline_ns, verify_context=lambda: None)
+    asyncio.run(run())
+
+
+def test_w1_async_reader_preserves_io_timeout(native_reader, monkeypatch):
+    value, _path, _record = native_reader
+    value.now = time.monotonic_ns
+    value.deadline_ns = value.now() + 1_000_000_000
+    value.check = lambda **kwargs: None
+    error = TimeoutError('actual native read timed out')
+    def fail(*_args):
+        raise error
+    monkeypatch.setattr(value, '_read_native_input_snapshot', fail)
+    async def run():
+        with pytest.raises(TimeoutError) as raised:
+            await value._read_native_input_watermark_w1_async(
+                deadline_ns=value.deadline_ns, verify_context=lambda: None)
+        assert type(raised.value) is TimeoutError
+        assert raised.value.args == error.args
+    asyncio.run(run())
+
+
+def test_w1_async_reader_timeout_waits_for_owned_read(native_reader, monkeypatch):
+    value, _path, _record = native_reader
+    value.now = time.monotonic_ns
+    value.deadline_ns = value.now() + 50_000_000
+    value.check = lambda **kwargs: None
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked(*_args):
+        entered.set()
+        assert release.wait(1)
+        return b'', 0
+
+    monkeypatch.setattr(value, '_read_native_input_snapshot', blocked)
+
+    async def run():
+        task = asyncio.create_task(value._read_native_input_watermark_w1_async(
+            deadline_ns=value.deadline_ns, verify_context=lambda: None))
+        assert await asyncio.to_thread(entered.wait, 1)
+        await asyncio.sleep(.08)
+        assert not task.done()
+        release.set()
+        with pytest.raises(TimeoutError, match='deadline expired'):
+            await task
+        assert value._native_offset == 0
+
+    asyncio.run(run())
+
+
+def test_w1_async_reader_missing_file_checks_deadline(native_reader, monkeypatch):
+    value, _path, _record = native_reader
+    now = [0]
+    value.now = lambda: now[0]
+    value.deadline_ns = 1_000_000_000
+    value.check = lambda **kwargs: None
+
+    def missing(*_args):
+        now[0] = value.deadline_ns
+        return None
+
+    monkeypatch.setattr(value, '_read_native_input_snapshot', missing)
+
+    async def run():
+        with pytest.raises(TimeoutError, match='observation completed late'):
+            await value._read_native_input_watermark_w1_async(
+                deadline_ns=value.deadline_ns, verify_context=lambda: None)
+
+    asyncio.run(run())
+
+
+def test_w1_async_reader_rejects_changed_context(native_reader, monkeypatch):
+    value, _path, _record = native_reader
+    value.now = time.monotonic_ns
+    value.deadline_ns = value.now() + 1_000_000_000
+    value.check = lambda **kwargs: None
+    entered = threading.Event()
+    release = threading.Event()
+    changed = [False]
+
+    def blocked(*_args):
+        entered.set()
+        assert release.wait(1)
+        return b'', 0
+
+    def verify():
+        if changed[0]:
+            raise RuntimeError('context changed')
+
+    monkeypatch.setattr(value, '_read_native_input_snapshot', blocked)
+
+    async def run():
+        task = asyncio.create_task(value._read_native_input_watermark_w1_async(
+            deadline_ns=value.deadline_ns, verify_context=verify))
+        assert await asyncio.to_thread(entered.wait, 1)
+        changed[0] = True
+        release.set()
+        with pytest.raises(RuntimeError, match='context changed'):
+            await task
+        assert value._native_offset == 0
+
+    asyncio.run(run())
+
+
+def test_w1_async_reader_timeout_preserves_secondary_io_error(native_reader, monkeypatch):
+    value, _path, _record = native_reader
+    value.now = time.monotonic_ns
+    value.deadline_ns = value.now() + 50_000_000
+    value.check = lambda **kwargs: None
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked(*_args):
+        entered.set()
+        assert release.wait(1)
+        raise OSError('late read error')
+
+    monkeypatch.setattr(value, '_read_native_input_snapshot', blocked)
+
+    async def run():
+        task = asyncio.create_task(value._read_native_input_watermark_w1_async(
+            deadline_ns=value.deadline_ns, verify_context=lambda: None))
+        assert await asyncio.to_thread(entered.wait, 1)
+        await asyncio.sleep(.08)
+        assert not task.done()
+        release.set()
+        with pytest.raises(TimeoutError, match='deadline expired') as raised:
+            await task
+        assert any('late read error' in note for note in raised.value.__notes__)
+        assert value._native_offset == 0
+
+    asyncio.run(run())
+
+
 def test_w1_pread_reader_fails_closed_on_premature_eof(native_reader, monkeypatch):
     import os
     value, path, record = native_reader
@@ -20343,6 +20637,10 @@ def _freeze_yield_worker():
     io._r01a_smoke = True
     io._r01a_standstill_receipt_yield = True
     io._native_offset = 0
+    async def fake_read(*, deadline_ns, verify_context, initial_verified=False):
+        verify_context()
+        return io.read_native_input_watermark()
+    io._read_native_input_watermark_w1_async = fake_read
     io.emit = lambda *_: None
     return io
 

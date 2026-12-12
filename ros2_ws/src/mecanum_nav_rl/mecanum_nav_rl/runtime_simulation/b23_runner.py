@@ -9739,32 +9739,41 @@ class TrainingWorkerIO:
             'iteration': status.physics_iteration, 'steady_ns': self.now()})
         return True
 
+    @staticmethod
+    def _read_native_input_snapshot(path, offset):
+        """Đọc bytes immutable; không thay state worker ở executor thread."""
+        import os
+        import stat
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size < offset:
+                raise RuntimeError('native ledger is not a regular file or was truncated')
+            remaining = min(1_048_576, info.st_size - offset)
+            position = offset
+            chunks = []
+            while remaining:
+                chunk = os.pread(fd, remaining, position)
+                if not chunk:
+                    raise RuntimeError('native ledger short read before snapshot end')
+                chunks.append(chunk)
+                position += len(chunk)
+                remaining -= len(chunk)
+            return b''.join(chunks), position
+        finally:
+            os.close(fd)
+
     def read_native_input_watermark(self, *, bounded_pread=False):
         path = Path(self.descriptor['native_events_path'])
         if bounded_pread:
-            import os
-            import stat
-            try:
-                fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
-            except FileNotFoundError:
+            snapshot = self._read_native_input_snapshot(path, self._native_offset)
+            if snapshot is None:
                 return self._native_input_watermark
-            try:
-                info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or info.st_size < self._native_offset:
-                    raise RuntimeError('native ledger is not a regular file or was truncated')
-                remaining = min(1_048_576, info.st_size - self._native_offset)
-                position = self._native_offset
-                chunks = []
-                while remaining:
-                    chunk = os.pread(fd, remaining, position)
-                    if not chunk:
-                        raise RuntimeError('native ledger short read before snapshot end')
-                    chunks.append(chunk)
-                    position += len(chunk)
-                    remaining -= len(chunk)
-                raw = self._native_partial + b''.join(chunks)
-            finally:
-                os.close(fd)
+            chunk, position = snapshot
+            raw = self._native_partial + chunk
             self._native_offset = position
         else:
             if not path.exists():
@@ -9773,6 +9782,10 @@ class TrainingWorkerIO:
                 stream.seek(self._native_offset)
                 raw = self._native_partial + stream.read(1_048_576)
                 self._native_offset = stream.tell()
+        return self._apply_native_input_bytes(raw)
+
+    def _apply_native_input_bytes(self, raw):
+        """Chỉ event loop áp offset/partial, validation và evidence state."""
         safe_stop_ingress = getattr(self, '_native_safe_stop_ingress', None)
         if safe_stop_ingress is None:
             safe_stop_ingress = self._native_safe_stop_ingress = {}
@@ -9861,6 +9874,81 @@ class TrainingWorkerIO:
                 raise RuntimeError('native input evidence ownership mismatch')
             self._native_input_watermark = max(self._native_input_watermark, sample)
         return self._native_input_watermark
+
+    async def _read_native_input_watermark_w1_async(self, *, deadline_ns, verify_context,
+            initial_verified=False):
+        """Đợi I/O riêng và bỏ snapshot stale; không hủy reader đang sở hữu fd."""
+        import asyncio
+        deadline_ns = min(deadline_ns, self.deadline_ns)
+        while True:
+            if not initial_verified:
+                verify_context()
+                self.check()
+            initial_verified = False
+            if self.now() >= deadline_ns:
+                raise TimeoutError('native safety-input drain: deadline expired')
+            offset, partial = self._native_offset, self._native_partial
+            path = Path(self.descriptor['native_events_path'])
+            future = asyncio.get_running_loop().run_in_executor(
+                None, self._read_native_input_snapshot, path, offset)
+            failures = []
+            recorded = False
+            def record_failure(done):
+                nonlocal recorded
+                if recorded or not done.done():
+                    return
+                recorded = True
+                try:
+                    done.result()
+                except BaseException as error:
+                    failures.append(error)
+            future.add_done_callback(record_failure)
+            try:
+                done, _pending = await asyncio.wait({future},
+                    timeout=max(0., (deadline_ns - self.now()) / 1e9))
+                if done:
+                    record_failure(future)
+                    snapshot = None if failures else future.result()
+                else:
+                    failures.append(TimeoutError('native safety-input drain: deadline expired'))
+            except BaseException as error:
+                record_failure(future)
+                failures.append(error)
+            if failures:
+                while not future.done():
+                    try:
+                        await asyncio.shield(future)
+                    except asyncio.CancelledError as later:
+                        failures.append(later)
+                    except BaseException:
+                        break
+                record_failure(future)
+                try:
+                    verify_context()
+                except BaseException as later:
+                    failures.append(later)
+                primary = failures[0]
+                for later in failures[1:]:
+                    if later is not primary:
+                        primary.add_note(f'native drain secondary error: {type(later).__name__}: {later}')
+                raise primary
+            verify_context()
+            self.check()
+            if self.now() >= deadline_ns:
+                raise TimeoutError('native safety-input drain: observation completed late')
+            if self._native_offset != offset or self._native_partial != partial:
+                initial_verified = True
+                continue
+            if snapshot is None:
+                return self._native_input_watermark
+            chunk, position = snapshot
+            self._native_offset = position
+            result = self._apply_native_input_bytes(partial + chunk)
+            verify_context()
+            self.check()
+            if self.now() >= deadline_ns:
+                raise TimeoutError('native safety-input drain: observation completed late')
+            return result
 
     def read_native_r02e_rows(self):
         """Read only newly appended R02E evidence rows from the native JSONL."""
@@ -10132,12 +10220,14 @@ class TrainingWorkerIO:
             pause_completed_ns = self.now()
             await asyncio.sleep(0)
             yield_completed_ns = self.now()
-            with self.ingress.lock:
-                if (self.ingress._admission_context_revision != revision
-                        or self.ingress.admission_publication_enabled
-                        or self.ingress.last_published_sample_sequence != target):
-                    self.ingress.pause_admission_publication()
-                    raise RuntimeError('admission context changed while freezing W1')
+            def verify_context():
+                with self.ingress.lock:
+                    if (self.ingress._admission_context_revision != revision
+                            or self.ingress.admission_publication_enabled
+                            or self.ingress.last_published_sample_sequence != target):
+                        self.ingress.pause_admission_publication()
+                        raise RuntimeError('admission context changed while freezing W1')
+            verify_context()
             recheck_completed_ns = self.now()
             self.check()
             if self.now() >= min(deadline_ns, self.deadline_ns):
@@ -10148,26 +10238,32 @@ class TrainingWorkerIO:
         if w1_yield:
             read_count = read_wall_ns = read_cpu_ns = 0
             offset_before = self._native_offset
-            def drained():
-                nonlocal read_count, read_wall_ns, read_cpu_ns
-                started = self.now()
-                cpu_started = time.thread_time_ns()
-                try:
-                    return self.read_native_input_watermark() >= target
-                finally:
+        if target:
+            if w1_yield:
+                initial_verified = True
+                while True:
+                    started, cpu_started = self.now(), time.thread_time_ns()
+                    watermark = await self._read_native_input_watermark_w1_async(
+                        deadline_ns=deadline_ns, verify_context=verify_context,
+                        initial_verified=initial_verified)
+                    initial_verified = False
                     read_count += 1
                     read_wall_ns += self.now() - started
                     read_cpu_ns += time.thread_time_ns() - cpu_started
-        if target:
-            await self.until(drained if w1_yield else lambda: self.read_native_input_watermark() >= target,
-                             deadline_ns=deadline_ns, phase='native safety-input drain')
+                    if watermark >= target:
+                        break
+                    await self.pause(min(.002, max(0., (deadline_ns - self.now()) / 1e9)))
+            else:
+                await self.until(lambda: self.read_native_input_watermark() >= target,
+                                 deadline_ns=deadline_ns, phase='native safety-input drain')
         frozen_ns = self.now()
         self.emit('ADMISSION_STREAM_FROZEN', {'last_sample_sequence': target, 'steady_ns': frozen_ns,
             **({'r01a_w1_yield': True, 'freeze_started_ns': freeze_started_ns,
                 'pause_completed_ns': pause_completed_ns, 'yield_completed_ns': yield_completed_ns,
                 'recheck_completed_ns': recheck_completed_ns, 'native_drain_completed_ns': frozen_ns,
                 'native_read_count': read_count, 'native_read_wall_ns': read_wall_ns,
-                'native_read_cpu_ns': read_cpu_ns, 'native_offset_before': offset_before,
+                'native_read_cpu_ns': read_cpu_ns, 'native_read_cpu_includes_interleaved': True,
+                'native_offset_before': offset_before,
                 'native_offset_after': self._native_offset} if w1_yield else {})})
 
     async def inhibit_and_drain(self, *, deadline_ns, zero_only=False):
