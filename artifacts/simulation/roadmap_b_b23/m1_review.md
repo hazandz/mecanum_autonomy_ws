@@ -347,3 +347,9 @@ Từ base `2fc297b5a2be7f983c62cf63176ece1f6896fc0e`, nối hai fixture queue đ
 ### Writer chậm với gate C++
 
 Từ base `725ba553024bb45fe0ce25b93a90af623805e354`, nối bốn fixture writer giữ 0/5/25/100 ms vào gate C++: cả bốn đi đến cùng transition ID và receipt key của B1, gate trả Applied và bốn ledger được checker fixture join. Thời gian giữ đo theo clock fixture lần lượt 0/20/30/100 ms, do scheduler tiến theo physics; có 0/4/18/87 producer events trong lúc giữ. Ở 100 ms quyết định xảy ra trước release, các lịch còn lại sau release. Đây là writer/clock model và fixture đã mô phỏng, không là đo ROS latency hay khẳng định mọi scheduler. Hai lỗi queue đầy/writer lỗi vẫn giữ kết quả cleanup chưa đạt ở mục trước. Probe native + suite policy fixture **73 PASS**, XML SHA256 `7b7ea2c50d92ddc3ec62f73a563122f582f22eb0643edaa2739021b140224931`.
+
+### Queue-holder subprobe và production ledger helpers
+
+Từ base `1ffb14efa7d99cd27816027426df24091d98cf7b`, chạy cùng policy fixture + gate C++ với `QueuedRunEvidence` và `BoundedQueueHolderProbe` tắt/bật. Cả hai B1 commit; projection identity/transition/receipt key của bốn ledger giống nhau. Bản bật có 183 probe record, 0 drop, 0 metadata error và được đọc sau khi writer đóng. Đây chỉ là **subprobe queue-holder** trong fixture; không cài ROS executor, không mở toàn bộ `oracle_lock_attribution` và không so chi phí hay kết luận diagnostic on/off của runtime.
+
+Production `_soak_ledger_counts` đếm số record/UUID duy nhất: đổi UUID ở bản sao ledger issue của fixture vẫn giữ counts, trong khi checker fixture join bốn sổ bác bản sửa. Điều này giới hạn **helper đếm**, không kết luận full verifier production chấp nhận ledger sai. Gọi production `_r08_motion_coverage` trên fixture một episode bị từ chối đúng vì thiếu 30 episode, nên chưa thể xem là verifier R08 PASS. Probe pair + native/policy regression **74 PASS**, XML SHA256 `78b1bd271685dec0f3627a07e4211aaa60d60c96f4ec4ab92b9041760c9da0ea`.

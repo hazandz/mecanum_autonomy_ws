@@ -112,12 +112,18 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     writer_wait_start, writer_release_times, producer_during_wait = [], [], []
     decision_while_writer_blocked = []
     queue_writer = None
-    if queue_case.startswith('queue_writer_'):
+    holder_probe = None
+    if queue_case in ('probe_on', 'probe_off'):
+        from mecanum_nav_rl.runtime_simulation.b23_runner import BoundedQueueHolderProbe
+        if queue_case == 'probe_on':
+            holder_probe = BoundedQueueHolderProbe()
+            holder_probe.open()
+    if queue_case.startswith('queue_writer_') or queue_case in ('probe_on', 'probe_off'):
         class VirtualTimestampSink:
             def record(self, name, facts, *, collected_ns):
                 facts = dict(facts)
                 virtual_ns = facts.pop('_fixture_virtual_collected_ns')
-                if name == 'POLICY_STEP_DEADLINE_ARMED':
+                if name == 'POLICY_STEP_DEADLINE_ARMED' and queue_case.startswith('queue_writer_'):
                     if queue_case == 'queue_writer_error':
                         raise OSError('fixture writer failure')
                     writer_entered.set()
@@ -126,7 +132,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 worker_evidence.record(name, facts, collected_ns=virtual_ns)
             def close(self):
                 worker_evidence.close()
-        queue_writer = QueuedRunEvidence(VirtualTimestampSink(), capacity=4096)
+        queue_writer = QueuedRunEvidence(VirtualTimestampSink(), capacity=4096, holder_probe=holder_probe)
     def worker_emit(name, facts):
         if name == 'POLICY_STEP_DEADLINE_ARMED' and scenario.startswith('writer_'):
             f.advance(int(scenario.removeprefix('writer_').removesuffix('ms')) * 1_000_000)
@@ -137,7 +143,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             if writer_wait_start and not writer_release.is_set():
                 producer_during_wait.append((name, f.clock.steady))
             queue_writer.record(name, {**facts, '_fixture_virtual_collected_ns':f.clock.steady})
-            if name == 'POLICY_STEP_DEADLINE_ARMED':
+            if name == 'POLICY_STEP_DEADLINE_ARMED' and queue_case.startswith('queue_writer_'):
                 writer_wait_start.append(f.clock.steady)
                 if queue_case == 'queue_writer_error':
                     queue_writer._queue.join()
@@ -635,7 +641,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack'):
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(exercise())
-        elif scenario in ('native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
+        elif scenario in ('native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                               'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
                               'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
@@ -744,6 +750,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if queue_case not in ('queue_writer_full', 'queue_writer_error'):
                     raise
         final_evidence.close()
+        if holder_probe is not None:
+            holder_probe.close()
+            report = holder_probe.report()
+            assert report['records'] and report['dropped'] == 0 and report['metadata_errors'] == 0
+            (tmp_path / 'holder-probe.json').write_text(json.dumps(report, indent=2))
         if native_gate:
             if queue_case in ('queue_writer_full', 'queue_writer_error'):
                 native_gate.trace.append(('cleanup_gate_state',
@@ -826,7 +837,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'admit' and row[3] == '08' * 16 and row[4] == 0
                    for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
-    if scenario not in ('native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
+    if scenario not in ('native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                               'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
                               'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
