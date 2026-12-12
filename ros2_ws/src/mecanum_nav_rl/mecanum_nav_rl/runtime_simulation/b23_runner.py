@@ -14917,7 +14917,6 @@ class QueuedRunEvidence:
         self.evidence = evidence
         self._queue = queue.Queue(maxsize=capacity)
         self._condition = threading.Condition()
-        self._pending = 0
         self._closed = False
         self._error = None
         self._sink_error = None
@@ -14971,13 +14970,10 @@ class QueuedRunEvidence:
                 if self._closed:
                     raise RuntimeError('queued worker evidence writer is closed')
                 self.raise_if_error()
-                self._pending += 1
                 try:
                     self._queue.put_nowait((collected_ns, event, snapshot))
                 except queue.Full as error:
-                    self._pending -= 1
                     self._error = RuntimeError('queued worker evidence capacity exceeded')
-                    self._condition.notify_all()
                     raise self._error from error
             return
         started = time.monotonic_ns()
@@ -14993,13 +14989,10 @@ class QueuedRunEvidence:
                 if self._closed:
                     raise RuntimeError('queued worker evidence writer is closed')
                 self.raise_if_error()
-                self._pending += 1
                 try:
                     self._queue.put_nowait((collected_ns, event, snapshot))
                 except queue.Full as error:
-                    self._pending -= 1
                     self._error = RuntimeError('queued worker evidence capacity exceeded')
-                    self._condition.notify_all()
                     raise self._error from error
                 finally:
                     completed, cpu_completed = time.monotonic_ns(), time.thread_time_ns()
@@ -15029,18 +15022,27 @@ class QueuedRunEvidence:
                         self._sink_error = error
             finally:
                 self._queue.task_done()
-                if item is not None:
-                    with self._condition:
-                        self._pending -= 1
-                        self._condition.notify_all()
 
     def _wait_drained(self, *, deadline_ns):
-        with self._condition:
-            while self._pending:
-                remaining_ns = deadline_ns-time.monotonic_ns()
+        # Bắt producer đã vào gate trước khi quan sát unfinished_tasks.
+        remaining_ns = deadline_ns - time.monotonic_ns()
+        if remaining_ns <= 0 or not self._condition.acquire(timeout=remaining_ns / 1_000_000_000):
+            raise TimeoutError('queued worker evidence drain exceeded cleanup deadline')
+        try:
+            remaining_ns = deadline_ns - time.monotonic_ns()
+            if (remaining_ns <= 0 or not self._queue.all_tasks_done.acquire(
+                    timeout=remaining_ns / 1_000_000_000)):
+                raise TimeoutError('queued worker evidence drain exceeded cleanup deadline')
+        finally:
+            self._condition.release()
+        try:
+            while self._queue.unfinished_tasks:
+                remaining_ns = deadline_ns - time.monotonic_ns()
                 if remaining_ns <= 0:
                     raise TimeoutError('queued worker evidence drain exceeded cleanup deadline')
-                self._condition.wait(remaining_ns/1_000_000_000)
+                self._queue.all_tasks_done.wait(remaining_ns / 1_000_000_000)
+        finally:
+            self._queue.all_tasks_done.release()
 
     def sync(self, *, deadline_ns):
         self._wait_drained(deadline_ns=deadline_ns)
