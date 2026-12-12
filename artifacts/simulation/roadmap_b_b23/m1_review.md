@@ -247,3 +247,7 @@ Từ base `6cf17e4e2b733d60fd7d16b5937c880859a88c92`, fixture early-bind cho gat
 ### Zero bị thay trước early bind với gate C++
 
 Từ base `148872d666e99b45080de969ef6301c4f036ed78`, fixture gọi Safety tick thật ngay giữa alignment và callback fence: closure trả `retry_alignment`, số request BIND chưa tăng. Sau retry gate C++ có bind; lịch kết thúc timeout vì lifecycle freshness, không B1 commit. Đây là một interleaving giả lập, không chứng minh nguyên nhân của các lượt runtime. Chín native probe cùng suite policy/replay **607 PASS**, XML SHA256 `51cb562c618f8972df3350e2a905c38bd8cbb5ec9d586342571f3bc2368f5ef9`. ACK/physics/transport và cleanup vẫn fixture.
+
+### Biên thời gian trực tiếp ReceiptGate C++
+
+Từ base `52f5caa8c31ec886561e566ccb02867b9556ee92`, kiểm gate đã anchor, queue rỗng: watchdog chưa hết tại 99.999.999 và 100.000.000 ns, hết tại 100.000.001 ns. Với POLICY post-barrier đã enqueue, pending bind nhưng chưa admission, gate chưa fault tại 39.999.999 ns và fault `policy_admission_wait_expired` tại 40.000.000 và 40.000.001 ns. Đây là biên thời gian chờ native admission của `ReceiptGate`, khác đối chứng 40 ms R02b phía Python nêu trước; test không có ROS/DDS/plugin và không thay ngưỡng. Tổng native probe cùng suite policy/replay **613 PASS**, XML SHA256 `e8dd0c08aeac00be26c50b0771611cd46100cdfa6f8de9f0664ad0dc14e7f566`.

@@ -17,3 +17,47 @@ spec.loader.exec_module(chain)
 @pytest.mark.parametrize('scenario', ['native_gate_normal', 'native_gate_early', 'native_gate_bad_token', 'native_gate_missing_application', 'native_gate_duplicate', 'native_gate_conflict', 'native_gate_wrong_source_sequence', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded'])
 def test_native_gate_policy_chain(tmp_path, monkeypatch, scenario):
     chain.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize('age_ns,expired', [
+    (99_999_999, False), (100_000_000, False), (100_000_001, True),
+])
+def test_native_gate_watchdog_boundary(age_ns, expired):
+    """Kiểm biên watchdog trực tiếp trên gate, không chạy backend plugin."""
+    ingress = chain._load('m1_gate_boundary_ingress', 'test_local_training_ingress.py')
+    gate = chain._load('m1_gate_boundary_helper', 'b23_m1_native_gate_helper.py').NativeGate()
+    fixture = ingress.source.__wrapped__()
+    try:
+        anchor = fixture.receipt(1)
+        assert gate.enqueue(anchor, fixture.clock.steady)
+        assert gate.consume(fixture.clock.ros, fixture.clock.steady) == (2, 1)
+        assert bool(gate.lib.m1_gate_watchdog(gate.ptr, fixture.clock.steady + age_ns)) is expired
+    finally:
+        gate.close()
+
+
+@pytest.mark.parametrize('age_ns,fault', [
+    (39_999_999, False), (40_000_000, True), (40_000_001, True),
+])
+def test_native_gate_admission_wait_boundary(age_ns, fault):
+    """Đối chứng chờ admission cho POLICY đã enqueue; không giả làm ACK runtime."""
+    ingress = chain._load('m1_gate_wait_ingress', 'test_local_training_ingress.py')
+    gate = chain._load('m1_gate_wait_helper', 'b23_m1_native_gate_helper.py').NativeGate()
+    fixture = ingress.source.__wrapped__()
+    try:
+        anchor = fixture.receipt(1)
+        assert gate.enqueue(anchor, fixture.clock.steady)
+        assert gate.consume(fixture.clock.ros, fixture.clock.steady) == (2, 1)
+        assert gate.bind(1, 'fixture-transition', fixture.clock.ros,
+                         fixture.clock.ros, fixture.clock.steady)
+        receipt = fixture.receipt(2)
+        receipt.source, receipt.source_instance_id, receipt.sequence = receipt.SOURCE_POLICY, 33, 1
+        receipt.step_index, receipt.transition_id = 1, 'fixture-transition'
+        receipt.header.stamp = ingress.stamp(fixture.clock.ros + 1)
+        received_ns = fixture.clock.steady + 1
+        assert gate.enqueue(receipt, received_ns)
+        disposition, _ = gate.consume(fixture.clock.ros + 1, received_ns + age_ns)
+        assert (disposition == 6) is fault
+        assert gate.reason() == ('policy_admission_wait_expired' if fault else '')
+    finally:
+        gate.close()
