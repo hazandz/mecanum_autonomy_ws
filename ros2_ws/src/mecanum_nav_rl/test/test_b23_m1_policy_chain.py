@@ -74,7 +74,10 @@ def _check_fixture_books(books, *, run_id, invocation):
     return token, publisher, sequence
 
 
-@pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity'])
+@pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity',
+                                      'wrong_receipt_uuid', 'wrong_receipt_publisher',
+                                      'wrong_receipt_lifecycle', 'wrong_receipt_source',
+                                      'wrong_backend_session', 'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
 def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario):
     """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
     ing = _load('m1_policy_ingress_fixture', 'test_local_training_ingress.py')
@@ -87,6 +90,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     worker_evidence = RunEvidence(tmp_path, 'worker', run_id=run_id, invocation_id=invocation)
     final_evidence = RunEvidence(tmp_path, 'final', run_id=run_id, invocation_id=invocation)
     def worker_emit(name, facts):
+        if name == 'POLICY_STEP_DEADLINE_ARMED' and scenario.startswith('writer_'):
+            f.advance(int(scenario.removeprefix('writer_').removesuffix('ms')) * 1_000_000)
+            s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
         worker_evidence.record(name, facts, collected_ns=f.clock.steady)
     def final_emit(name, facts):
         final_evidence.record(name, facts, collected_ns=f.clock.steady)
@@ -165,7 +171,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     io.final = FinalPublicationView(55)
     io.final.ingress = f.ingress
     pending_receipts, published_receipts, request_times = [], [], []
+    deferred_delivery = []
+    next_scan = [(f.clock.ros // 100_000_000 + 1) * 100_000_000]
     admission_times, receipt_times, application_times = [], {}, {}
+    delayed_receive_times = {}
     fake_binding = {'token':None, 'bind_started_ns':None, 'transition_id':None}
     def native_row(kind, fields):
         row = {'kind':kind, 'fields':fields, 'run_id':run_id,
@@ -186,8 +195,21 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     def receipt_pub(receipt):
         published_receipts.append(copy.deepcopy(receipt))
         receipt_times[receipt.final_publish_sequence] = f.clock.steady
-        f.ingress.on_receipt(receipt, received_ns=f.clock.steady)
-        pending_receipts.append((copy.deepcopy(receipt), f.clock.steady))
+        delivered = copy.deepcopy(receipt)
+        if receipt.source == receipt.SOURCE_POLICY:
+            if scenario == 'wrong_receipt_uuid':
+                delivered.transition_id = 'incorrect-transition'
+            elif scenario == 'wrong_receipt_publisher':
+                delivered.final_publisher_instance_id = 56
+            elif scenario == 'wrong_receipt_lifecycle':
+                delivered.reset_epoch += 1
+            elif scenario == 'wrong_receipt_source':
+                delivered.source_instance_id = 34
+        if scenario == 'receipt_delay_one_tick' and receipt.source == receipt.SOURCE_POLICY:
+            deferred_delivery.append(delivered)
+        else:
+            f.ingress.on_receipt(delivered, received_ns=f.clock.steady)
+            pending_receipts.append((copy.deepcopy(receipt), f.clock.steady))
         if receipt.source == receipt.SOURCE_SAFE_STOP:
             native_row('B23_SAFE_STOP_RECEIPT_INGRESS', {
                 'publisher':str(receipt.final_publisher_instance_id),
@@ -242,6 +264,15 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         life = copy.deepcopy(f.life)
         life.header.stamp = ing.stamp(f.clock.ros)
         adapter.on_lifecycle(life)
+        if deferred_delivery:
+            f.advance(1)
+            s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
+            delayed_receipt = deferred_delivery.pop(0)
+            f.ingress.on_receipt(delayed_receipt, received_ns=f.clock.steady)
+            delayed_receive_times[delayed_receipt.final_publish_sequence] = f.clock.steady
+            pending_receipts.append((delayed_receipt, f.clock.steady))
+            f.advance(1)
+            s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
         iteration = f.ingress._last_join_iteration + 1
         f.ingress.on_ground_truth(f.gt())
         status = f.backend(iteration=iteration, sequence=iteration)
@@ -262,9 +293,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 status.applied_physics_iteration = iteration
                 status.applied_sim_stamp = ing.stamp(f.clock.ros)
                 application_times[receipt.final_publish_sequence] = f.clock.steady
+                if scenario == 'wrong_backend_session' and receipt.source == receipt.SOURCE_POLICY:
+                    status.session_id = 'wrong-session'
         f.ingress.on_backend(status)
         adapter.on_backend(status)
-        if f.clock.ros % 100_000_000 == 0:
+        if f.clock.ros >= next_scan[0]:
+            next_scan[0] += 100_000_000
             fresh_scan = copy.deepcopy(scan)
             fresh_scan.header.stamp = ing.stamp(f.clock.ros)
             f.ingress.on_scan(fresh_scan)
@@ -283,21 +317,38 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             await io.control.inhibit(deadline_ns=io.now()+1_000_000_000)
             io.control.cancel_pending_calls()
     try:
-        if scenario == 'normal':
+        if scenario in ('normal', 'writer_100ms'):
             result = asyncio.run(exercise())
         else:
-            with pytest.raises((RuntimeError, TimeoutError)) as raised:
+            with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
-            if scenario == 'missing_application':
+            if scenario in ('writer_5ms', 'writer_25ms', 'receipt_delay_one_tick'):
                 assert isinstance(raised.value, TimeoutError)
                 assert 'POLICY step missing facts before deadline' in str(raised.value)
-            else:
+            elif scenario == 'missing_application':
+                assert isinstance(raised.value, TimeoutError)
+                assert 'POLICY step missing facts before deadline' in str(raised.value)
+            elif scenario == 'wrong_ack_identity':
                 assert 'backend ACK identity/schema mismatch' in str(raised.value)
+            elif scenario == 'wrong_receipt_uuid':
+                assert 'receipt B1 transition identity' in str(raised.value)
+            elif scenario == 'wrong_backend_session':
+                assert 'backend source identity/schema mismatch' in str(raised.value)
+            elif scenario == 'wrong_receipt_source':
+                assert 'receipt source identity/twist invalid' in str(raised.value)
+            else:
+                assert 'receipt publication source/order/context mismatch' in str(raised.value)
     finally:
         worker_evidence.close()
         final_evidence.close()
-    if scenario != 'normal':
+    if scenario not in ('normal', 'writer_100ms'):
+        if scenario == 'receipt_delay_one_tick':
+            policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
+            sequence = policy_receipt.final_publish_sequence
+            assert delayed_receive_times[sequence] - receipt_times[sequence] == 10_000_001
+            assert application_times[sequence] >= delayed_receive_times[sequence]
+            assert not deferred_delivery
         assert not (tmp_path/'b1_transition_committed.jsonl').exists()
         assert not b1.lifecycle.snapshot.step_in_progress
         assert not io.control.owned_calls and fake_binding['token'] is None
@@ -332,3 +383,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     wrong_receipt['b1_transition_committed'][0]['facts']['receipt_key'] = '55:999999'
     with pytest.raises(AssertionError):
         _check_fixture_books(wrong_receipt, run_id=run_id, invocation=invocation)
+
+    missing_application_book = copy.deepcopy(books)
+    missing_application_book['policy_backend_applied'] = [
+        row for row in missing_application_book['policy_backend_applied']
+        if row['facts']['publish_sequence'] != sequence
+    ]
+    with pytest.raises((AssertionError, StopIteration)):
+        _check_fixture_books(missing_application_book, run_id=run_id, invocation=invocation)
