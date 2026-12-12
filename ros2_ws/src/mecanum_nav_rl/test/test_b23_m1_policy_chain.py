@@ -7,6 +7,7 @@ import copy
 import importlib.util
 import json
 import threading
+import time
 
 import pytest
 from pathlib import Path
@@ -15,7 +16,7 @@ from types import SimpleNamespace as NS
 from rclpy.serialization import deserialize_message, serialize_message
 from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt, SimulationContactState, LocalTrainingSafetyInput
 from mecanum_nav_rl.runtime_simulation.b23_runner import (
-    FinalPublicationView, RunEvidence, TrainingWorkerIO,
+    FinalPublicationView, QueuedRunEvidence, RunEvidence, TrainingWorkerIO,
 )
 from mecanum_nav_rl.runtime_simulation.local_training_coordinator import (
     BackendControlAck, BackendControlSession, BackendSessionIdentity,
@@ -77,7 +78,8 @@ def _check_fixture_books(books, *, run_id, invocation):
 @pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity',
                                       'wrong_receipt_uuid', 'wrong_receipt_publisher',
                                       'wrong_receipt_lifecycle', 'wrong_receipt_source',
-                                      'wrong_backend_session', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
+                                      'wrong_backend_session', 'queue_writer_0ms', 'queue_writer_5ms',
+                                      'queue_writer_25ms', 'queue_writer_100ms', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
 def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario):
     """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
@@ -91,11 +93,39 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     invocation = 'fixture-1'
     worker_evidence = RunEvidence(tmp_path, 'worker', run_id=run_id, invocation_id=invocation)
     final_evidence = RunEvidence(tmp_path, 'final', run_id=run_id, invocation_id=invocation)
+    writer_entered, writer_release = threading.Event(), threading.Event()
+    writer_wait_start, writer_release_times, producer_during_wait = [], [], []
+    decision_while_writer_blocked = []
+    queue_writer = None
+    if scenario.startswith('queue_writer_'):
+        class VirtualTimestampSink:
+            def record(self, name, facts, *, collected_ns):
+                facts = dict(facts)
+                virtual_ns = facts.pop('_fixture_virtual_collected_ns')
+                if name == 'POLICY_STEP_DEADLINE_ARMED':
+                    writer_entered.set()
+                    if not writer_release.wait(5):
+                        raise TimeoutError('fixture writer release not signaled')
+                worker_evidence.record(name, facts, collected_ns=virtual_ns)
+            def close(self):
+                worker_evidence.close()
+        queue_writer = QueuedRunEvidence(VirtualTimestampSink(), capacity=4096)
     def worker_emit(name, facts):
         if name == 'POLICY_STEP_DEADLINE_ARMED' and scenario.startswith('writer_'):
             f.advance(int(scenario.removeprefix('writer_').removesuffix('ms')) * 1_000_000)
             s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
-        worker_evidence.record(name, facts, collected_ns=f.clock.steady)
+        if queue_writer is None:
+            worker_evidence.record(name, facts, collected_ns=f.clock.steady)
+        else:
+            if writer_wait_start and not writer_release.is_set():
+                producer_during_wait.append((name, f.clock.steady))
+            queue_writer.record(name, {**facts, '_fixture_virtual_collected_ns':f.clock.steady})
+            if name == 'POLICY_STEP_DEADLINE_ARMED':
+                writer_wait_start.append(f.clock.steady)
+                assert writer_entered.wait(5)
+                if scenario == 'queue_writer_0ms':
+                    writer_release_times.append(f.clock.steady)
+                    writer_release.set()
     def final_emit(name, facts):
         final_evidence.record(name, facts, collected_ns=f.clock.steady)
     f.ingress.emit = worker_emit
@@ -300,6 +330,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             await asyncio.sleep(0)
         f.advance(max(10_000_000, round(seconds*1e9)))
         s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
+        if writer_wait_start and not writer_release.is_set():
+            delay_ms = int(scenario.removeprefix('queue_writer_').removesuffix('ms'))
+            if f.clock.steady - writer_wait_start[0] >= delay_ms * 1_000_000:
+                writer_release_times.append(f.clock.steady)
+                writer_release.set()
         life = copy.deepcopy(f.life)
         life.header.stamp = ing.stamp(f.clock.ros)
         adapter.on_lifecycle(life)
@@ -372,6 +407,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         try:
             return await io.policy_step(b1, (0., .4, 0.))
         finally:
+            if queue_writer is not None:
+                decision_while_writer_blocked.append(not writer_release.is_set())
             adapter.set_policy_hold(True)
             f.ingress.inhibit()
             if b1.lifecycle.snapshot.step_in_progress:
@@ -384,7 +421,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario == 'early_bind_cancel_late_ack':
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(exercise())
-        elif scenario in ('normal', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick'):
+        elif scenario in ('normal', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
@@ -407,7 +444,17 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             else:
                 assert 'receipt publication source/order/context mismatch' in str(raised.value)
     finally:
-        worker_evidence.close()
+        if queue_writer is not None and writer_wait_start and not writer_release.is_set():
+            delay_ms = int(scenario.removeprefix('queue_writer_').removesuffix('ms'))
+            target = writer_wait_start[0] + ((delay_ms + 9) // 10) * 10_000_000
+            if f.clock.steady < target:
+                f.advance(target - f.clock.steady)
+            writer_release_times.append(f.clock.steady)
+        writer_release.set()
+        if queue_writer is None:
+            worker_evidence.close()
+        else:
+            queue_writer.close(deadline_ns=time.monotonic_ns() + 5_000_000_000)
         final_evidence.close()
     if scenario == 'early_bind_zero_superseded':
         assert len(retries) == 1 and request_times
@@ -420,7 +467,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
         assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
         assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
-    if scenario not in ('normal', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick'):
+    if scenario not in ('normal', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'receipt_delay_one_tick':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             sequence = policy_receipt.final_publish_sequence
@@ -431,6 +478,18 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert not b1.lifecycle.snapshot.step_in_progress
         assert not io.control.owned_calls and fake_binding['token'] is None
         return
+    if scenario.startswith('queue_writer_'):
+        assert writer_entered.is_set() and writer_release.is_set()
+        delay_ms = int(scenario.removeprefix('queue_writer_').removesuffix('ms'))
+        expected_wait_ns = ((delay_ms + 9) // 10) * 10_000_000
+        assert len(writer_release_times) == 1
+        assert writer_release_times[0] >= writer_wait_start[0] + expected_wait_ns
+        assert len(decision_while_writer_blocked) == 1
+        print('writer_fixture', scenario, 'wait_ns', writer_release_times[0] - writer_wait_start[0],
+              'producer_events', len(producer_during_wait),
+              'decision_before_release', decision_while_writer_blocked[0])
+        if scenario != 'queue_writer_0ms':
+            assert producer_during_wait
     books = {}
     for name in ('policy_adapter_issued','policy_final_published',
                  'policy_backend_applied','b1_transition_committed'):
@@ -449,6 +508,15 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     assert request_row['collected_ns'] < ack_row['collected_ns']
     assert admission_times and ack_row['facts']['observed_ns'] <= admission_times[0]
     assert publisher == 55
+    if scenario.startswith('queue_writer_'):
+        assert transition_id == 'b15d7778-4cab-5b88-9365-fe06844ed33b'
+        assert sequence == 18
+        controls_seen = [(row['event'], row['facts'].get('operation')) for row in rows
+                         if row['event'] in ('CONTROL_REQUEST', 'ACK_OBSERVED')]
+        assert controls_seen == [('CONTROL_REQUEST', Control.Request.OP_BIND_PENDING_STEP),
+                                 ('ACK_OBSERVED', None),
+                                 ('CONTROL_REQUEST', Control.Request.OP_INHIBIT),
+                                 ('ACK_OBSERVED', None)]
     assert any(receipt.final_publish_sequence == sequence and receipt.transition_id == transition_id
                for receipt in published_receipts)
     assert admission_times[0] <= receipt_times[sequence]
