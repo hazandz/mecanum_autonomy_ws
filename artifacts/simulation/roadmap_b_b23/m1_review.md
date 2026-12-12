@@ -461,3 +461,9 @@ Từ base `4916e99a74218d7c8283757680489528bb01df8b`, model riêng `b23_m1_geome
 Từ base `f874097947a4585dde4ebbd41d6a125683b90cf8`, trước khi chạy đặt kỳ vọng ba phase mới 5/15/25 ms với Safety offset 0 và Final/native delay 0 sẽ gọi callback `after_native_ingress` bằng direct witness chưa có receipt; không đặt kỳ vọng về commit. Ba lịch policy fixture với gate C++ đều thỏa callback, **3 PASS**. Phase 15 có B1 commit; 5 và 25 gặp `selected receipt lacks native application at/before cutoff`, không B1. Vì vậy callback direct là chưa đủ để dự đoán commit. XML `_b23/m1/direct-holdout-report.xml` SHA256 `3ac7ae2360092de9c6dce6658b2eb98ac56c1deab21cd8fa2d5c346987d9ea7d`, log SHA256 `701bb77ddb9b3b3223b330d22a49cf1db2876e33e202a655da2677ee9e582640`.
 
 Các phase này ngoài 270 ban đầu và holdout 2/12/22 trước đó; mô hình clock, physics, RPC/ACK và cleanup vẫn giả. Dự báo chỉ về callback, chưa là oracle kết quả cho 30 lịch UNKNOWN hay DDS/runtime.
+
+### Quan sát cutoff B1 trên ba phase holdout
+
+Từ base `a5404e12e9dd59bc0e41d2eeeecc0417535a6359`, wrapper test-only ghi tối đa 32 bộ receipt/cutoff/application riêng biệt quanh `_prove_application` production. Phase 15 chứng minh POLICY receipt stamp 1,185 s có application 1,195 s trước cutoff 1,205 s. Với phase 5 và 25, một POLICY receipt stamp 1,205 s được chọn tại cutoff 1,205 s nhưng application của key đó là 1,215 s, nên production trả `B1SnapshotPending`; các lần sau trong mẫu cũng pending. Tổng số gọi là 3/1.897/1.921 tương ứng phase 15/5/25, 0 observation bị bỏ theo giới hạn. **3 PASS**, XML `_b23/m1/b1-cutoff-sample-v3.xml` SHA256 `2b960dcd006ade9aaeb621e6bda90570ec0cc962029145f9677b108b918d8006`.
+
+Đây là assertion hậu kiểm các mốc đã quan sát trong fixture đơn luồng, không phải dự báo độc lập; wrapper đọc status và deserialize thêm, nên không đo chi phí runtime. Không suy lỗi runtime hay kết quả 30 lịch UNKNOWN. Các JSON sample nằm trong basetemp kèm XML; không sửa production.
