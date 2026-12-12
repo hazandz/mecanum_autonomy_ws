@@ -21,3 +21,10 @@ def test_bind_closure_native_age_boundary(tmp_path, monkeypatch, age_ns):
             run(tmp_path, monkeypatch, 'native_gate_early', bind_age_ns=age_ns)
     else:
         run(tmp_path, monkeypatch, 'native_gate_early', bind_age_ns=age_ns)
+
+
+def test_bind_closure_rechecks_after_lock_wait(tmp_path, monkeypatch):
+    run = load_chain().test_m1_real_policy_step_one_virtual_schedule
+    with pytest.raises(RuntimeError, match='M1 fixture stops after first stale boundary'):
+        run(tmp_path, monkeypatch, 'native_gate_early', bind_age_ns=20_000_000,
+            bind_lock_delay_ns=1)

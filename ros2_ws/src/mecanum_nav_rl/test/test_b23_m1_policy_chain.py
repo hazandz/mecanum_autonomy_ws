@@ -85,7 +85,8 @@ def _check_fixture_books(books, *, run_id, invocation, expected_receipt_key):
                                       'wrong_source_sequence', 'queue_writer_full', 'queue_writer_error', 'queue_writer_0ms', 'queue_writer_5ms',
                                       'queue_writer_25ms', 'queue_writer_100ms', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
-def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario, bind_age_ns=None):
+def test_m1_real_policy_step_one_virtual_schedule(
+        tmp_path, monkeypatch, scenario, bind_age_ns=None, bind_lock_delay_ns=0):
     """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
     ing = _load('m1_policy_ingress_fixture', 'test_local_training_ingress.py')
     safety = _load('m1_policy_safety_fixture', 'test_local_training_safety.py')
@@ -635,11 +636,24 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 assert target_ns >= f.clock.steady
                 f.clock.steady = target_ns
                 before = len(request_times)
-                result = await callback(aligned)
+                original_lock = adapter.lock
+                class ClockAdvancingLock:
+                    def __enter__(self):
+                        original_lock.acquire()
+                        f.clock.steady += bind_lock_delay_ns
+                        return self
+                    def __exit__(self, exc_type, exc_value, tb):
+                        original_lock.release()
+                if bind_lock_delay_ns:
+                    adapter.lock = ClockAdvancingLock()
+                try:
+                    result = await callback(aligned)
+                finally:
+                    adapter.lock = original_lock
                 retried = result.get('retry_alignment', False)
                 binds = len(request_times) - before
                 direct_fence.append((receive_ns, target_ns, binds, retried))
-                assert retried is (bind_age_ns > 20_000_000)
+                assert retried is (bind_age_ns + bind_lock_delay_ns > 20_000_000)
                 assert binds == (0 if retried else 1)
                 if retried:
                     raise RuntimeError('M1 fixture stops after first stale boundary')
@@ -917,7 +931,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     if bind_age_ns is not None:
         receive_ns, target_ns, binds, retried = direct_fence[0]
         assert target_ns - receive_ns == bind_age_ns
-        assert retried is (bind_age_ns > 20_000_000)
+        assert retried is (bind_age_ns + bind_lock_delay_ns > 20_000_000)
         assert binds == (0 if retried else 1)
     if scenario in ('early_bind_zero_superseded', 'native_gate_zero_superseded'):
         assert len(retries) == 1 and request_times
