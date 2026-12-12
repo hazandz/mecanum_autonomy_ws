@@ -178,3 +178,26 @@ Tại base `b14ffe3ad291aa9a13546fc3d3e1b8ccb39f09ce`, phát hiện hai fixture 
 Hai regression ReceiptGate C++ mới kiểm 1,2,3 được nhận và 1,2,1 fault `safe_stop_source_sequence_gap`; build trực tiếp như lệnh C++ ở trên, **39/39 PASS**, XML SHA `9924292538a022444f7f5c9f592bc2ea9d5a082ad3a2002fb8f480f2fb7d8560`. Suite Python policy + replay **598 PASS**, XML SHA `9cbd73a1e52b11b4f366d4e060a812ca8cc8f513e98af4cf4847bd70eafafbcd`. Quét lại 270 split + heartbeat: **30 commit, 240 timeout native bind window**, 272 PASS invariant, XML SHA `26fc03ff38e169d05f3a5af91eb2cad91e15e86dcd9ab3bf1fc0d3f6a88651a5`; fake teardown journal ghi 245 invalidate/198 reject. Bảng model 30/240 cũ ở mục trước bị supersede dù cùng số tổng: phân loại lỗi cũ không còn áp dụng. Default ordering full trước cũng dùng sequence sai, chưa chạy lại.
 
 Native ReceiptGate chưa được nối vào `policy_step` hoặc matrix: regression C++ là độc lập; fake transport, ACK, backend application/gate và cleanup vẫn là model. Hai directed expectation dựa trace, 268 lịch còn thiếu oracle độc lập và feasibility thực UNKNOWN. Không suy `272 passed` là M1 PASS hoặc Gazebo PASS; tiếp tục nối gate thật và các đối chứng còn thiếu, không sửa production hay chạy runtime.
+
+### Bridge thử nghiệm ReceiptGate C++ trong policy fixture
+
+Tại base `6ebe4eee2c790aed91001c7a9b43e27bdae31dcc`, hai lịch riêng normal và early-bind nối `policy_step` production với `ReceiptGate` C++ thật qua C ABI chỉ dành cho test. Hai SAFE_STOP observation0 được dựng trước và qua `Enqueue`/`ConsumeNext`; mỗi receipt do Final fixture phát được enqueue, physics fixture gọi `ConsumeNext`, chỉ disposition `Applied` mới tạo backend application để ingress/B1 kiểm. Bind đặt expected step/token, Safety callback gọi `RecordPolicyAdmission`, mỗi tick kiểm watchdog; cleanup fixture gọi `Invalidate` và kiểm fault/queue rỗng/không pending. Hai lịch đi đến POLICY application và B1 commit, với bốn ledger được checker fixture đối chiếu. **2/2 PASS**; suite policy/replay cũ **598 PASS**. Trace gate từng lịch trong basetemp; đây là evidence offline, không phải verifier độc lập.
+
+Giới hạn: transport, service request/ACK, physics ticks và status vẫn là model; observation0 và hai receipt đầu được dựng sẵn. Bridge cung cấp session/config/lifecycle cố định của fixture; helper kiểm các trường receipt thực tương ứng trước khi chuyển sang C++, không kiểm sai session native qua bridge này. Không khẳng định plugin Gazebo, ROS/DDS, cleanup production hay matrix 270 đã dùng C++ gate. Các lịch còn lại và oracle độc lập vẫn chưa hoàn tất; M1 chưa đóng.
+
+Lệnh build và chạy độc lập (ROS Jazzy và prefix fixture được setup trước):
+
+```bash
+g++ -std=c++17 -O2 -shared -fPIC -I ros2_ws/src/mecanum_sim_backend/include \
+  ros2_ws/src/mecanum_sim_backend/src/receipt_gate.cpp \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_receipt_gate_bridge.cpp \
+  -o _b23/m1/receipt-gate-bridge.so
+source /opt/ros/jazzy/setup.bash
+source _b23/m1/install/setup.bash
+PYTHONPATH="$PWD/ros2_ws/src/mecanum_nav_rl:$PWD/ros2_ws/src/mecanum_nav_bringup:$PYTHONPATH" \
+  PYTHONDONTWRITEBYTECODE=1 /home/hazan/.venvs/b23-local-training-pydantic-2.10.6-py312/bin/python -m pytest -q \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_native_gate_probe.py \
+  --basetemp=_b23/m1/native-bridge-packaged-final --junitxml=_b23/m1/native-bridge-packaged-final.xml
+```
+
+Probe được gọi tường minh, không tự thêm vào suite mặc định. Không sửa production, không launch hoặc tạo runtime packet.
