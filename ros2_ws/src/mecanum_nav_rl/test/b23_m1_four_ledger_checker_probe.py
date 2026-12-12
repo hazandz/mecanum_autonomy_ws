@@ -84,6 +84,7 @@ def check_four_books(issued, published, applied, commits, *, run_id, invocation,
 @pytest.mark.parametrize('mutation', [
     'none', 'wrong_b1_uuid', 'wrong_b1_receipt', 'missing_application',
     'duplicate_publication', 'wrong_session', 'wrong_step', 'wrong_cutoff', 'wrong_owner',
+    'wrong_receipt_cdr', 'wrong_application_cdr',
 ])
 def test_independent_four_book_join_synthetic(tmp_path, mutation):
     books = soak.build_synthetic_books(tmp_path)
@@ -108,12 +109,26 @@ def test_independent_four_book_join_synthetic(tmp_path, mutation):
         commits[-1]['facts']['cutoff_ns'] = 0
     elif mutation == 'wrong_owner':
         commits[-1]['invocation_id'] = 'wrong-invocation'
+    elif mutation in ('wrong_receipt_cdr', 'wrong_application_cdr'):
+        from rclpy.serialization import serialize_message
+        f = (published[-1] if mutation == 'wrong_receipt_cdr' else applied[-1])['facts']
+        field, message_type = (('receipt_cdr_hex', FinalIssuedCommandReceipt)
+                               if mutation == 'wrong_receipt_cdr'
+                               else ('status_cdr_hex', SimulationContactState))
+        message = deserialize_message(bytes.fromhex(f[field]), message_type)
+        if mutation == 'wrong_receipt_cdr':
+            message.final_publish_sequence += 1
+        else:
+            message.applied_final_publish_sequence += 1
+        f[field] = serialize_message(message).hex()
+        assert [len(issued), len(published), len(applied), len(commits)] == [1000] * 4
     if mutation == 'none':
         assert check_four_books(issued, published, applied, commits,
                                 run_id='R08-TEST', invocation='inv-test',
                                 session='session', config='config', backend=3000) == 1000
     else:
-        with pytest.raises(ValueError):
+        match = 'CDR identity mismatch' if mutation in ('wrong_receipt_cdr', 'wrong_application_cdr') else None
+        with pytest.raises(ValueError, match=match):
             check_four_books(issued, published, applied, commits,
                              run_id='R08-TEST', invocation='inv-test',
                              session='session', config='config', backend=3000)

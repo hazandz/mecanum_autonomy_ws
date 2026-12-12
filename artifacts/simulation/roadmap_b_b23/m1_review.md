@@ -510,6 +510,8 @@ Từ base `1c24cd6b8bd96bcf7efa429b3f20a789ccaee199`, một test-only reconstruc
 
 Đây là một fixture với clock, binding và transport mô hình; đối chiếu CDR theo nội dung decode, không tuyên bố raw bytes giống nhau. Reconstruction test-only chưa là verifier campaign, chưa chứng minh tính toàn vẹn dữ liệu thu thập hay selection của mọi lịch runtime.
 
+Tại base `a0cbfd3e6fc4a990540a158e65a1b8f32a48758f`, hai mutation bổ sung giữ nguyên 1.000 record trong mỗi sổ nhưng đổi riêng final publish sequence bên trong receipt CDR hoặc application status CDR; checker test-only bác cả hai do CDR/key mismatch. Hồi quy join/full stream/soak seam **18 PASS**, XML `_b23/m1/four-ledger-cdr-final.xml` SHA256 `4c37548880b644193e158a647c256d6d205ef2d5d0f02235536cee29fd32f4d7`. Dữ liệu vẫn synthetic; đây không phải kết quả verifier campaign hay runtime.
+
 Tại base `cc07c2096f8f76aaa72052b1b81b7a49c3684cc9`, tích hợp bảng v2 và checker trên **270 lịch**: 240 timeout giữ kiểm không BIND/B1 và cleanup fixture; mỗi lịch trong 30 commit join bốn sổ, dựng stream từ Final/ingress theo evaluation clock, gọi selector core, đối chiếu selected/adjacent với observation và B1, rồi bác B1 key khác. **270 PASS**, XML `_b23/m1/matrix-selection-full.xml` SHA256 `813661449ee23f7df43f1c17bca54e3d0139df4976decfe55c408f11e6ffedf1`; bảng v2 SHA `bba31a1cd72e23f861f60af633b55fb808447df487fac49e3a726a075a05519e` không đổi. Basetemp 251.392.000 B. Cả model dự báo lẫn các checker đều test-only, dựa trên dữ liệu và giả định fixture; chưa thay verifier campaign độc lập, chưa chứng minh ROS/DDS/native plugin/cleanup runtime hoặc đóng M1.
 
 ### Đối chứng E với full-stream selection
