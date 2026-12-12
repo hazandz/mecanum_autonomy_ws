@@ -339,3 +339,7 @@ Từ base `9acf227b15527141dfcc2decda0d231786653c5c`, một fixture riêng đị
 | G: bốn ledger sai UUID/receipt/bỏ application | Checker fixture phát hiện sai; R09a fixture join từng step qua gate C++ | Verifier campaign production và dữ liệu runtime |
 
 R08 hiện mới một policy step non-R01a, chưa soak 30 seed; R09a multi-step goal dùng reset/observation0, physics, transport và ACK giả; diagnostic on/off qua executor thật chưa tích hợp. M1 chưa đủ oracle 270 hay evidence để đóng.
+
+### Queue đầy/lỗi writer với gate C++
+
+Từ base `2fc297b5a2be7f983c62cf63176ece1f6896fc0e`, nối hai fixture queue đầy và lỗi writer vào `ReceiptGate` C++. Cả hai lỗi xảy ra trước BIND, không B1 commit. Trong cleanup giả, `io.stop` ghi lỗi inhibit vì evidence writer đã lỗi; control request INHIBIT không được gửi, chưa có inhibit ACK. Snapshot gate C++ lúc kết thúc fixture là `faulted=false`, `QueueEmpty=false`, `HasPendingPolicyStep=false`; trace cho thấy SAFE_STOP cuối đã enqueue. Không gọi đây là cleanup đạt hoặc trạng thái an toàn native. `close_context`, executor, RPC và physics vẫn stub/model; fixture không đợi native watchdog và không chứng minh cleanup plugin production. Probe native + suite policy fixture **69 PASS**, XML SHA256 `f80255814077b8408f73d4199b5c1a27656ebabc11d0edcff87edd08e4fa25a8`.
