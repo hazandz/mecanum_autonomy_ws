@@ -22,7 +22,8 @@ spec.loader.exec_module(chain)
                                       'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                                       'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
                                       'native_gate_receipt_delay_one_tick', 'native_gate_admission_delay_one_tick', 'native_gate_physics_gap', 'native_gate_contact_unhealthy', 'native_gate_contact_pulse',
-                                      'native_gate_missing_scan', 'native_gate_noisy_stamp_skew'])
+                                      'native_gate_missing_scan', 'native_gate_noisy_stamp_skew',
+                                      'native_gate_r02_ledger_lookup'])
 def test_native_gate_policy_chain(tmp_path, monkeypatch, scenario):
     chain.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
 

@@ -685,7 +685,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 asyncio.run(exercise())
         elif scenario in ('native_gate_admission_delay_one_tick', 'native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                               'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
-                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_r02_ledger_lookup', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
@@ -922,7 +922,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
     if scenario not in ('native_gate_admission_delay_one_tick', 'native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                               'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
-                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_r02_ledger_lookup', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             assert policy_receipt.final_publish_sequence in application_times
@@ -1082,3 +1082,51 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     with pytest.raises((AssertionError, StopIteration)):
         _check_fixture_books(missing_application_book, run_id=run_id, invocation=invocation,
                              expected_receipt_key=result.issued_receipt_id)
+
+    if scenario == 'native_gate_r02_ledger_lookup':
+        from mecanum_nav_rl.runtime_simulation.b23_runner import r02_held_policy_receipt_from_ledger
+        from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+
+        original_rows = books['policy_final_published']
+        selected = next(row for row in original_rows
+                        if row['facts']['publish_sequence'] == sequence)
+        held = {'kind': 'B23_POLICY_RECEIPT_HELD', 'run_id': run_id,
+                'invocation_id': invocation, 'fields': {
+                    'publisher': str(publisher), 'sequence': str(sequence),
+                    'source_sequence': '1'}}
+        lookup_root = tmp_path / 'r02-lookup-copy'
+        lookup_root.mkdir()
+        io.descriptor['run_root'] = str(lookup_root)
+        def write_rows(rows):
+            (lookup_root / 'policy_final_published.jsonl').write_text(
+                ''.join(json.dumps(row) + '\n' for row in rows))
+        def lookup():
+            return r02_held_policy_receipt_from_ledger(
+                io, held_row=held, step_index=1, transition_id=transition_id)
+
+        write_rows(original_rows)
+        receipt = lookup()
+        assert receipt.final_publish_sequence == sequence
+        assert receipt.transition_id == transition_id
+        bad_metadata = copy.deepcopy(original_rows)
+        next(row for row in bad_metadata if row['facts']['publish_sequence'] == sequence)[
+            'facts']['transition_id'] = 'wrong-uuid'
+        write_rows(bad_metadata)
+        with pytest.raises(RuntimeError, match='publisher ledger identity mismatch'):
+            lookup()
+        bad_cdr = copy.deepcopy(original_rows)
+        cdr_row = next(row for row in bad_cdr if row['facts']['publish_sequence'] == sequence)
+        cdr_receipt = deserialize_message(bytes.fromhex(cdr_row['facts']['receipt_cdr_hex']),
+                                          FinalIssuedCommandReceipt)
+        cdr_receipt.transition_id = 'wrong-uuid'
+        cdr_row['facts']['receipt_cdr_hex'] = serialize_message(cdr_receipt).hex()
+        write_rows(bad_cdr)
+        with pytest.raises(RuntimeError, match='receipt bytes do not match'):
+            lookup()
+        write_rows(original_rows + [selected])
+        with pytest.raises(RuntimeError, match='no unique publisher ledger record'):
+            lookup()
+        write_rows(original_rows)
+        held['fields']['sequence'] = str(sequence + 1000)
+        with pytest.raises(RuntimeError, match='no unique publisher ledger record'):
+            lookup()
