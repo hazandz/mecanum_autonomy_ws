@@ -120,6 +120,49 @@ def test_selected_native_witness_rejects_changed_facts():
 
 
 
+
+def _observed_pause_candidates(trace, native_rows, *, target_cutoff_ns, baseline_sequence):
+    """Proxy witness tại mốc pause đã ghi; không bao phủ direct check giữa các mốc."""
+    current = None
+    candidates = []
+    for row in trace:
+        if row[0] == 'accepted':
+            current = (row[3], row[4])
+        if row[0] != 'pause_before_yield' or current is None or current[0] != 4:
+            continue
+        steady, ros = row[1:3]
+        if not 25_000_000 <= 100_000_000 - ros % 100_000_000 <= 35_000_000:
+            continue
+        for native in native_rows:
+            if native['kind'] != 'B23_SAFE_STOP_RECEIPT_INGRESS':
+                continue
+            fields = native['fields']
+            stamp, received = int(fields['stamp_ns']), int(fields['receive_ns'])
+            sequence, publication = int(fields['source_sequence']), int(fields['key'])
+            if (fields['publisher'] == '55' and sequence == current[1]
+                    and publication > baseline_sequence and stamp > target_cutoff_ns
+                    and stamp // 100_000_000 == ros // 100_000_000
+                    and 25_000_000 <= 100_000_000 - stamp % 100_000_000 <= 35_000_000
+                    and 0 <= steady - received <= 100_000_000):
+                candidates.append((steady, ros, sequence, publication))
+    return candidates
+
+
+def test_observed_pause_candidate_proxy():
+    trace = [('accepted', 2_170_000_000, 1_170_000_000, 4, 12),
+             ('pause_before_yield', 2_171_000_000, 1_170_000_000)]
+    rows = [{'kind':'B23_SAFE_STOP_RECEIPT_INGRESS', 'fields': {
+        'publisher':'55', 'key':'12', 'source_sequence':'12',
+        'stamp_ns':'1170000000', 'receive_ns':'2170000000'}}]
+    assert len(_observed_pause_candidates(trace, rows, target_cutoff_ns=1_100_000_000,
+                                          baseline_sequence=3)) == 1
+    assert not _observed_pause_candidates(trace, rows, target_cutoff_ns=1_170_000_000,
+                                           baseline_sequence=3)
+    trace[-1] = ('pause_before_yield', 2_180_000_000, 1_180_000_000)
+    assert not _observed_pause_candidates(trace, rows, target_cutoff_ns=1_100_000_000,
+                                           baseline_sequence=3)
+
+
 def _check_one_timeout_clock_trace(trace, forced):
     """Kiểm interleaving fixture đã thu; không dự báo mọi lịch timeout."""
     seq = forced['safe_stop_sequence']
@@ -799,6 +842,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 forced = next(row['facts'] for row in recorded
                               if row['event'] == 'POLICY_BIND_ALIGNMENT_FORCED_REAL_SAFE_STOP_TICK')
                 _check_one_timeout_clock_trace(fixture_trace, forced)
+                timeout = next(row['facts'] for row in recorded
+                               if row['event'] == 'POLICY_STEP_BIND_WINDOW_ALIGNMENT_TIMED_OUT')
+                native_rows = [json.loads(line) for line in native_path.read_text().splitlines()]
+                assert not _observed_pause_candidates(
+                    fixture_trace, native_rows, target_cutoff_ns=timeout['target_cutoff_ns'],
+                    baseline_sequence=timeout['baseline_publish_sequence'])
         if native_gate:
             (tmp_path/'native-gate-trace.json').write_text(json.dumps(native_gate.trace, indent=2))
             native_gate.close()
