@@ -95,7 +95,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                    if scenario.startswith('native_gate_') else None)
     f = ing.source.__wrapped__()
     s = safety.local_adapter.__wrapped__()
-    run_id = 'B23_M1_FIXTURE' if (scenario.startswith('early_bind_') or scenario == 'native_gate_early') else 'M1-FIXTURE'
+    run_id = 'B23_M1_FIXTURE' if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack')) else 'M1-FIXTURE'
     invocation = 'fixture-1'
     worker_evidence = RunEvidence(tmp_path, 'worker', run_id=run_id, invocation_id=invocation)
     final_evidence = RunEvidence(tmp_path, 'final', run_id=run_id, invocation_id=invocation)
@@ -220,7 +220,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         'session_id':'b23-test', 'config_hash':'a'*64, 'backend_instance_id':22,
         'coordinator_ingress_instance_id':11, 'server_leader_pid':999,
         'native_events_path':str(native_path)}
-    if (scenario.startswith('early_bind_') or scenario == 'native_gate_early'):
+    if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack')):
         packet_path = tmp_path/'fixture-packet.json'
         packet_path.write_text(json.dumps({'run_id': run_id, 'case': 'R01a'}))
         io.descriptor['packet_path'] = str(packet_path)
@@ -416,14 +416,14 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             future = DeferredFuture(self.respond(request, len(self.raw)))
             late_futures.append(future)
             return future
-    client = DeferredClient(respond) if scenario == 'early_bind_cancel_late_ack' else controls.Client(respond)
+    client = DeferredClient(respond) if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack') else controls.Client(respond)
     outer_task = []
     io.control = BackendControlSession(LocalTrainingBackendControlPort(client),
         BackendSessionIdentity('b23-test','a'*64,'b'*64,11,22),
         emit=worker_emit, now_ns=io.now, pause=lambda seconds:pause(seconds))
     io.policy_publisher = NS(publish=adapter.on_command)
     async def pause(seconds):
-        if scenario == 'early_bind_cancel_late_ack' and late_futures and not outer_task[0].cancelled():
+        if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack') and late_futures and not outer_task[0].cancelled():
             outer_task[0].cancel()
             await asyncio.sleep(0)
         step_ns = max(10_000_000, round(seconds*1e9))
@@ -576,7 +576,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if primary_error is None:
                     raise
     try:
-        if scenario == 'early_bind_cancel_late_ack':
+        if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack'):
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(exercise())
         elif scenario in ('native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
@@ -703,7 +703,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     assert not cleanup_errors and not close_errors
     if scenario == 'early_bind_zero_superseded':
         assert len(retries) == 1 and request_times
-    if scenario == 'early_bind_cancel_late_ack':
+    if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack'):
         assert len(late_futures) == 1 and late_futures[0].ready
         assert len(late_futures[0].callbacks) == 1
         assert request_times[0] < inhibit_times[0] <= late_completion_times[0]
@@ -712,6 +712,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
         assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
         assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
+    if scenario == 'native_gate_cancel_late_ack':
+        assert any(row[0] == 'bind' and row[3] for row in native_gate.trace)
+        assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
+        assert not any(row[0] == 'admit' and row[4] for row in native_gate.trace)
     if scenario == 'native_gate_wrong_source_sequence':
         assert any(row[0] == 'enqueue' and row[3] == 1 and row[4] == 2 for row in native_gate.trace)
         inhibit_index = next(i for i, row in enumerate(native_gate.trace) if row[0] == 'inhibit')

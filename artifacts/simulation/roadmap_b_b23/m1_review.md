@@ -239,3 +239,7 @@ Từ base `efe0928e474c28601724a04e0ecc990243c55d93`, fixture đưa thêm vào C
 ### Source sequence POLICY sai và receipt đến sau inhibit
 
 Từ base `5c9d2131408a1d02f4976b31a2819084816d6161`, fixture giữ receipt do Final Python tạo nhưng tăng source sequence từ 1 lên 2 ở bản chuyển riêng tới C++ gate. Gate fault `policy_issuance_binding_mismatch`, không B1 commit. Sau fake INHIBIT gọi `Invalidate`, fixture thử đưa receipt hợp lệ đến muộn vào chính gate: `Enqueue` từ chối và giữ lỗi đầu. Đây là đối chứng C++ độc lập cho hai sự kiện trên đường giả, không kết luận về callback DDS, backend plugin, emergency zero hoặc receipt đến muộn ở runtime. Bảy probe native cùng suite policy/replay **605 PASS**, XML SHA256 `0f627924dec8d9719c2bd40e2b2509bf021b9856a16a58d6ea9ac96b50879bdb`; trace tại `_b23/m1/native-gate-seq-final`.
+
+### Hủy sau native bind trước ACK giả
+
+Từ base `6cf17e4e2b733d60fd7d16b5937c880859a88c92`, fixture early-bind cho gate C++ nhận `SetExpectedPolicyStep`, sau đó hủy task trước khi future ACK giả hoàn tất. Fake control gửi INHIBIT gọi gate `Invalidate` rồi mới hoàn tất future; ingress vẫn inhibited, không POLICY issuance/B1 commit, gate faulted/queue rỗng và pending vẫn còn. Thứ tự request < inhibit ≤ future completion được assert. RPC future/ACK, control cleanup và transport đều là model; không chứng minh xử lý RPC muộn trong native plugin hoặc emergency zero. Tám native probe cùng suite policy/replay **606 PASS**, XML SHA256 `fd099c01912c3a69f01e72010708620656643bffbf969b0860262242b807951c`.
