@@ -93,7 +93,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     controls = _load('m1_policy_control_fixture', 'test_local_training_coordinator.py')
     native_gate = (_load('m1_native_gate_helper', 'b23_m1_native_gate_helper.py').NativeGate()
                    if scenario.startswith('native_gate_') else None)
-    queue_case = scenario.removeprefix('native_gate_')
+    queue_case = scenario.removeprefix('native_gate_').removesuffix('_real_close')
     f = ing.source.__wrapped__()
     if scenario in ('native_gate_r09a_step', 'native_gate_r09a_multi'):
         original_gt = f.gt
@@ -803,7 +803,14 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             io.subscriptions, io.executor, io.pump_task, io.calls = [], None, None, []
             io._r07b_cleanup_control = None
             io._stop_worker_executor_thread = lambda **kwargs: True
-            io.close_context = lambda: context_closed.append(True) or []
+            if scenario.endswith('_real_close'):
+                io.safety_executor = None
+                io.safety_thread = None
+                io.nodes = []
+                io.context = NS(ok=lambda: True, shutdown=lambda: context_closed.append(True))
+                io._close_oracle_catchup_wake = lambda: None
+            else:
+                io.close_context = lambda: context_closed.append(True) or []
             original_emit = io.emit
             def capture_stop_emit(name, facts):
                 if name == 'WORKER_CLEANUP':
