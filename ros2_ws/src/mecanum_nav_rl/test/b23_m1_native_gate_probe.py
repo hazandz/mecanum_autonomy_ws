@@ -21,7 +21,7 @@ spec.loader.exec_module(chain)
                                       'native_gate_queue_writer_full', 'native_gate_queue_writer_error',
                                       'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                                       'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
-                                      'native_gate_receipt_delay_one_tick'])
+                                      'native_gate_receipt_delay_one_tick', 'native_gate_admission_delay_one_tick'])
 def test_native_gate_policy_chain(tmp_path, monkeypatch, scenario):
     chain.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
 

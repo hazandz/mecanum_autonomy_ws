@@ -279,16 +279,20 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             assert bytes(msg.admission_token) == fake_binding['token']
             native_token = bytes([8] * 16) if scenario in ('wrong_native_token', 'native_gate_bad_token') else bytes(msg.admission_token)
             source_ros = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
-            native_accept = (bool(native_gate.admit(native_token, source_ros, f.clock.steady))
-                             if native_gate else native_token == fake_binding['token'])
-            if native_accept and scenario == 'admission_delay_one_tick':
+            if scenario == 'native_gate_admission_delay_one_tick':
                 deferred_native_inputs.append((f.clock.steady + 10_000_000, copy.deepcopy(msg), f.clock.steady))
                 native_accept = False
-            elif native_accept:
-                fake_binding['admitted'] = True
-                admission_times.append(f.clock.steady)
             else:
-                fake_native_rejections.append(('admission_token_mismatch', msg.sample_sequence))
+                native_accept = (bool(native_gate.admit(native_token, source_ros, f.clock.steady))
+                                 if native_gate else native_token == fake_binding['token'])
+                if native_accept and scenario == 'admission_delay_one_tick':
+                    deferred_native_inputs.append((f.clock.steady + 10_000_000, copy.deepcopy(msg), f.clock.steady))
+                    native_accept = False
+                elif native_accept:
+                    fake_binding['admitted'] = True
+                    admission_times.append(f.clock.steady)
+                else:
+                    fake_native_rejections.append(('admission_token_mismatch', msg.sample_sequence))
         adapter.on_safety_input(msg)
         if native_accept:
             native_row('B23_SAFETY_INPUT_OBSERVED', {'session':'b23-test',
@@ -495,6 +499,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         for msg, enqueued in due_inputs:
             native_admission_delays.append(f.clock.steady - enqueued)
             if fake_binding['token'] is not None and bytes(msg.admission_token) == fake_binding['token']:
+                if native_gate:
+                    source_ros = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+                    assert native_gate.admit(bytes(msg.admission_token), source_ros, f.clock.steady)
                 fake_binding['admitted'] = True
                 admission_times.append(f.clock.steady)
                 native_row('B23_SAFETY_INPUT_OBSERVED', {'session':'b23-test',
@@ -625,10 +632,13 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if b1.lifecycle.snapshot.step_in_progress:
                     b1.lifecycle.abort_step('M1 fixture cleanup')
                 await io.control.inhibit(deadline_ns=io.now()+1_000_000_000)
-                if scenario == 'admission_delay_one_tick':
+                if scenario in ('admission_delay_one_tick', 'native_gate_admission_delay_one_tick'):
                     for due, msg, _enqueued in deferred_native_inputs:
                         assert due <= f.clock.steady
                         assert fake_binding['token'] is None
+                        if native_gate:
+                            source_ros = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+                            assert not native_gate.admit(bytes(msg.admission_token), source_ros, f.clock.steady)
                         fake_native_rejections.append(('late_after_inhibit', msg.sample_sequence))
                     deferred_native_inputs.clear()
                 for future in late_futures:
@@ -642,7 +652,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack'):
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(exercise())
-        elif scenario in ('native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
+        elif scenario in ('native_gate_admission_delay_one_tick', 'native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                               'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
                               'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
@@ -838,7 +848,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'admit' and row[3] == '08' * 16 and row[4] == 0
                    for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
-    if scenario not in ('native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
+    if scenario not in ('native_gate_admission_delay_one_tick', 'native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                               'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
                               'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
@@ -969,7 +979,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                                  ('ACK_OBSERVED', None)]
     assert any(receipt.final_publish_sequence == sequence and receipt.transition_id == transition_id
                for receipt in published_receipts)
-    if scenario == 'admission_delay_one_tick':
+    if scenario in ('admission_delay_one_tick', 'native_gate_admission_delay_one_tick'):
         assert native_admission_delays and min(native_admission_delays) >= 10_000_000
         assert not deferred_native_inputs
         assert any(reason == 'late_after_inhibit' for reason, _ in fake_native_rejections)
