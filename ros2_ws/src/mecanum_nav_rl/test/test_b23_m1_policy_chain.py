@@ -104,7 +104,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             return sample
         f.gt = settled_gt
     s = safety.local_adapter.__wrapped__()
-    run_id = 'B23_M1_FIXTURE' if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded')) else 'M1-FIXTURE'
+    run_id = 'B23_M1_FIXTURE' if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded', 'native_gate_direct_fence')) else 'M1-FIXTURE'
     invocation = 'fixture-1'
     worker_evidence = RunEvidence(tmp_path, 'worker', run_id=run_id, invocation_id=invocation)
     final_evidence = RunEvidence(tmp_path, 'final', run_id=run_id, invocation_id=invocation)
@@ -250,7 +250,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         'session_id':'b23-test', 'config_hash':'a'*64, 'backend_instance_id':22,
         'coordinator_ingress_instance_id':11, 'server_leader_pid':999,
         'native_events_path':str(native_path)}
-    if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded')):
+    if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded', 'native_gate_direct_fence')):
         packet_path = tmp_path/'fixture-packet.json'
         packet_path.write_text(json.dumps({'run_id': run_id, 'case': 'R01a'}))
         io.descriptor['packet_path'] = str(packet_path)
@@ -610,6 +610,26 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         await asyncio.sleep(0)
     io.pause = pause
     retries = []
+    direct_fence = []
+    if scenario == 'native_gate_direct_fence':
+        original_align = io.align_policy_step_launch_window
+        async def align_with_fence_observation(*args, **kwargs):
+            if 'after_native_ingress' not in kwargs:
+                return await original_align(*args, **kwargs)
+            callback = kwargs['after_native_ingress']
+            async def after_native_ingress(aligned):
+                assert aligned['receipt'] is None and aligned['native_direct_output']
+                expected = (aligned['final_publish_sequence'], aligned['source_sequence'],
+                            aligned['publish_stamp_ns'])
+                witness = await callback(aligned)
+                selected = witness['selected_receipt']
+                actual = (selected.final_publish_sequence, selected.source_sequence,
+                          selected.publish_stamp_ns)
+                direct_fence.append((expected, actual))
+                return witness
+            kwargs['after_native_ingress'] = after_native_ingress
+            return await original_align(*args, **kwargs)
+        io.align_policy_step_launch_window = align_with_fence_observation
     if scenario in ('early_bind_zero_superseded', 'native_gate_zero_superseded'):
         original_align = io.align_policy_step_launch_window
         async def align_with_one_intervening_tick(*args, **kwargs):
@@ -685,7 +705,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 asyncio.run(exercise())
         elif scenario in ('native_gate_admission_delay_one_tick', 'native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                               'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
-                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_r02_ledger_lookup', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_r02_ledger_lookup', 'native_gate_direct_fence', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
@@ -922,7 +942,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
     if scenario not in ('native_gate_admission_delay_one_tick', 'native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                               'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
-                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_r02_ledger_lookup', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_r02_ledger_lookup', 'native_gate_direct_fence', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             assert policy_receipt.final_publish_sequence in application_times
@@ -1083,6 +1103,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         _check_fixture_books(missing_application_book, run_id=run_id, invocation=invocation,
                              expected_receipt_key=result.issued_receipt_id)
 
+    if scenario == 'native_gate_direct_fence':
+        assert len(direct_fence) == 1 and direct_fence[0][0] == direct_fence[0][1]
     if scenario == 'native_gate_r02_ledger_lookup':
         from mecanum_nav_rl.runtime_simulation.b23_runner import r02_held_policy_receipt_from_ledger
         from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
