@@ -13,9 +13,11 @@ matrix = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(matrix)
 
 
-def expected_no_bind(phase_ms, safety_offset):
-    """Model dự báo trước cho native=1 tick, Final=20 ms; ngoài scope UNKNOWN."""
-    if phase_ms not in (3, 13, 23) or safety_offset not in (-10, 0, 10):
+def expected_no_bind(phase_ms, safety_offset, native_ticks, final_offset):
+    """Model dự báo trước cho delay dương; ngoài scope UNKNOWN."""
+    if (phase_ms not in (3, 13, 23) or safety_offset not in (-10, 0, 10)
+            or native_ticks not in (0, 1, 2) or final_offset not in (-10, 0, 10)
+            or (native_ticks == 0 and final_offset == -10)):
         return None
     # Một chuyển giao trễ buộc physics tiến ít nhất 10 ms trước poll.
     # Cả stamp receipt và current ROS phải nằm trong [65,75] ms sau scan.
@@ -28,8 +30,12 @@ def expected_no_bind(phase_ms, safety_offset):
 
 @pytest.mark.parametrize('phase', [3, 13, 23])
 @pytest.mark.parametrize('safety_offset', [-10, 0, 10])
-def test_no_bind_on_unseen_phase(tmp_path, monkeypatch, phase, safety_offset):
-    prediction = expected_no_bind(phase, safety_offset)
+@pytest.mark.parametrize(('native_ticks', 'final_offset'), [
+    (0, 0), (0, 10), (1, -10), (1, 0), (1, 10), (2, -10), (2, 0), (2, 10),
+])
+def test_no_bind_on_unseen_phase(tmp_path, monkeypatch, phase, safety_offset,
+                                 native_ticks, final_offset):
+    prediction = expected_no_bind(phase, safety_offset, native_ticks, final_offset)
     assert prediction == 'NO_BIND_NO_B1'
     monkeypatch.setenv('M1_NATIVE_GATE', '1')
     monkeypatch.setenv('M1_BACKEND_SPLIT', '1')
@@ -45,7 +51,7 @@ def test_no_bind_on_unseen_phase(tmp_path, monkeypatch, phase, safety_offset):
             kwargs['after_native_ingress'] = wrapped
         return await original(self, *args, **kwargs)
     monkeypatch.setattr(TrainingWorkerIO, 'align_policy_step_launch_window', inspect)
-    scenario = f'mx_{phase}_1_{safety_offset}_10'
+    scenario = f'mx_{phase}_{native_ticks}_{safety_offset}_{final_offset}'
     matrix.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
     events = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
     assert not callbacks
