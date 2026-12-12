@@ -85,7 +85,7 @@ def _check_fixture_books(books, *, run_id, invocation, expected_receipt_key):
                                       'wrong_source_sequence', 'queue_writer_full', 'queue_writer_error', 'queue_writer_0ms', 'queue_writer_5ms',
                                       'queue_writer_25ms', 'queue_writer_100ms', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
-def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario):
+def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario, bind_age_ns=None):
     """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
     ing = _load('m1_policy_ingress_fixture', 'test_local_training_ingress.py')
     safety = _load('m1_policy_safety_fixture', 'test_local_training_safety.py')
@@ -621,6 +621,32 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     io.pause = pause
     retries = []
     direct_fence = []
+    if bind_age_ns is not None:
+        original_align = io.align_policy_step_launch_window
+        async def align_with_age(*args, **kwargs):
+            callback = kwargs.get('after_native_ingress')
+            if callback is None:
+                return await original_align(*args, **kwargs)
+            async def after_native_ingress(aligned):
+                if direct_fence:
+                    return await callback(aligned)
+                receive_ns = int(aligned['native_ingress']['fields']['receive_ns'])
+                target_ns = receive_ns + bind_age_ns
+                assert target_ns >= f.clock.steady
+                f.clock.steady = target_ns
+                before = len(request_times)
+                result = await callback(aligned)
+                retried = result.get('retry_alignment', False)
+                binds = len(request_times) - before
+                direct_fence.append((receive_ns, target_ns, binds, retried))
+                assert retried is (bind_age_ns > 20_000_000)
+                assert binds == (0 if retried else 1)
+                if retried:
+                    raise RuntimeError('M1 fixture stops after first stale boundary')
+                return result
+            kwargs['after_native_ingress'] = after_native_ingress
+            return await original_align(*args, **kwargs)
+        io.align_policy_step_launch_window = align_with_age
     if scenario == 'native_gate_direct_fence':
         original_align = io.align_policy_step_launch_window
         async def align_with_fence_observation(*args, **kwargs):
@@ -888,6 +914,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
               [str(error) for error in close_errors])
         return
     assert not cleanup_errors and not close_errors
+    if bind_age_ns is not None:
+        receive_ns, target_ns, binds, retried = direct_fence[0]
+        assert target_ns - receive_ns == bind_age_ns
+        assert retried is (bind_age_ns > 20_000_000)
+        assert binds == (0 if retried else 1)
     if scenario in ('early_bind_zero_superseded', 'native_gate_zero_superseded'):
         assert len(retries) == 1 and request_times
     if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack'):
