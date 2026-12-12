@@ -138,3 +138,7 @@ Lệnh dùng ROS và `_b23/m1/install` setup như trên, với `M1_BACKEND_SPLIT
 Từ base `d67ded139ac8e6acde96119c711643bdc3cd6ecd`, đổi token chỉ ở transport tới native **giả**: fake gate từ chối token khác slot, Safety nhận input gốc, fake backend không tạo POLICY application; `policy_step` timeout và không B1 commit. Đây là kiểm hậu quả qua Python production với gate mô hình; so sánh token của ReceiptGate C++ là contract đối chiếu, chưa chạy native.
 
 Một lịch khác giữ token đúng, giao native admission giả sau ít nhất 10 ms trong khi Safety nhận input gốc trước; transaction commit và comparator fixture join bốn ledger. Một input fake còn tới sau fake INHIBIT được ghi `late_after_inhibit` và loại khỏi hàng fake sau khi tới hạn; không suy cleanup native. Các delay/clock khác và acceptance/watchdog thật chưa được chứng minh. Hai case và các baseline liên quan nằm trong suite nguồn, M1 chưa hoàn tất.
+
+### Hai clock trong policy fixture
+
+Từ base `ea6c4ff43e4bb97a7e658ddaccccd43b22f916fe`, ba đối chứng dừng producer giả trong `pause` và điều khiển hai clock riêng: ROS đứng/steady tiến gây timeout đúng phase `fresh inhibited safety-input native drain`; steady đứng/ROS tiến gây `worker pause did not advance monotonic clock`; ROS lùi/steady tiến gây `ROS clock rolled backward`. Clock được chụp tại lỗi trước cleanup fake, ba case không B1 commit. Đây là kiểm `TrainingWorkerIO` cùng ingress/Safety fixture, không mô phỏng producer vẫn hoạt động trong clock lỗi hoặc ROS/DDS/runtime; chưa bao phủ toàn bộ rollback/restart hợp lệ.

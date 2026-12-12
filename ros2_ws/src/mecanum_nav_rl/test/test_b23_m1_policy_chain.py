@@ -80,7 +80,7 @@ def _check_fixture_books(books, *, run_id, invocation, expected_receipt_key):
 @pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity',
                                       'wrong_receipt_uuid', 'wrong_receipt_publisher',
                                       'wrong_receipt_lifecycle', 'wrong_receipt_source',
-                                      'wrong_backend_session', 'admission_delay_one_tick', 'wrong_native_token', 'missing_policy_receipt', 'duplicate_policy_receipt', 'conflicting_policy_receipt',
+                                      'wrong_backend_session', 'ros_clock_frozen', 'steady_clock_frozen', 'ros_clock_rollback', 'admission_delay_one_tick', 'wrong_native_token', 'missing_policy_receipt', 'duplicate_policy_receipt', 'conflicting_policy_receipt',
                                       'wrong_source_sequence', 'queue_writer_full', 'queue_writer_error', 'queue_writer_0ms', 'queue_writer_5ms',
                                       'queue_writer_25ms', 'queue_writer_100ms', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
@@ -195,6 +195,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     io, _ = runner.worker()
     io.ingress, io.safety = f.ingress, NS(local_training=adapter)
     io.now, io.ros_now = lambda:f.clock.steady, lambda:f.clock.ros
+    if scenario == 'ros_clock_rollback':
+        io.last_clock_ns = f.clock.ros
+        io._r07b_rollback_observed = None
+        io._r07b_rollback_pending_before_ns = None
     io.deadline_ns = f.clock.steady + 2_000_000_000
     native_path = tmp_path/'native-events.jsonl'
     native_path.touch()
@@ -363,8 +367,20 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario == 'early_bind_cancel_late_ack' and late_futures and not outer_task[0].cancelled():
             outer_task[0].cancel()
             await asyncio.sleep(0)
-        f.advance(max(10_000_000, round(seconds*1e9)))
+        step_ns = max(10_000_000, round(seconds*1e9))
+        if scenario == 'ros_clock_frozen':
+            f.clock.steady += step_ns
+        elif scenario == 'steady_clock_frozen':
+            f.clock.ros += step_ns
+        elif scenario == 'ros_clock_rollback':
+            f.clock.ros -= step_ns
+            f.clock.steady += step_ns
+        else:
+            f.advance(step_ns)
         s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
+        if scenario in ('ros_clock_frozen', 'steady_clock_frozen', 'ros_clock_rollback'):
+            await asyncio.sleep(0)
+            return
         if writer_wait_start and not writer_release.is_set() and scenario not in ('queue_writer_full', 'queue_writer_error'):
             delay_ms = int(scenario.removeprefix('queue_writer_').removesuffix('ms'))
             if f.clock.steady - writer_wait_start[0] >= delay_ms * 1_000_000:
@@ -449,13 +465,16 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             return await original_align(*args, **kwargs)
         io.align_policy_step_launch_window = align_with_one_intervening_tick
     cleanup_errors, close_errors, stop_errors, context_closed, stop_records = [], [], [], [], []
+    clock_at_policy_start, clock_at_failure = [], []
     async def exercise():
         outer_task.append(asyncio.current_task())
         primary_error = None
+        clock_at_policy_start.append((f.clock.ros, f.clock.steady))
         try:
             return await io.policy_step(b1, (0., .4, 0.))
         except BaseException as error:
             primary_error = error
+            clock_at_failure.append((f.clock.ros, f.clock.steady))
             raise
         finally:
             if queue_writer is not None:
@@ -497,6 +516,21 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             elif scenario in ('writer_5ms', 'writer_25ms', 'receipt_delay_one_tick', 'early_bind_zero_superseded'):
                 assert isinstance(raised.value, TimeoutError)
                 assert 'POLICY step missing facts before deadline' in str(raised.value)
+            elif scenario == 'ros_clock_frozen':
+                assert isinstance(raised.value, TimeoutError)
+                assert str(raised.value) == 'fresh inhibited safety-input native drain: deadline expired'
+                assert clock_at_failure[0][0] == clock_at_policy_start[0][0]
+                assert clock_at_failure[0][1] > clock_at_policy_start[0][1]
+            elif scenario == 'ros_clock_rollback':
+                assert type(raised.value) is RuntimeError
+                assert str(raised.value) == 'ROS clock rolled backward'
+                assert clock_at_failure[0][0] < clock_at_policy_start[0][0]
+                assert clock_at_failure[0][1] > clock_at_policy_start[0][1]
+            elif scenario == 'steady_clock_frozen':
+                assert type(raised.value) is RuntimeError
+                assert str(raised.value) == 'worker pause did not advance monotonic clock'
+                assert clock_at_failure[0][0] > clock_at_policy_start[0][0]
+                assert clock_at_failure[0][1] == clock_at_policy_start[0][1]
             elif scenario == 'wrong_native_token':
                 assert isinstance(raised.value, TimeoutError)
                 assert fake_native_rejections
