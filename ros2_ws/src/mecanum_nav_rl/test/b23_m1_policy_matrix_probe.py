@@ -119,6 +119,23 @@ def test_selected_native_witness_rejects_changed_facts():
         _check_selected_native_witness(facts, [])
 
 
+
+def _check_one_timeout_clock_trace(trace, forced):
+    """Kiểm interleaving fixture đã thu; không dự báo mọi lịch timeout."""
+    seq = forced['safe_stop_sequence']
+    tick_steady, tick_ros = forced['steady_ns'], forced['ros_ns']
+    match = next(i for i, row in enumerate(trace)
+                 if row[0] == 'gate_enqueue' and row[3] == 4 and row[4] == seq)
+    enqueue = trace[match]
+    physics = next(i for i in range(match + 1, len(trace)) if trace[i][0] == 'physics')
+    yield_index = next(i for i in range(match + 1, len(trace)) if trace[i][0] == 'pause_before_yield')
+    assert enqueue[1] - tick_steady == 10_000_004
+    assert enqueue[2] == tick_ros and physics < yield_index
+    assert trace[physics][2] == tick_ros + 10_000_000
+    assert trace[yield_index][2] == trace[physics][2]
+    assert 100_000_000 - trace[yield_index][2] % 100_000_000 == 20_000_000
+
+
 def _fixture_safe_stop_revokes_pending(*, native_receive_ns, bound_ns):
     """Mô hình ranh giới ReceiptGate: đến sau bind mới revoke pending."""
     return bound_ns is not None and native_receive_ns > bound_ns
@@ -140,6 +157,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
     _, phase, delay, safety_off, final_off = scenario.split('_')
     phase, delay, safety_off, final_off = map(int, (phase, delay, safety_off, final_off))
+    trace_timeout = os.environ.get('M1_TRACE_TIMEOUT') == '1'
+    fixture_trace = []
     pending_native = []
     pending_backend = []
     split_backend = os.environ.get('M1_BACKEND_SPLIT') == '1'
@@ -378,6 +397,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     pending_final = []
     next_safety = [f.clock.steady + ((20 + safety_off) % 20 or 20) * 1_000_000]
     def publish_accepted(msg):
+        if trace_timeout:
+            fixture_trace.append(('accepted', f.clock.steady, f.clock.ros, msg.source, msg.sequence))
         due = f.clock.steady + (10 + final_off) * 1_000_000
         if due == f.clock.steady:
             final_module.FinalTwistPublisherNode._on_accepted(final_node, msg)
@@ -493,6 +514,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         ready_final = [msg for due, msg in pending_final if due <= f.clock.steady]
         pending_final[:] = [(due, msg) for due, msg in pending_final if due > f.clock.steady]
         for msg in ready_final:
+            if trace_timeout:
+                fixture_trace.append(('before_final', f.clock.steady, f.clock.ros, msg.source, msg.sequence))
             f.clock.steady += 1
             s.clock.steady = f.clock.steady
             final_module.FinalTwistPublisherNode._on_accepted(final_node, msg)
@@ -504,6 +527,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             pending_receipts[:] = [(receipt, received) for receipt, received in pending_receipts
                                    if received + delay * 10_000_000 > f.clock.steady]
             for receipt, received in ready_receipts:
+                if trace_timeout:
+                    fixture_trace.append(('gate_enqueue', f.clock.steady, f.clock.ros, receipt.source,
+                                          receipt.sequence, receipt.final_publish_sequence))
                 if not native_gate.enqueue(receipt, received + delay * 10_000_000):
                     raise RuntimeError('C++ ReceiptGate enqueue: ' + native_gate.reason())
         ready_rpc = [(request, future, count) for due, request, future, count in pending_rpc
@@ -532,6 +558,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if not scheduler_stopping[0] and f.clock.steady >= next_physics[0]:
             next_physics[0] += 10_000_000
             f.clock.ros += 10_000_000
+            if trace_timeout:
+                fixture_trace.append(('physics', f.clock.steady, f.clock.ros))
             s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
             life = copy.deepcopy(f.life)
             life.header.stamp = ing.stamp(f.clock.ros)
@@ -605,6 +633,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if not scheduler_stopping[0] and f.clock.steady >= next_safety[0]:
             next_safety[0] += 20_000_000
             adapter.tick()
+        if trace_timeout:
+            fixture_trace.append(('pause_before_yield', f.clock.steady, f.clock.ros))
         await asyncio.sleep(0)
     io.pause = pause
     retries = []
@@ -762,6 +792,13 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if scenario not in ('queue_writer_full', 'queue_writer_error'):
                     raise
         final_evidence.close()
+        if trace_timeout:
+            (tmp_path / 'fixture-clock-trace.json').write_text(json.dumps(fixture_trace, indent=2))
+            if native_gate and split_backend and scenario == 'mx_0_0_-10_0':
+                recorded = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
+                forced = next(row['facts'] for row in recorded
+                              if row['event'] == 'POLICY_BIND_ALIGNMENT_FORCED_REAL_SAFE_STOP_TICK')
+                _check_one_timeout_clock_trace(fixture_trace, forced)
         if native_gate:
             (tmp_path/'native-gate-trace.json').write_text(json.dumps(native_gate.trace, indent=2))
             native_gate.close()
