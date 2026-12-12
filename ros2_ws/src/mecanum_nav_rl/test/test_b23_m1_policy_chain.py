@@ -80,7 +80,7 @@ def _check_fixture_books(books, *, run_id, invocation, expected_receipt_key):
 @pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity',
                                       'wrong_receipt_uuid', 'wrong_receipt_publisher',
                                       'wrong_receipt_lifecycle', 'wrong_receipt_source',
-                                      'wrong_backend_session', 'missing_policy_receipt', 'duplicate_policy_receipt', 'conflicting_policy_receipt',
+                                      'wrong_backend_session', 'admission_delay_one_tick', 'wrong_native_token', 'missing_policy_receipt', 'duplicate_policy_receipt', 'conflicting_policy_receipt',
                                       'wrong_source_sequence', 'queue_writer_full', 'queue_writer_error', 'queue_writer_0ms', 'queue_writer_5ms',
                                       'queue_writer_25ms', 'queue_writer_100ms', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
@@ -223,7 +223,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     next_scan = [(f.clock.ros // 100_000_000 + 1) * 100_000_000]
     admission_times, receipt_times, application_times = [], {}, {}
     delayed_receive_times = {}
-    fake_binding = {'token':None, 'bind_started_ns':None, 'transition_id':None}
+    fake_binding = {'token':None, 'bind_started_ns':None, 'transition_id':None, 'admitted':False}
+    fake_native_rejections = []
+    deferred_native_inputs, native_admission_delays = [], []
     def native_row(kind, fields):
         row = {'kind':kind, 'fields':fields, 'run_id':run_id,
                'invocation_id':invocation, 'server_leader_pid':999}
@@ -232,13 +234,24 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     def safety_input(msg):
         assert msg.session_id == 'b23-test' and msg.config_hash == 'a'*64
         assert msg.ingress_instance_id == 11
+        native_accept = True
         if msg.admission_state == msg.ADMISSION_POLICY_OPEN:
             assert fake_binding['token'] is not None
             assert bytes(msg.admission_token) == fake_binding['token']
-            admission_times.append(f.clock.steady)
+            native_token = bytes([8] * 16) if scenario == 'wrong_native_token' else bytes(msg.admission_token)
+            native_accept = native_token == fake_binding['token']
+            if native_accept and scenario == 'admission_delay_one_tick':
+                deferred_native_inputs.append((f.clock.steady + 10_000_000, copy.deepcopy(msg), f.clock.steady))
+                native_accept = False
+            elif native_accept:
+                fake_binding['admitted'] = True
+                admission_times.append(f.clock.steady)
+            else:
+                fake_native_rejections.append(('admission_token_mismatch', msg.sample_sequence))
         adapter.on_safety_input(msg)
-        native_row('B23_SAFETY_INPUT_OBSERVED', {'session':'b23-test',
-            'backend':'22','ingress':'11','sample':str(msg.sample_sequence)})
+        if native_accept:
+            native_row('B23_SAFETY_INPUT_OBSERVED', {'session':'b23-test',
+                'backend':'22','ingress':'11','sample':str(msg.sample_sequence)})
     f.ingress.publish = safety_input
     def receipt_pub(receipt):
         published_receipts.append(copy.deepcopy(receipt))
@@ -310,6 +323,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             fake_binding['token'] = bytes(out.pending_admission_token)
         else:
             fake_binding['token'] = None
+            fake_binding['admitted'] = False
             inhibit_times.append(f.clock.steady)
         return out
     late_futures = []
@@ -356,6 +370,15 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             if f.clock.steady - writer_wait_start[0] >= delay_ms * 1_000_000:
                 writer_release_times.append(f.clock.steady)
                 writer_release.set()
+        due_inputs = [(msg, enqueued) for due, msg, enqueued in deferred_native_inputs if due <= f.clock.steady]
+        deferred_native_inputs[:] = [(due, msg, enqueued) for due, msg, enqueued in deferred_native_inputs if due > f.clock.steady]
+        for msg, enqueued in due_inputs:
+            native_admission_delays.append(f.clock.steady - enqueued)
+            if fake_binding['token'] is not None and bytes(msg.admission_token) == fake_binding['token']:
+                fake_binding['admitted'] = True
+                admission_times.append(f.clock.steady)
+                native_row('B23_SAFETY_INPUT_OBSERVED', {'session':'b23-test',
+                    'backend':'22','ingress':'11','sample':str(msg.sample_sequence)})
         life = copy.deepcopy(f.life)
         life.header.stamp = ing.stamp(f.clock.ros)
         adapter.on_lifecycle(life)
@@ -379,11 +402,13 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                     and fake_binding['bind_started_ns'] is not None
                     and received_ns > fake_binding['bind_started_ns']):
                 fake_binding['token'] = None
+                fake_binding['admitted'] = False
             if receipt.source == receipt.SOURCE_POLICY:
                 assert fake_binding['token'] is not None
                 assert receipt.transition_id == fake_binding['transition_id']
                 assert receipt.source_instance_id == 33 and receipt.sequence == 1
-            if not (scenario == 'missing_application' and receipt.source == receipt.SOURCE_POLICY):
+            can_apply = (receipt.source != receipt.SOURCE_POLICY or fake_binding['admitted'])
+            if can_apply and not (scenario == 'missing_application' and receipt.source == receipt.SOURCE_POLICY):
                 status.applied_receipt_valid = True
                 status.applied_final_publisher_instance_id = receipt.final_publisher_instance_id
                 status.applied_final_publish_sequence = receipt.final_publish_sequence
@@ -441,6 +466,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if b1.lifecycle.snapshot.step_in_progress:
                     b1.lifecycle.abort_step('M1 fixture cleanup')
                 await io.control.inhibit(deadline_ns=io.now()+1_000_000_000)
+                if scenario == 'admission_delay_one_tick':
+                    for due, msg, _enqueued in deferred_native_inputs:
+                        assert due <= f.clock.steady
+                        assert fake_binding['token'] is None
+                        fake_native_rejections.append(('late_after_inhibit', msg.sample_sequence))
+                    deferred_native_inputs.clear()
                 for future in late_futures:
                     future.complete()
                 io.control.cancel_pending_calls()
@@ -452,7 +483,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario == 'early_bind_cancel_late_ack':
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(exercise())
-        elif scenario in ('normal', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+        elif scenario in ('normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
@@ -466,6 +497,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             elif scenario in ('writer_5ms', 'writer_25ms', 'receipt_delay_one_tick', 'early_bind_zero_superseded'):
                 assert isinstance(raised.value, TimeoutError)
                 assert 'POLICY step missing facts before deadline' in str(raised.value)
+            elif scenario == 'wrong_native_token':
+                assert isinstance(raised.value, TimeoutError)
+                assert fake_native_rejections
             elif scenario == 'missing_policy_receipt':
                 assert isinstance(raised.value, TimeoutError)
                 assert 'receipt' in str(raised.value).lower()
@@ -552,7 +586,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
         assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
         assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
-    if scenario not in ('normal', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+    if scenario not in ('normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             assert policy_receipt.final_publish_sequence in application_times
@@ -615,6 +649,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                                  ('ACK_OBSERVED', None)]
     assert any(receipt.final_publish_sequence == sequence and receipt.transition_id == transition_id
                for receipt in published_receipts)
+    if scenario == 'admission_delay_one_tick':
+        assert native_admission_delays and min(native_admission_delays) >= 10_000_000
+        assert not deferred_native_inputs
+        assert any(reason == 'late_after_inhibit' for reason, _ in fake_native_rejections)
     assert admission_times[0] <= receipt_times[sequence]
     assert application_times[sequence] - receipt_times[sequence] >= (
         20_000_000 if scenario == 'application_delay_one_tick' else 10_000_000)
