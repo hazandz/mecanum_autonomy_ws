@@ -403,3 +403,11 @@ Bảy test **PASS**, XML SHA256 `f408445c7eff12318b4306339be6087713182ccae38ac7f
 ### Native admission trễ một tick
 
 Từ base `fa52e4de0662da81bbfc944b47c990c5777ddeba`, Safety Python nhận input ngay nhưng transport fixture giao input đến `ReceiptGate::RecordPolicyAdmission` sau ít nhất 10 ms virtual; gate và bốn ledger đi đến POLICY/B1 commit. Input còn treo sau fake INHIBIT được thử gọi gate và bị từ chối. Đây kiểm một lịch với physics/transport/control giả, không khẳng định độ trễ hay late callback DDS/native plugin. Native probe + policy fixture **75 PASS**, XML SHA256 `f93ec5cb44b33af181fe6678a35c7977ec5e1933bc7caadc77723bef90f98200`.
+
+### Điều kiện cần lattice cho 270 lịch ảo
+
+Từ base `42837e52e136a8a4e09f2c338c3538d9a88b8906`, bổ sung model arithmetic riêng, không gọi helper production: ROS stamp của fixture nằm trên lưới physics 10 ms; với phase 0,10,…,90 ms, residue duy nhất trong cửa sổ 65–75 ms sau cutoff là 70 ms. Theo thứ tự scheduler fixture, Final delay dương hoặc native delay dương đưa lần poll tiếp qua ít nhất một physics 10 ms; tập ứng viên cho phép rộng hơn thực tế vì bỏ qua Safety current output, identity, health và publication join. Model phân loại **240 IMPOSSIBLE theo điều kiện cần** và **30 POSSIBLE**, không khẳng định 30 sẽ bind hay commit. Một phép thử phase 5 ms cho thấy delay dương vẫn có thể theo lattice, tránh khái quát 30/240 ra phase khác.
+
+Chạy lại 270 lịch causal với C++ gate: **278 PASS** gồm 270 lịch và tám invariant; không có marker `POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF` ở 240 lịch mà model phân loại IMPOSSIBLE; 30 POSSIBLE quan sát commit, nhưng không dùng kết quả đó làm kỳ vọng đảm bảo. XML SHA256 `8a046a1877518c41becd6789c6806787cd3b898e032cc7949368a79ec1020d38`, log SHA256 `13961b3a1390bd7870d6af4749d525787366c98df2a3ada8e065c4cda4a885ad`, dữ liệu `_b23/m1/native-lattice-matrix`.
+
+Model được thiết kế **sau khi đã xem các lượt trước**, theo giả định clock và thứ tự callback cụ thể của fixture. Assertion quan sát marker production, không chứng minh không có lựa chọn nội bộ trước marker khi callback thất bại; không phải oracle liveness/feasibility độc lập đầy đủ của 270 lịch, không đại diện DDS, scheduler hay runtime thực. M1 chưa đóng.

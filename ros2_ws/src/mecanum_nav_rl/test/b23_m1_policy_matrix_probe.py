@@ -272,6 +272,36 @@ def test_native_witness_must_follow_gate_enqueue():
         _check_native_ingress_after_enqueue([row], [])
 
 
+
+def _lattice_witness_possible(phase_ms, native_delay_ticks, final_offset_ms):
+    """Superset lịch ảo: physics 10ms, delay dương qua ít nhất một physics.
+
+    Bỏ qua current output, identity, sức khỏe và publication join: True chỉ
+    là có thể theo lưới thời gian; False không phải kết luận runtime.
+    """
+    assert type(phase_ms) is int and 0 <= phase_ms < 100
+    assert native_delay_ticks in (0, 1, 2) and final_offset_ms in (-10, 0, 10)
+    minimum_advance = 0 if native_delay_ticks == 0 and final_offset_ms == -10 else 10_000_000
+    for tick in range(10):
+        stamp = (phase_ms * 1_000_000 + tick * 10_000_000) % 100_000_000
+        current = stamp + minimum_advance
+        if (65_000_000 <= stamp <= 75_000_000
+                and 65_000_000 <= current <= 75_000_000):
+            return True
+    return False
+
+
+def test_lattice_necessary_condition_over_requested_grid():
+    # 10 phase × 3 native delay × 3 Safety offset × 3 Final offset.
+    outcomes = [_lattice_witness_possible(phase, delay, final)
+                for phase, delay, _safety, final in itertools.product(
+                    range(0, 100, 10), range(3), (-10, 0, 10), (-10, 0, 10))]
+    assert len(outcomes) == 270 and outcomes.count(True) == 30
+    # Lưới phase khác có thể còn hai điểm trong cửa sổ; tránh suy công thức
+    # 30/240 thành quy tắc tổng quát ngoài tập đã giao.
+    assert _lattice_witness_possible(5, 1, -10)
+
+
 def _fixture_safe_stop_revokes_pending(*, native_receive_ns, bound_ns):
     """Mô hình ranh giới ReceiptGate: đến sau bind mới revoke pending."""
     return bound_ns is not None and native_receive_ns > bound_ns
@@ -1054,6 +1084,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if native_gate:
             native_rows = [json.loads(line) for line in native_path.read_text().splitlines()]
             _check_native_ingress_after_enqueue(native_rows, native_gate.trace)
+            if (split_backend and ack_delay_ticks == 1
+                    and not _lattice_witness_possible(phase, delay, final_off)):
+                recorded = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
+                assert not any(row['event'] == 'POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF'
+                               for row in recorded)
             (tmp_path/'native-gate-trace.json').write_text(json.dumps(native_gate.trace, indent=2))
             native_gate.close()
     if scenario in ('queue_writer_full', 'queue_writer_error'):
