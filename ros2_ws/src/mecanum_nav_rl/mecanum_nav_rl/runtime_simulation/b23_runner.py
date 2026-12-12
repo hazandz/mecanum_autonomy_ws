@@ -1389,6 +1389,11 @@ def bounded_async_worker_thread_handoff(callback):
     return wrapped
 
 
+def r01a_eager_bind_task(coroutine):
+    """Khởi chạy BIND trên loop hiện tại tới lần chờ đầu, không đổi task factory."""
+    return asyncio.Task(coroutine, loop=asyncio.get_running_loop(), eager_start=True)
+
+
 _RESET_HANDOFF_LOCK = threading.Lock()
 
 
@@ -13718,6 +13723,8 @@ class TrainingWorkerIO:
             # the same response, and take the sample watermark under ingress's
             # lock so a concurrent producer cannot cross the post-ACK fence.
             with early_bind_admission_lock:
+                if getattr(self, '_r01a_smoke', False) and early_bind.get('aborted', False):
+                    raise RuntimeError('pending admission ACK arrived after bind abort')
                 installed = early_bind.get('admission_ack')
                 if installed is not None:
                     if (installed.request_bytes != ack.request_bytes
@@ -13960,14 +13967,25 @@ class TrainingWorkerIO:
                             'bind_overlapped_exact_safe_stop_application':True,
                             'zero_stream_closed_before_exact_application':True,
                         })
-                        bind_task = asyncio.create_task(self.control.transact(
+                        if getattr(self, '_r01a_smoke', False):
+                            self.check()
+                            if self.now() >= step_deadline:
+                                raise TimeoutError('POLICY bind deadline expired before submit')
+                        bind_coroutine = self.control.transact(
                             Control.Request.OP_BIND_PENDING_STEP,
                             deadline_ns=step_deadline,
                             on_applied=arm_pending_policy_admission,
                             pending_step_index=token.step_index,
                             pending_source_sequence=token.step_index,
                             pending_transition_id=token.transition_id,
-                            action_barrier_stamp=self._time_msg(barrier)))
+                            action_barrier_stamp=self._time_msg(barrier))
+                        if getattr(self, '_r01a_smoke', False):
+                            bind_task = r01a_eager_bind_task(bind_coroutine)
+                            early_bind['task'] = bind_task
+                            if bind_task.done():
+                                bind_task.result()
+                        else:
+                            bind_task = asyncio.create_task(bind_coroutine)
 
                         async def bind_and_arm_pending_admission():
                             ack = await bind_task
@@ -14003,10 +14021,17 @@ class TrainingWorkerIO:
 
                         bind_ack_armed_task = asyncio.create_task(
                             bind_and_arm_pending_admission())
+                        if getattr(self, '_r01a_smoke', False):
+                            early_bind['ack_task'] = bind_ack_armed_task
                         # Ensure the control request is submitted before
                         # staging the held candidate, without waiting for its
                         # round-trip ACK.
                         await asyncio.sleep(0)
+                        if getattr(self, '_r01a_smoke', False):
+                            self.check()
+                            for pending_task in (bind_task, bind_ack_armed_task):
+                                if pending_task.done():
+                                    pending_task.result()
 
                         # Stage the exact B1-bound POLICY candidate as soon as
                         # the bind request is in flight. Safety already holds
@@ -14036,6 +14061,13 @@ class TrainingWorkerIO:
                         candidate_envelope.twist.linear.x = float(action[0]) * scales['max_vx_mps']
                         candidate_envelope.twist.linear.y = float(action[1]) * scales['max_vy_mps']
                         candidate_envelope.twist.angular.z = float(action[2]) * scales['max_wz_radps']
+                        if getattr(self, '_r01a_smoke', False):
+                            self.check()
+                            if self.now() >= step_deadline:
+                                raise TimeoutError('POLICY bind deadline expired before candidate publish')
+                            for pending_task in (bind_task, bind_ack_armed_task):
+                                if pending_task.done():
+                                    pending_task.result()
                         self.policy_publisher.publish(candidate_envelope)
                         early_bind.update(policy_envelope=candidate_envelope,
                             policy_candidate_published=True)
@@ -14062,6 +14094,8 @@ class TrainingWorkerIO:
 
                         admission_task = asyncio.create_task(
                             prepare_admission_while_zero_application_joins())
+                        if getattr(self, '_r01a_smoke', False):
+                            early_bind['admission_task'] = admission_task
                         # B1 accepts an issuance only after the exact native
                         # pending-step ACK is installed in ingress for this
                         # transition and action barrier. Admission sample
@@ -14130,6 +14164,8 @@ class TrainingWorkerIO:
                         try:
                             receipt_application_task = asyncio.create_task(
                                 await_exact_receipt_and_application())
+                            if getattr(self, '_r01a_smoke', False):
+                                early_bind['receipt_application_task'] = receipt_application_task
                             (receipt, candidate), prepared = await asyncio.gather(
                                 receipt_application_task, admission_task)
                             latest_zero['receipt'] = receipt
@@ -14202,11 +14238,24 @@ class TrainingWorkerIO:
                                 if early_bind_alignment else None,
                             **alignment_kwargs)
                     except BaseException:
-                        bind_task = early_bind.get('task')
-                        if bind_task is not None:
-                            if not bind_task.done():
-                                bind_task.cancel()
-                            await asyncio.gather(bind_task, return_exceptions=True)
+                        if getattr(self, '_r01a_smoke', False):
+                            with early_bind_admission_lock:
+                                early_bind['aborted'] = True
+                            tasks = [early_bind.get(key) for key in
+                                ('task', 'ack_task', 'receipt_task', 'admission_task',
+                                 'receipt_application_task')]
+                            tasks = [task for task in tasks if task is not None]
+                            for task in tasks:
+                                if not task.done():
+                                    task.cancel()
+                            if tasks:
+                                await asyncio.gather(*tasks, return_exceptions=True)
+                        else:
+                            bind_task = early_bind.get('task')
+                            if bind_task is not None:
+                                if not bind_task.done():
+                                    bind_task.cancel()
+                                await asyncio.gather(bind_task, return_exceptions=True)
                         raise
                 elif close_after_held_receipt == 'safe_stop':
                     zero_witness = await self.align_policy_step_launch_window(

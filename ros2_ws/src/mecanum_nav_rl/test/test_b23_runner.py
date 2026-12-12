@@ -16757,9 +16757,11 @@ def test_policy_step_reanchors_exact_zero_immediately_before_b1_bind(hooks):
                       'refresh', ('stream', False), 'begin']
 
 
-@pytest.mark.parametrize('receipt_cached', [True, False])
-@pytest.mark.parametrize('case', ['R01a', 'R08', 'R09a'])
-def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cached, case):
+@pytest.mark.parametrize('case,receipt_cached,abort_mode',
+    [(case, cached, 'none') for case in ('R01a', 'R08', 'R09a') for cached in (True, False)]
+    + [('R01a', False, 'cancel'), ('R01a', False, 'bind_error'),
+       ('R01a', False, 'check_error')])
+def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cached, case, abort_mode):
     from builtin_interfaces.msg import Time
     from mecanum_nav_rl.core.issued_command_cutoff import ReceiptSource
     from mecanum_nav_rl_interfaces.msg import CommandEnvelope, FinalIssuedCommandReceipt
@@ -16771,6 +16773,11 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
     run_id = f'B23_{case}_EARLY_BIND_TEST_1'
     packet_path.write_text(json.dumps({'run_id':run_id,'case':case}))
     value.descriptor = {'run_id':run_id, 'packet_path':str(packet_path)}
+    value._r01a_smoke = case == 'R01a'
+    def check(**_kwargs):
+        if abort_mode == 'check_error':
+            raise RuntimeError('worker pre-submit check failed')
+    value.check = check
     value.fault_hooks = ()
     value.freeze_step_streams = lambda **_kwargs: asyncio.sleep(0,
         result={'witness':'prior exact zero'})
@@ -16850,7 +16857,12 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
     value.ros_now = lambda:next(ros_values,1_030_000_000)
     observed = {}
     events=[]
-    value.emit=lambda name,facts:events.append((name,facts))
+    def emit(name, facts):
+        events.append((name, facts))
+        if abort_mode == 'cancel' and name == 'POLICY_STEP_DEADLINE_ARMED':
+            task = asyncio.current_task()
+            asyncio.get_running_loop().call_soon(task.cancel)
+    value.emit = emit
 
     async def return_if_ready(predicate, *, deadline_ns, phase, poll_interval_s=0.002):
         if phase == 'aligned SAFE_STOP ROS receipt':
@@ -16888,6 +16900,9 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
             observed['control_operation']=operation
             observed['control_fields']=fields
             events.append(('CONTROL_BIND_STARTED',fields))
+            observed['late_ack_callback'] = fields['on_applied']
+            if abort_mode == 'bind_error':
+                raise RuntimeError('bind failed immediately')
             await asyncio.sleep(0.01)
             events.append(('CONTROL_BIND_ACK_RETURNED', {'operation':operation}))
             return NS(request=NS(operation=operation,
@@ -16950,6 +16965,24 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
             events.append(('B1_ISSUANCE', {'sequence':envelope.sequence,
                 'action_barrier_ns':action_barrier_ns}))
 
+    if abort_mode != 'none':
+        async def abort_scenario():
+            expected = asyncio.CancelledError if abort_mode == 'cancel' else RuntimeError
+            with pytest.raises(expected):
+                await value.policy_step(B1(), (0.4, 0.0, 0.0))
+            pending = [task for task in asyncio.all_tasks()
+                       if task is not asyncio.current_task() and not task.done()]
+            assert not pending, [task.get_coro().__qualname__ for task in pending]
+            if abort_mode != 'check_error':
+                with pytest.raises(RuntimeError, match='ACK arrived after bind abort'):
+                    observed['late_ack_callback'](None)
+            else:
+                assert 'late_ack_callback' not in observed
+            assert not any(name in ('ADMISSION_ARMED', 'B1_ISSUANCE', 'POLICY_PUBLISHER_SENT')
+                           for name, _ in events)
+            assert stream_enabled['value'] is False and policy_hold['value'] is True
+        asyncio.run(abort_scenario())
+        return
     with pytest.raises(AlignmentReached):
         asyncio.run(value.policy_step(B1(), (0.4, 0.0, 0.0)))
     assert {k:observed[k] for k in ('launch','receipt','force','max_age',
@@ -17004,7 +17037,7 @@ def test_policy_step_uses_early_pinned_campaign_alignment(tmp_path, receipt_cach
     assert source.index('adapter.set_stream_enabled(False)') \
         < source.index('Control.Request.OP_BIND_PENDING_STEP') \
         < source.index('self.await_exact_r08_zero_application(')
-    bind_submit=source.index('bind_task = asyncio.create_task(self.control.transact(')
+    bind_submit=source.index('bind_coroutine = self.control.transact(')
     bind_yield=source.index('await asyncio.sleep(0)',bind_submit)
     bind_state=source.index('early_bind.update(',bind_submit)
     bind_event=source.index("self.emit('PENDING_BIND_STARTED_BEFORE_EXACT_ZERO_APPLICATION'",bind_submit)
@@ -20871,3 +20904,67 @@ def test_policy_alignment_diagnostics_queue_only_for_r01a(tmp_path, r01a):
     selected = [(row['event'], row['facts']['sequence']) for row in rows if row['event'] in diagnostics]
     assert selected == list(zip(diagnostics, range(2)))
     assert io.events == []
+
+
+def test_r01a_eager_bind_submits_real_control_session_before_ready_callback():
+    from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
+    from mecanum_nav_rl.runtime_simulation.local_training_coordinator import (
+        BackendControlSession, BackendSessionIdentity)
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        order = []
+        future = loop.create_future()
+        class Port:
+            def submit(self, request):
+                order.append(('submit', request.operation))
+                return future
+        session = BackendControlSession(Port(),
+            BackendSessionIdentity('session', 'a' * 64, 'b' * 64, 7, 8),
+            emit=lambda *_args: None, now_ns=time.monotonic_ns, pause=asyncio.sleep)
+        loop.call_soon(lambda: order.append(('competing_callback', None)))
+        coroutine = session.transact(Control.Request.OP_BIND_PENDING_STEP,
+            deadline_ns=time.monotonic_ns() + 1_000_000_000,
+            pending_step_index=1, pending_source_sequence=1,
+            pending_transition_id='step-1')
+        task = runner_module.r01a_eager_bind_task(coroutine)
+        assert order == [('submit', Control.Request.OP_BIND_PENDING_STEP)]
+        await asyncio.sleep(0)
+        assert order[1] == ('competing_callback', None)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert session._active_task is None
+        assert session._faulted and session._uncertain_mutation
+        assert session.owned_calls == (future,)
+        future.cancel()
+    asyncio.run(scenario())
+
+
+def test_r01a_eager_bind_respects_held_control_session_lock():
+    from mecanum_nav_rl_interfaces.srv import LocalTrainingBackendControl as Control
+    from mecanum_nav_rl.runtime_simulation.local_training_coordinator import (
+        BackendControlSession, BackendSessionIdentity)
+
+    async def scenario():
+        submitted = []
+        class Port:
+            def submit(self, request):
+                submitted.append(request)
+                raise AssertionError('held lock must prevent submit')
+        session = BackendControlSession(Port(),
+            BackendSessionIdentity('session', 'a' * 64, 'b' * 64, 7, 8),
+            emit=lambda *_args: None, now_ns=time.monotonic_ns, pause=asyncio.sleep)
+        await session._lock.acquire()
+        task = runner_module.r01a_eager_bind_task(session.transact(
+            Control.Request.OP_BIND_PENDING_STEP,
+            deadline_ns=time.monotonic_ns() + 1_000_000_000,
+            pending_step_index=1, pending_source_sequence=1,
+            pending_transition_id='step-1'))
+        assert not submitted and not task.done()
+        await asyncio.sleep(0)
+        assert not submitted
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        session._lock.release()
+        assert not submitted and session._active_task is None
+    asyncio.run(scenario())
