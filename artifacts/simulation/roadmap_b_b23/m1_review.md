@@ -81,6 +81,8 @@ Từ base `5a6f34249f3ad56a7345ebe3b5dc7a0482304bbd`, bỏ delivery receipt POLI
 
 ## Thăm dò 270 lịch qua `policy_step` — FAIL, chưa phải nghiệm thu
 
+**SUPERSEDED:** bản probe và kết quả tại đoạn này dùng thời điểm gửi BIND thay cho `bound_steady_ns` để mô hình revoke. Giữ lịch sử; dùng kết quả boundary-corrected ở mục cuối để đối chiếu.
+
 Tại base `807296d84c6bf9e7d2eb757c80729f3cc5d0c3dd`, `ros2_ws/src/mecanum_nav_rl/test/b23_m1_policy_matrix_probe.py` tái lập tích 10 pha × 3 độ trễ native × 3 pha Safety × 3 offset Final. Test gọi `policy_step`, ingress, Safety, session và B1 production; observation0 dựng sẵn, packet B23_/R01a chỉ là fixture, transport/ACK/native application và INHIBIT là mô hình, không phải ReceiptGate C++. Steady tiến theo poll/sự kiện; ROS tiến 10 ms khi physics tick. Safety giả phát mỗi 20 ms (−10 và +10 tương đương modulo 20); offset Final được mô hình thành trễ transport 0/10/20 ms sau Safety, không đổi header clock. Native ingress trễ 0/1/2 tick, application không trước ingress và ít nhất một physics tick sau receipt; ACK Future đến sau request một tick trong khi scheduler tiếp tục. Một số mốc được cách 1 ns để tách callback; thứ tự event cùng hạn là quy ước fixture.
 
 Chạy đúng file tường minh bên dưới: **270 case không commit** và test tổng **FAIL** vì yêu cầu ít nhất một commit. Cụ thể 120 timeout chờ SAFE_STOP application trước pending, 120 timeout native SAFE_STOP trong bind window, 30 từ chối `R08 latest backend state is not a fresh healthy zero`. 270 case kiểm không có B1 commit giả; timeout/fault kiểm local hold/inhibit, abort B1, fake token rỗng, không fake RPC chờ và không lỗi cleanup fixture. Không tuyên bố cleanup native hay runtime. Không có oracle độc lập dự báo success/timeout cho từng lịch; tính khả thi với DDS/executor/native thật là **UNKNOWN**, không gọi 270 case là PASS nghiệm thu. Điều kiện ≥1 commit giữ nguyên, không xfail.
@@ -116,3 +118,9 @@ PYTHONDONTWRITEBYTECODE=1 /home/hazan/.venvs/b23-local-training-pydantic-2.10.6-
 ```
 
 Lệnh dùng ROS setup và `_b23/m1/install/setup.bash` như trên, cần basetemp mới nếu chạy lại. B2.3/M1 vẫn `IMPLEMENTED_OFFLINE_ONLY`, 269 lịch không có oracle outcome độc lập, teardown model và A–G còn thiếu; không runtime.
+
+### Sửa boundary model SAFE_STOP / pending bind
+
+Từ base `0ceff91199d2051b891e50d0076ebc4ecfa22a79`, sửa lỗi fixture: so native receive với `bound_steady_ns` tại fake APPLIED, thay vì thời điểm gửi BIND. Source `receipt_gate.cpp:295–298` giữ pending khi receive ≤ bound. Regression model kiểm native arrival trước request, giữa request/bound, đúng bound, sau bound và khi chưa bound; đây kiểm helper fixture, không chạy ReceiptGate C++. Một lịch ở từng ordering vẫn đúng expectation đã nêu.
+
+Chạy lại 270 ordering mặc định với cùng lệnh probe: **1 failed, 271 passed**, exit 1; 271 gồm 270 kiểm no-commit và một test boundary, test tổng FAIL vì 0 commit. First error: 120 SAFE_STOP application timeout, 120 native bind window timeout, 30 R08 current backend reject. JUnit SHA `52a68ca53bfcee896eb8ef0246df8d11e7b4d9a856921e35141fbb6020ed59e9`, log SHA `39761bb7d1c4a4237510ecf1b27bf708507be150413398cee2b6683a6558f19f`; một lịch unsplit + boundary XML `6adaf6f9254038163a5d44e2f039c240c878458c6b9626a288fbb6839b7ef059`, split XML `52acf1fde8111b5196575248b1308628b8f44ced9845f4e5c153ddd3351339c3`. Các số trùng lượt superseded là kết quả kiểm lại, không khôi phục tính hợp lệ model cũ. Không có oracle outcome hoặc feasibility độc lập; fake cleanup có thể còn Final/native event, không chứng nhận teardown runtime. Chưa quét 270 ordering tách, M1 chưa hoàn tất.

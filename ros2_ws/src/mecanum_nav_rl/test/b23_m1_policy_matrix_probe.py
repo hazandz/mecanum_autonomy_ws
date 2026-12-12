@@ -82,6 +82,20 @@ def _check_fixture_books(books, *, run_id, invocation, expected_receipt_key):
     return token, publisher, sequence
 
 
+def _fixture_safe_stop_revokes_pending(*, native_receive_ns, bound_ns):
+    """Mô hình ranh giới ReceiptGate: đến sau bind mới revoke pending."""
+    return bound_ns is not None and native_receive_ns > bound_ns
+
+
+def test_pending_bind_boundary_model_before_and_after_applied():
+    request_ns, bound_ns = 100, 110
+    assert not _fixture_safe_stop_revokes_pending(native_receive_ns=request_ns - 1, bound_ns=bound_ns)
+    assert not _fixture_safe_stop_revokes_pending(native_receive_ns=request_ns + 5, bound_ns=bound_ns)
+    assert not _fixture_safe_stop_revokes_pending(native_receive_ns=bound_ns, bound_ns=bound_ns)
+    assert _fixture_safe_stop_revokes_pending(native_receive_ns=bound_ns + 1, bound_ns=bound_ns)
+    assert not _fixture_safe_stop_revokes_pending(native_receive_ns=bound_ns + 1, bound_ns=None)
+
+
 MATRIX_OUTCOMES = []
 
 @pytest.mark.parametrize('scenario', [f'mx_{p}_{d}_{a}_{b}' for p, d, a, b in itertools.product(range(0,100,10), range(3), (-10,0,10), (-10,0,10))])
@@ -443,8 +457,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                     and f.clock.steady - pending_receipts[0][1] < 20_000_000)):
                 receipt, received_ns = pending_receipts.pop(0)
                 if (receipt.source == receipt.SOURCE_SAFE_STOP
-                        and fake_binding['bind_started_ns'] is not None
-                        and received_ns + delay * 10_000_000 > fake_binding['bind_started_ns']):
+                        and _fixture_safe_stop_revokes_pending(
+                            native_receive_ns=received_ns + delay * 10_000_000,
+                            bound_ns=fake_binding['bound_ns'])):
                     fake_binding['token'] = None
                 allowed_application = (receipt.source != receipt.SOURCE_POLICY or
                     (fake_binding['token'] is not None and receipt.transition_id == fake_binding['transition_id']
