@@ -1,0 +1,48 @@
+# B2.3 M1 — replay offline và giới hạn bằng chứng
+
+**Trạng thái: IMPLEMENTED_OFFLINE_ONLY, M1 CHƯA HOÀN TẤT.** Source production được đối chiếu tại `3e9486b8da94e3f2e0fd5329d785d6e2edb4f36f`; không sửa production, không launch runtime. Nhánh làm việc `roadmap-b-b23-local-training-integration`. Kết quả dưới đây không phải R01a PASS, không phê duyệt campaign hay robot thật.
+
+## Ma trận 270 lịch
+
+`ros2_ws/src/mecanum_nav_rl/test/test_b23_m1_replay.py` tạo đủ tích Descartes: 10 pha 0–90 ms bước 10 ms × 3 độ trễ native 0/1/2 nhịp vật lý 10 ms × 3 độ lệch Safety −10/0/+10 ms × 3 độ lệch Final −10/0/+10 ms. Worker ROS và steady có hai biến đồng hồ riêng và có test cho phép từng đồng hồ tiến độc lập. Trong riêng 270 lịch cả hai tiến cùng lượng khi poll, ROS chỉ cập nhật theo nấc 10 ms; Safety offset chỉ dịch clock đọc ở thời điểm tick, Final offset chỉ dịch header stamp so với clock worker. Không cộng hai offset như một clock. Native được đưa vào bảng sau số nhịp đã chọn. Đó là **mô hình giả định**, không phải lịch ROS/DDS đo được; chưa xác minh tính khả thi của từng tổ hợp với executor và causal ordering thực. Không mô phỏng timer Safety định kỳ, backlog DDS hay biến thiên scheduler.
+
+Mỗi lịch gọi `TrainingWorkerIO.align_policy_step_launch_window` và `until` production từ source, với adapter, native ledger, clock và publisher port giả. Mô hình dự báo độc lập từ lịch được tính trước, không dựa outcome của production: **40 chọn được native, 230 timeout**; assertion yêu cầu chính xác cả hai nhóm. Khi chọn, test kiểm source sequence hiện hành, full native key, cùng scan window và bound tuổi. Khi timeout, kiểm đúng phase/deadline, không ghi nhận chọn. Hàm callback giả kết thúc fixture bằng exception có chủ đích ngay khi chọn; **không gọi BIND thực, không chứng minh application, B1 commit, bốn sổ hay cleanup sau transaction cho 270 lịch**. Một mô hình có thể cùng sai với giả định fixture; không coi bảng 40/230 là dự báo tỷ lệ runtime.
+
+Các phép thử bổ sung trực tiếp dùng API production: 20 ms headroom và 100 ms native freshness, hai clock freshness 200 ms, residence R02b 40 ms, đều có −1 ns, đúng biên, +1 ns. 40 ms là contract residence của R02b, không suy sang mọi receipt R01a. Kiểm clock độc lập chỉ chứng minh fixture có thể điều khiển riêng; chưa quét rollback/freeze ROS trong toàn ma trận.
+
+## Đối chứng đã chạy và còn thiếu
+
+- Suite nguồn liên quan chạy các test `test_b23_*` và `test_local_training_{ingress,reset,safety,coordinator}.py`, gồm test queue full/writer error, FIFO/expiry/cancel, scan/physics và transaction hiện có. Các case này độc lập với ma trận; không mặc định mỗi case được ghép với từng lịch.
+- 17 fixture hiện có kiểm thứ tự policy step và W1; một số thay alignment bằng port giả. Đã thử bỏ mock alignment trong fixture `test_policy_step_orders_ack_sample_issue_safety_application_and_commit`: lần đầu thiếu `ingress.receipts`; sau thêm danh sách rỗng, cả `ready` và `near_scan_cutoff` timeout vì fixture không cung cấp native receipt/nguồn output cần cho alignment. Script và log thử `_b23/m1/test_policy_link_probe.py`, `link-probe.log`, `link-probe-v2.log`; không suy lỗi production từ fixture thiếu producer. Chưa nối 270 lịch qua BIND/APPLY/B1.
+- Đối chứng cùng lịch pha0/delay0/offset0: marker writer giả tăng riêng steady 21 ms, ROS không tiến; đường nhanh chọn witness tuổi 0, đường chậm tới callback giả qua poll thông thường với witness >20 ms. Callback fixture dừng tại chọn; chưa chạy closure BIND thật để xác nhận retry, không coi đó là vi phạm Safety hay acceptance. Đây không phải phép đo latency writer thực.
+- Chưa có bảng đầy đủ receipt/ACK trước–sau snapshot và hủy, zero superseded, receipt trùng/mất/sai phiên/token/thứ tự, bốn sổ sai UUID/receipt, scan/noisy/contact mất/đảo iteration cho từng lịch. Chưa có ma trận R01a/R08/R09a diagnostic on/off hay phân loại lịch khả thi theo contract. Các mục đó **UNKNOWN**, không tính là PASS.
+- Matrix và boundary chỉ là phép thử offline với port giả; không xác minh ROS graph, quyền điều khiển, native watchdog thật hoặc tính an toàn robot.
+
+## Evidence bốn run, giữ riêng invocation
+
+Đã đọc packet, worker events/result, cleanup ACK và assessment của từng run; rehash manifest + guard 0 mismatch cho từng run. File tổng hợp hash đầy đủ ở `_b23/m1/evidence-audit.json` trên máy thực thi; đây là checkpoint local, không phải evidence runtime mới.
+
+| Run | Source | Invocation | Kết quả đọc từ evidence |
+|---|---|---|---|
+| `B23_R01A_W1_HEARTBEAT_505EC51_20261212_001` | `505ec51efd3736580628cfb6eec14ec7efd863b0` | `11ac480492a6406bb551adb984dfb195` | `INCOMPLETE`; reset 1 commit, observation 81D, POLICY alignment timeout; cleanup ACK cùng invocation. |
+| `B23_R01A_RESETDIAG_BASE_20261211_001` | `6e5359676593053d5d22702d5d3be2a3b4b8cdac` | `40e0402a37a64c6cb3fedef821395972` | `INCOMPLETE`, lỗi đầu native fault flags=4; không suy kết quả POLICY. |
+| `B23_R01A_RESETDIAG_CAND_20261211_001` | `fe079dc9efdaf545b343ecd0a2312b7a4481ed48` | `e18225af44974b56b174f3ebbadfc805` | `INCOMPLETE`, lỗi đầu native fault flags=4; không suy nguyên nhân từ diff. |
+| `B23_R01A_688BEA4_20261208_019` | `688bea448bb778b7cd99ce441af3241a2485dd26` | `fd66310ca3b7424b952e404da04d03df` | Runner báo `R01a_COMPLETED`, worker result 2 reset/1 POLICY; evidence thuộc SHA cũ, không áp verdict sang 3e. |
+
+Trong 505, worker row 3504 ghi 8.120 checks, gồm 7.810 `superseded_safety_output`; worker row 2020 ghi forced tick sequence 63, native row 277 ghi ingress cùng sequence, worker row 2051 ghi receipt sau đó. Đây là các mốc cùng invocation của 505; chưa có bằng chứng poll/clock tại mọi lần kiểm để xác định duy nhất vì sao chọn hụt. Runner báo 11 forced ticks và timeout; không gán timeout chỉ cho khóa, writer hoặc selector.
+
+Packet SHA / manifest SHA để định danh evidence lần lượt: 505 `20344b217f33a3a19cb64d3c480224cd71d6a0b096845d667d73c730789a5050` / `b3f4bccd31e40ec46c5242934a51b37563087cbb5c5c520880694dd6b02bcccc`; A `3c8b8e64e4a67ef73b8b7282c807a2d8a33dbdea75f24ee5837ca2f63f267508` / `e757380661cdf5bea521ee44ac7eda187492ba31407afcab2f2b770da1b04ea9`; B `f13f7aa48f8227af2106b5368be4f49cbe38247ffb81d9cc3f9f1195711944af` / `79bac59baa53764a23e51ec7d2fd1362530ab689a710302eb215932a0c166a34`; 019 `6bb6c03b3af59a5b96be813d7ac610094ac123ae51a431156a07c331dee99dfb` / `6ad4dae9d14c86d171b3859b0e18aba1d27f563cedf670e6ca67981ea47c3fca`.
+
+Không ghép timestamp, receipt hoặc identity giữa các run. Nguyên nhân quyết định của các timeout/fault vẫn chưa được chứng minh bằng replay này.
+
+## Lệnh và kết quả offline
+
+ROS interfaces được build riêng tại `_b23/m1/install` từ source hiện tại; không ghi đè `build/`, `install/`, `log/` của Owner. Chạy với ROS 2 Jazzy và interpreter `/home/hazan/.venvs/b23-local-training-pydantic-2.10.6-py312/bin/python`, `PYTHONDONTWRITEBYTECODE=1`; `PYTHONPATH` trỏ source `mecanum_nav_rl` và `mecanum_nav_bringup`, module origin được assert trong suite. Caches/JUnit/log tại `_b23/m1`, được exclude khỏi Git.
+
+- Ma trận + biên: `pytest -q -p no:cacheprovider ros2_ws/src/mecanum_nav_rl/test/test_b23_m1_replay.py` — 288 PASS, JUnit SHA `7e88aaef25909f5ffc83512cdef8fb8ae8b7da9ec367661d53061cf453fb1c13`, bao gồm 270 lịch, assertion tập kết quả, test hai clock, 15 case biên và đối chứng writer giả.
+- Suite liên quan sau bổ sung bringup vào PYTHONPATH: `1450 PASS`, JUnit SHA `0ea8d5d7e9db379c22b74ad7f6a9fd833936322604658b9340dd666626ccac0e`; xem `_b23/m1/related-final-v3.log` và XML tương ứng. Lần đầu thiếu `mecanum_nav_bringup`: 1427 PASS/6 FAIL import; giữ `_b23/m1/related.log`, không coi đó là lỗi production hay xóa lịch sử.
+- 17 fixture transaction/fence được chạy riêng: `_b23/m1/transaction.log`, 17 PASS.
+
+## PLAN_UPDATE_PROPOSAL
+
+B2.3/M1, branch `roadmap-b-b23-local-training-integration`, base `3e9486b8da94e3f2e0fd5329d785d6e2edb4f36f`: `IMPLEMENTED_OFFLINE_ONLY` cho alignment, biên và các suite đã nêu; **M1 chưa hoàn tất**, chưa có verdict feasibility 270 lịch nối trọn transaction và bốn ledger. Bước tiếp theo là fixture production nối native-first selection với control ACK, application, B1 và cleanup, cùng đối chứng liệt kê ở trên; giữ nguyên contract và không dùng kết quả cũ làm runtime acceptance. Runtime/campaign vẫn dừng.
