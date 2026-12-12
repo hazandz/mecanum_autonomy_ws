@@ -38,7 +38,7 @@ def _load(name, filename):
     return module
 
 
-def _check_fixture_books(books, *, run_id, invocation):
+def _check_fixture_books(books, *, run_id, invocation, expected_receipt_key):
     """Kiểm join fixture; không thay verifier campaign hoặc ReceiptGate C++."""
     issued = books['policy_adapter_issued']
     committed = books['b1_transition_committed']
@@ -51,6 +51,7 @@ def _check_fixture_books(books, *, run_id, invocation):
     issue, commit = issued[0], committed[0]
     token = issue['facts']['transition_id']
     assert token and token == commit['facts']['transition_id']
+    assert commit['facts']['receipt_key'] == expected_receipt_key
     publisher, sequence = map(int, commit['facts']['receipt_key'].split(':'))
     finals = [row for row in books['policy_final_published']
               if row['facts']['publish_sequence'] == sequence]
@@ -79,7 +80,7 @@ def _check_fixture_books(books, *, run_id, invocation):
 @pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity',
                                       'wrong_receipt_uuid', 'wrong_receipt_publisher',
                                       'wrong_receipt_lifecycle', 'wrong_receipt_source',
-                                      'wrong_backend_session', 'duplicate_policy_receipt', 'conflicting_policy_receipt',
+                                      'wrong_backend_session', 'missing_policy_receipt', 'duplicate_policy_receipt', 'conflicting_policy_receipt',
                                       'wrong_source_sequence', 'queue_writer_full', 'queue_writer_error', 'queue_writer_0ms', 'queue_writer_5ms',
                                       'queue_writer_25ms', 'queue_writer_100ms', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
@@ -256,6 +257,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 delivered.sequence += 1
         if scenario == 'receipt_delay_one_tick' and receipt.source == receipt.SOURCE_POLICY:
             deferred_delivery.append(delivered)
+        elif scenario == 'missing_policy_receipt' and receipt.source == receipt.SOURCE_POLICY:
+            pending_receipts.append((copy.deepcopy(receipt), f.clock.steady))
         else:
             f.ingress.on_receipt(delivered, received_ns=f.clock.steady)
             if receipt.source == receipt.SOURCE_POLICY and scenario in ('duplicate_policy_receipt', 'conflicting_policy_receipt'):
@@ -463,6 +466,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             elif scenario in ('writer_5ms', 'writer_25ms', 'receipt_delay_one_tick', 'early_bind_zero_superseded'):
                 assert isinstance(raised.value, TimeoutError)
                 assert 'POLICY step missing facts before deadline' in str(raised.value)
+            elif scenario == 'missing_policy_receipt':
+                assert isinstance(raised.value, TimeoutError)
+                assert 'receipt' in str(raised.value).lower()
             elif scenario == 'missing_application':
                 assert isinstance(raised.value, TimeoutError)
                 assert 'POLICY step missing facts before deadline' in str(raised.value)
@@ -547,6 +553,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
         assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
     if scenario not in ('normal', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+        if scenario == 'missing_policy_receipt':
+            policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
+            assert policy_receipt.final_publish_sequence in application_times
         if scenario == 'receipt_delay_one_tick':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             sequence = policy_receipt.final_publish_sequence
@@ -574,7 +583,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                  'policy_backend_applied','b1_transition_committed'):
         books[name] = [json.loads(line) for line in (tmp_path/(name+'.jsonl')).read_text().splitlines()]
     transition_id, publisher, sequence = _check_fixture_books(
-        books, run_id=run_id, invocation=invocation)
+        books, run_id=run_id, invocation=invocation,
+        expected_receipt_key=result.issued_receipt_id)
     assert transition_id == result.transition_identity.transition_id
     rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').read_text().splitlines()]
     if scenario == 'duplicate_policy_receipt':
@@ -613,16 +623,22 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     next(row for row in wrong_uuid['policy_backend_applied']
          if row['facts']['publish_sequence'] == sequence)['facts']['transition_id'] = 'wrong-uuid'
     with pytest.raises(AssertionError):
-        _check_fixture_books(wrong_uuid, run_id=run_id, invocation=invocation)
+        _check_fixture_books(wrong_uuid, run_id=run_id, invocation=invocation,
+                             expected_receipt_key=result.issued_receipt_id)
     wrong_receipt = copy.deepcopy(books)
-    wrong_receipt['b1_transition_committed'][0]['facts']['receipt_key'] = '55:999999'
+    other_sequence = next(row['facts']['publish_sequence']
+                          for row in books['policy_final_published']
+                          if row['facts']['publish_sequence'] != sequence)
+    wrong_receipt['b1_transition_committed'][0]['facts']['receipt_key'] = f'55:{other_sequence}'
     with pytest.raises(AssertionError):
-        _check_fixture_books(wrong_receipt, run_id=run_id, invocation=invocation)
+        _check_fixture_books(wrong_receipt, run_id=run_id, invocation=invocation,
+                             expected_receipt_key=result.issued_receipt_id)
 
     missing_application_book = copy.deepcopy(books)
-    missing_application_book['policy_backend_applied'] = [
-        row for row in missing_application_book['policy_backend_applied']
-        if row['facts']['publish_sequence'] != sequence
-    ]
+    application = next(row for row in missing_application_book['policy_backend_applied']
+                       if row['facts']['publish_sequence'] == sequence)
+    application['facts']['publish_sequence'] = other_sequence
+    assert all(len(missing_application_book[name]) == len(books[name]) for name in books)
     with pytest.raises((AssertionError, StopIteration)):
-        _check_fixture_books(missing_application_book, run_id=run_id, invocation=invocation)
+        _check_fixture_books(missing_application_book, run_id=run_id, invocation=invocation,
+                             expected_receipt_key=result.issued_receipt_id)
