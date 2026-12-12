@@ -80,7 +80,8 @@ def _check_fixture_books(books, *, run_id, invocation, expected_receipt_key):
 @pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity',
                                       'wrong_receipt_uuid', 'wrong_receipt_publisher',
                                       'wrong_receipt_lifecycle', 'wrong_receipt_source',
-                                      'wrong_backend_session', 'ros_clock_frozen', 'steady_clock_frozen', 'ros_clock_rollback', 'admission_delay_one_tick', 'wrong_native_token', 'missing_policy_receipt', 'duplicate_policy_receipt', 'conflicting_policy_receipt',
+                                      'wrong_backend_session', 'wrong_final_sequence', 'reordered_policy_receipts',
+                                      'ros_clock_frozen', 'steady_clock_frozen', 'ros_clock_rollback', 'admission_delay_one_tick', 'wrong_native_token', 'missing_policy_receipt', 'duplicate_policy_receipt', 'conflicting_policy_receipt',
                                       'wrong_source_sequence', 'queue_writer_full', 'queue_writer_error', 'queue_writer_0ms', 'queue_writer_5ms',
                                       'queue_writer_25ms', 'queue_writer_100ms', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
@@ -230,6 +231,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     fake_binding = {'token':None, 'bind_started_ns':None, 'transition_id':None, 'admitted':False}
     fake_native_rejections = []
     deferred_native_inputs, native_admission_delays = [], []
+    reordered_receipts, reordered_pairs = [], []
     def native_row(kind, fields):
         row = {'kind':kind, 'fields':fields, 'run_id':run_id,
                'invocation_id':invocation, 'server_leader_pid':999}
@@ -272,6 +274,16 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 delivered.source_instance_id = 34
             elif scenario == 'wrong_source_sequence':
                 delivered.sequence += 1
+            elif scenario == 'wrong_final_sequence':
+                delivered.final_publish_sequence = 1
+            elif scenario == 'reordered_policy_receipts':
+                if not reordered_receipts:
+                    reordered_receipts.append(delivered)
+                    return
+                earlier = reordered_receipts.pop()
+                reordered_pairs.append((earlier.final_publish_sequence, delivered.final_publish_sequence))
+                f.ingress.on_receipt(delivered, received_ns=f.clock.steady)
+                f.ingress.on_receipt(earlier, received_ns=f.clock.steady)
         if scenario == 'receipt_delay_one_tick' and receipt.source == receipt.SOURCE_POLICY:
             deferred_delivery.append(delivered)
         elif scenario == 'missing_policy_receipt' and receipt.source == receipt.SOURCE_POLICY:
@@ -544,8 +556,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 assert 'backend ACK identity/schema mismatch' in str(raised.value)
             elif scenario in ('wrong_receipt_uuid', 'wrong_source_sequence'):
                 assert 'receipt B1 transition identity' in str(raised.value)
-            elif scenario == 'conflicting_policy_receipt':
+            elif scenario in ('conflicting_policy_receipt', 'wrong_final_sequence'):
                 assert 'receipt same publication key changed bytes' in str(raised.value)
+            elif scenario == 'reordered_policy_receipts':
+                assert 'receipt publication source/order/context mismatch' in str(raised.value)
+                assert len(reordered_pairs) == 1 and reordered_pairs[0][0] < reordered_pairs[0][1]
             elif scenario == 'wrong_backend_session':
                 assert 'backend source identity/schema mismatch' in str(raised.value)
             elif scenario == 'wrong_receipt_source':
