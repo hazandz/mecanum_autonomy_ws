@@ -86,7 +86,8 @@ def _check_fixture_books(books, *, run_id, invocation, expected_receipt_key):
                                       'queue_writer_25ms', 'queue_writer_100ms', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
 def test_m1_real_policy_step_one_virtual_schedule(
-        tmp_path, monkeypatch, scenario, bind_age_ns=None, bind_lock_delay_ns=0):
+        tmp_path, monkeypatch, scenario, bind_age_ns=None, bind_lock_delay_ns=0,
+        bind_age_observations=None):
     """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
     ing = _load('m1_policy_ingress_fixture', 'test_local_training_ingress.py')
     safety = _load('m1_policy_safety_fixture', 'test_local_training_safety.py')
@@ -653,9 +654,11 @@ def test_m1_real_policy_step_one_virtual_schedule(
                 retried = result.get('retry_alignment', False)
                 binds = len(request_times) - before
                 direct_fence.append((receive_ns, target_ns, binds, retried))
+                if bind_age_observations is not None:
+                    bind_age_observations.append(direct_fence[-1])
                 assert retried is (bind_age_ns + bind_lock_delay_ns > 20_000_000)
                 assert binds == (0 if retried else 1)
-                if retried:
+                if retried and bind_age_observations is None:
                     raise RuntimeError('M1 fixture stops after first stale boundary')
                 return result
             kwargs['after_native_ingress'] = after_native_ingress
