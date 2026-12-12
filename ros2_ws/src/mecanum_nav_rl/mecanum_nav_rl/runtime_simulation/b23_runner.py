@@ -1500,11 +1500,22 @@ def r01a_ingress_lock_capture(io):
         except Exception:
             emit_probe._metadata_errors = True
     wake_probe = getattr(io, '_physics_wake_probe', None)
+    queue_probe = getattr(getattr(io, '_event_sink_owner', None), '_holder_probe', None)
+    if queue_probe is not None:
+        try:
+            queue_probe.open()
+        except BaseException:
+            queue_probe.metadata_errors += 1
     if wake_probe is not None:
         wake_probe.open()
     try:
         yield
     finally:
+        if queue_probe is not None:
+            try:
+                queue_probe.close()
+            except BaseException:
+                queue_probe.metadata_errors += 1
         if wake_probe is not None:
             wake_probe.close()
         if hasattr(emit_probe, 'close_window'):
@@ -10598,7 +10609,11 @@ class TrainingWorkerIO:
                         'run_id':self.descriptor['run_id'], 'invocation_id':self.descriptor['invocation_id'],
                         'window':report['window'], 'max_callbacks':32,
                         'threshold_ns':0, 'dropped':getattr(self, '_oracle_dispatch_dropped', 0),
-                        'records':getattr(self, '_oracle_dispatch_records', [])})
+                        'records':getattr(self, '_oracle_dispatch_records', []),
+                        'queue_holder':getattr(getattr(self, '_event_sink_owner', None),
+                            '_holder_probe', None).report()
+                            if getattr(getattr(self, '_event_sink_owner', None), '_holder_probe', None)
+                            is not None else None})
                     try:
                         write_record_once(Path(self.descriptor['run_root'])/'scan-split-probe.json', {
                             'schema':'b23_scan_split_probe/v1',
@@ -15236,9 +15251,98 @@ def append_producer_timing_safely(owner, item):
         pass
 
 
+class BoundedQueueHolderProbe:
+    """Bracket gate thực, bounded; thiếu marker hoặc record là UNKNOWN."""
+    def __init__(self, capacity=4096):
+        import collections
+        import itertools
+        if type(capacity) is not int or capacity <= 0:
+            raise ValueError('queue holder probe capacity must be a positive integer')
+        self.records = collections.deque(maxlen=capacity)
+        self._ids = itertools.count()
+        self._appends = itertools.count()
+        self._window = None
+        self.metadata_errors = 0
+
+    def open(self):
+        start = time.monotonic_ns()
+        self._window = {'start_ns':start, 'deadline_ns':start + 3_000_000_000, 'end_ns':None}
+
+    def close(self):
+        if self._window is not None:
+            self._window['end_ns'] = time.monotonic_ns()
+
+    def active(self):
+        window = self._window
+        return window is not None and window['end_ns'] is None and time.monotonic_ns() < window['deadline_ns']
+
+    _FIELDS = ('id', 'event', 'collected_ns', 'thread_native_id', 'incomplete',
+        'acquire_before_ns', 'acquire_before_cpu_ns', 'acquire_after_ns', 'acquire_after_cpu_ns',
+        'put_before_ns', 'put_after_ns', 'release_before_ns', 'release_before_cpu_ns',
+        'release_after_ns', 'release_after_cpu_ns')
+    _MARKS = {'acquire_before':(5, 6), 'acquire_after':(7, 8),
+        'put_before':(9, None), 'put_after':(10, None),
+        'release_before':(11, 12), 'release_after':(13, 14)}
+
+    def mark(self, record, stage):
+        try:
+            wall, cpu = self._MARKS[stage]
+            record[wall] = time.monotonic_ns()
+            if cpu is not None:
+                record[cpu] = time.thread_time_ns()
+        except BaseException:
+            record[4] = True
+            self.metadata_errors += 1
+
+    def guard(self, condition, event, collected_ns):
+        return _QueueHolderGuard(self, condition, event, collected_ns)
+
+    def report(self):
+        # Chỉ gọi sau khi toàn bộ producer đã join, không đọc khi đang ghi.
+        import itertools
+        total = next(self._appends)
+        self._appends = itertools.count(total)
+        return {'window':self._window, 'capacity':self.records.maxlen,
+            'dropped':max(0,total-len(self.records)), 'metadata_errors':self.metadata_errors,
+            'records':[dict(zip(self._FIELDS, row)) for row in self.records]}
+
+
+class _QueueHolderGuard:
+    def __init__(self, probe, condition, event, collected_ns):
+        self.probe, self.condition = probe, condition
+        try:
+            self.record = [next(probe._ids), event, collected_ns, threading.get_native_id(), False] + [None] * 10
+        except BaseException:
+            probe.metadata_errors += 1
+            self.record = None
+
+    def __enter__(self):
+        record = self.record
+        if record is not None:
+            self.probe.mark(record, 'acquire_before')
+        self.condition.acquire()
+        if record is not None:
+            self.probe.mark(record, 'acquire_after')
+        return record
+
+    def __exit__(self, exc_type, exc, traceback):
+        record = self.record
+        if record is not None:
+            self.probe.mark(record, 'release_before')
+        self.condition.release()
+        if record is not None:
+            self.probe.mark(record, 'release_after')
+            try:
+                self.probe.records.append(tuple(record))
+                next(self.probe._appends)
+            except BaseException:
+                self.probe.metadata_errors += 1
+        return False
+
+
 class QueuedRunEvidence:
     """Queue worker evidence writes away from ROS callbacks; overflow fails closed."""
-    def __init__(self, evidence, *, capacity=4096):
+    def __init__(self, evidence, *, capacity=4096, holder_probe=None):
         import queue
         if type(capacity) is not int or capacity <= 0:
             raise ValueError('evidence queue capacity must be a positive integer')
@@ -15249,6 +15353,7 @@ class QueuedRunEvidence:
         self._error = None
         self._sink_error = None
         self._timing_local = threading.local()
+        self._holder_probe = holder_probe
         self._thread = threading.Thread(target=self._write, name='b23-worker-evidence-writer', daemon=True)
         self._thread.start()
 
@@ -15280,6 +15385,16 @@ class QueuedRunEvidence:
         else:
             trace['omitted'] += 1
 
+    def _holder_guard(self, event, collected_ns):
+        probe = self._holder_probe
+        if probe is not None:
+            try:
+                if probe.active():
+                    return probe.guard(self._condition, event, collected_ns)
+            except BaseException:
+                probe.metadata_errors += 1
+        return self._condition
+
     def record(self, event, facts):
         import queue
         trace = valid_producer_timing(self._timing_local)
@@ -15294,15 +15409,19 @@ class QueuedRunEvidence:
         if trace is None:
             collected_ns = time.monotonic_ns()
             snapshot = copy.deepcopy(facts)
-            with self._condition:
+            probe = self._holder_probe
+            with (self._condition if probe is None else self._holder_guard(event, collected_ns)) as holder:
                 if self._closed:
                     raise RuntimeError('queued worker evidence writer is closed')
                 self.raise_if_error()
                 try:
+                    if isinstance(holder, list): probe.mark(holder, 'put_before')
                     self._queue.put_nowait((collected_ns, event, snapshot))
                 except queue.Full as error:
                     self._error = RuntimeError('queued worker evidence capacity exceeded')
                     raise self._error from error
+                finally:
+                    if isinstance(holder, list): probe.mark(holder, 'put_after')
             return
         started = time.monotonic_ns()
         cpu_started = time.thread_time_ns()
@@ -15312,17 +15431,20 @@ class QueuedRunEvidence:
         cpu_copied = time.thread_time_ns()
         acquired = cpu_acquired = completed = cpu_completed = None
         try:
-            with self._condition:
+            probe = self._holder_probe
+            with (self._condition if probe is None else self._holder_guard(event, collected_ns)) as holder:
                 acquired, cpu_acquired = time.monotonic_ns(), time.thread_time_ns()
                 if self._closed:
                     raise RuntimeError('queued worker evidence writer is closed')
                 self.raise_if_error()
                 try:
+                    if isinstance(holder, list): probe.mark(holder, 'put_before')
                     self._queue.put_nowait((collected_ns, event, snapshot))
                 except queue.Full as error:
                     self._error = RuntimeError('queued worker evidence capacity exceeded')
                     raise self._error from error
                 finally:
+                    if isinstance(holder, list): probe.mark(holder, 'put_after')
                     completed, cpu_completed = time.monotonic_ns(), time.thread_time_ns()
         finally:
             if event == 'PHYSICS_PAIR':
@@ -15987,7 +16109,8 @@ async def training_child(path):
     clock_probe_enabled = clock_catchup_probe_enabled(packet)
     gil_probe_enabled = gil_cond_probe_enabled(packet)
     sink = QueuedRunEvidence(RunEvidence(descriptor['run_root'], 'worker',
-        run_id=descriptor['run_id'], invocation_id=descriptor['invocation_id']))
+        run_id=descriptor['run_id'], invocation_id=descriptor['invocation_id']),
+        holder_probe=BoundedQueueHolderProbe() if lock_attribution else None)
     io = None
     primary, cleanup_errors, outcome = None, [], None
     try:
