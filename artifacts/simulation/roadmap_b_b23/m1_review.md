@@ -411,3 +411,9 @@ Từ base `42837e52e136a8a4e09f2c338c3538d9a88b8906`, bổ sung model arithmetic
 Chạy lại 270 lịch causal với C++ gate: **278 PASS** gồm 270 lịch và tám invariant; không có marker `POLICY_STEP_BIND_WINDOW_ALIGNED_AFTER_SCAN_CUTOFF` ở 240 lịch mà model phân loại IMPOSSIBLE; 30 POSSIBLE quan sát commit, nhưng không dùng kết quả đó làm kỳ vọng đảm bảo. XML SHA256 `8a046a1877518c41becd6789c6806787cd3b898e032cc7949368a79ec1020d38`, log SHA256 `13961b3a1390bd7870d6af4749d525787366c98df2a3ada8e065c4cda4a885ad`, dữ liệu `_b23/m1/native-lattice-matrix`.
 
 Model được thiết kế **sau khi đã xem các lượt trước**, theo giả định clock và thứ tự callback cụ thể của fixture. Assertion quan sát marker production, không chứng minh không có lựa chọn nội bộ trước marker khi callback thất bại; không phải oracle liveness/feasibility độc lập đầy đủ của 270 lịch, không đại diện DDS, scheduler hay runtime thực. M1 chưa đóng.
+
+### Holdout phase cho điều kiện cần lattice
+
+Từ base `fca99c8c713ad1fd4d2d762ce0675249ea5f9e70`, chọn trước chín lịch phase 2/12/22 ms chưa có trong tập 270 gốc, mỗi phase với `(native delay, Final offset)` là `(0,−10)`, `(0,0)`, `(1,−10)` ms/tick; Safety offset 0. Model lattice phân loại trước ba POSSIBLE và sáu IMPOSSIBLE. Chạy policy fixture causal + gate C++: sáu IMPOSSIBLE không phát marker alignment như dự đoán; ba POSSIBLE chỉ một B1 commit, hai timeout do selected receipt thiếu native application tại cutoff. **9 PASS**, XML SHA256 `ece4c5d42223633faedc29eb10a5b88737d6cde1d8687e644241fed4ec22f7f5`.
+
+Đây là holdout nhỏ cho điều kiện **cần**, không chứng minh POSSIBLE đủ cho B1 và không là oracle liveness đầy đủ cho 270 lịch gốc. Phase holdout, clock, RPC, physics và transport là fixture; không suy feasibility DDS/runtime.
