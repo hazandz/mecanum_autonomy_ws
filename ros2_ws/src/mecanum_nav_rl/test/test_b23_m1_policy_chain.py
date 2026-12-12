@@ -636,6 +636,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             callback = kwargs['after_native_ingress']
             async def after_native_ingress(aligned):
                 if not retries:
+                    if scenario == 'native_gate_zero_superseded':
+                        assert aligned['receipt'] is None and aligned['native_direct_output']
                     original_sequence = adapter.last_output.sequence
                     adapter.tick()
                     assert adapter.last_output.sequence > original_sequence
