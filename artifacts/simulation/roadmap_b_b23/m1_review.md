@@ -201,3 +201,23 @@ PYTHONPATH="$PWD/ros2_ws/src/mecanum_nav_rl:$PWD/ros2_ws/src/mecanum_nav_bringup
 ```
 
 Probe được gọi tường minh, không tự thêm vào suite mặc định. Không sửa production, không launch hoặc tạo runtime packet.
+
+### Ma trận split với ReceiptGate C++
+
+Từ base `fd4fd8c8a6869a01769b2a68535f4d6f428048e9`, bật riêng `M1_NATIVE_GATE=1` cùng `M1_BACKEND_SPLIT=1`: transport fixture đưa receipt vào `Enqueue` đúng thời điểm đến đã mô hình hóa; nếu cùng thời điểm ACK, scheduler xử lý receipt trước ACK. Physics fixture gọi `ConsumeNext`; chỉ `Anchored`/`Applied` mới tạo backend application. `SetExpectedPolicyStep`, `RecordPolicyAdmission`, watchdog và `Invalidate` gọi C++ thật; bốn ledger vẫn kiểm bằng checker fixture. Clock, RPC/ACK, DDS, physics, receipt observation0 và backend status là model. Sau inhibit, receipt chưa tới được journal giả ghi reject, **không** gọi C++ cho receipt đến trễ đó; không coi đây là kiểm cleanup plugin hay chứng minh xử lý receipt sau shutdown.
+
+Đã chạy đủ 270 lịch, cộng 2 test invariant: **272 passed; 30 commit, 240 timeout**, tất cả timeout ở `post-cutoff native SAFE_STOP ingress with POLICY bind window`. Có 270 trace gate tách biệt: mỗi trace ghi `Invalidate` với faulted/queue rỗng/không pending; tổng 30 bind, không `ConsumeNext` trả disposition fault. Trên lịch commit, receipt key của B1 phải có `Applied` trong trace gate. XML SHA256 `666dbf97dbd15731662a6289b0b2301647cf771ac51ed6b04ec33b2a070d8895`, log SHA256 `57e5cfb353a3af1796e07122e76d78741f88ad70c2e0fd0`; trace và log nằm trong `_b23/m1/native-matrix-full`. Hai lịch định hướng của model gate giả vẫn PASS khi không bật `M1_NATIVE_GATE`.
+
+Đây là quét thăm dò với scheduler và fixture nêu trên, không phải acceptance, không có oracle độc lập cho phần lớn lịch và không chứng minh tính khả thi DDS/ROS hay chạy native plugin. Việc tổng 30/240 giống model cũ không chứng minh hai model tương đương; thời điểm enqueue/consume khác model cũ. M1 chưa hoàn tất.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source _b23/m1/install/setup.bash
+M1_BACKEND_SPLIT=1 M1_NATIVE_GATE=1 \
+  PYTHONPATH="$PWD/ros2_ws/src/mecanum_nav_rl:$PWD/ros2_ws/src/mecanum_nav_bringup:$PYTHONPATH" \
+  PYTHONDONTWRITEBYTECODE=1 /home/hazan/.venvs/b23-local-training-pydantic-2.10.6-py312/bin/python -m pytest -q -s \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_policy_matrix_probe.py \
+  --basetemp=_b23/m1/native-matrix-full --junitxml=_b23/m1/native-matrix-full.xml
+```
+
+Bridge cần được build theo lệnh ở mục trước; không launch hay tạo packet.

@@ -106,6 +106,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     pending_native = []
     pending_backend = []
     split_backend = os.environ.get('M1_BACKEND_SPLIT') == '1'
+    use_native = os.environ.get('M1_NATIVE_GATE') == '1'
+    assert not use_native or split_backend
+    native_gate = (_load('m1_native_gate', 'b23_m1_native_gate_helper.py').NativeGate()
+                   if use_native else None)
     ing = _load('m1_policy_ingress_fixture', 'test_local_training_ingress.py')
     safety = _load('m1_policy_safety_fixture', 'test_local_training_safety.py')
     runner = _load('m1_policy_worker_fixture', 'test_b23_runner.py')
@@ -172,7 +176,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     b1 = LocalTrainingB1Adapter(f.ingress, artifact, asset, scan_transform=lambda:transform,
                                 emit=worker_emit)
     b1.begin_reset()
-    f.ingress.on_receipt(f.receipt(1))
+    initial_receipt_1 = f.receipt(1)
+    f.ingress.on_receipt(initial_receipt_1)
+    if native_gate:
+        assert native_gate.enqueue(initial_receipt_1, f.clock.steady)
+        assert native_gate.consume(f.clock.ros, f.clock.steady) == (2, 1)
     f.advance()
     f.ingress.on_ground_truth(f.gt())
     initial_status = f.backend(iteration=1, sequence=1)
@@ -189,7 +197,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     f.advance()
     f.ingress.on_ground_truth(f.gt())
     f.ingress.on_backend(f.backend(iteration=2, sequence=2))
-    f.ingress.on_receipt(f.receipt(2))
+    initial_receipt_2 = f.receipt(2)
+    f.ingress.on_receipt(initial_receipt_2)
+    if native_gate:
+        assert native_gate.enqueue(initial_receipt_2, f.clock.steady)
+        assert native_gate.consume(f.clock.ros, f.clock.steady) == (3, 2)
     _, selected = b1.commit_observation0(reset_cutoff)
     pending_ack = f.ack(Control.Request.OP_CONFIRM_OBSERVATION0)
     request = pending_ack.request
@@ -266,8 +278,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert msg.ingress_instance_id == 11
         native_accept = True
         if msg.admission_state == msg.ADMISSION_POLICY_OPEN:
-            native_accept = (fake_binding['token'] is not None
-                             and bytes(msg.admission_token) == fake_binding['token'])
+            source_ros = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+            native_accept = (bool(native_gate.admit(bytes(msg.admission_token), source_ros, f.clock.steady))
+                             if native_gate else (fake_binding['token'] is not None
+                             and bytes(msg.admission_token) == fake_binding['token']))
             if native_accept:
                 admission_times.append(f.clock.steady)
         adapter.on_safety_input(msg)
@@ -357,10 +371,16 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         out.applied_physics_iteration = max(1, f.ingress._last_join_iteration)
         out.applied_sim_stamp = ing.stamp(f.clock.ros)
         if req.operation == req.OP_BIND_PENDING_STEP:
+            if native_gate:
+                barrier = req.action_barrier_stamp.sec * 1_000_000_000 + req.action_barrier_stamp.nanosec
+                assert native_gate.bind(req.pending_step_index, req.pending_transition_id, barrier,
+                                        f.clock.ros, f.clock.steady)
             out.pending_admission_token = [7]*16
             fake_binding['token'] = bytes(out.pending_admission_token)
             fake_binding['bound_ns'] = f.clock.steady
         else:
+            if native_gate:
+                native_gate.inhibit(f.clock.steady)
             fake_binding['token'] = None
             inhibit_times.append(f.clock.steady)
             if split_backend:
@@ -426,6 +446,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         due_times += [due for due, _ in pending_final]
         due_times += [due for due, _ in pending_native]
         due_times += [due for due, _ in pending_rejections]
+        if native_gate:
+            due_times += [received + delay * 10_000_000 for _, received in pending_receipts]
         if split_backend:
             due_times += [due for due, _ in pending_backend]
         due_times += [due for due, *_ in pending_rpc]
@@ -439,6 +461,14 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             final_module.FinalTwistPublisherNode._on_accepted(final_node, msg)
             f.clock.steady += 1
             s.clock.steady = f.clock.steady
+        if native_gate:
+            ready_receipts = [(receipt, received) for receipt, received in pending_receipts
+                              if received + delay * 10_000_000 <= f.clock.steady]
+            pending_receipts[:] = [(receipt, received) for receipt, received in pending_receipts
+                                   if received + delay * 10_000_000 > f.clock.steady]
+            for receipt, received in ready_receipts:
+                if not native_gate.enqueue(receipt, received + delay * 10_000_000):
+                    raise RuntimeError('C++ ReceiptGate enqueue: ' + native_gate.reason())
         ready_rpc = [(request, future, count) for due, request, future, count in pending_rpc
                      if due <= f.clock.steady]
         pending_rpc[:] = [(due, request, future, count) for due, request, future, count in pending_rpc
@@ -488,28 +518,42 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             iteration = f.ingress._last_join_iteration + 1
             f.ingress.on_ground_truth(f.gt())
             status = f.backend(iteration=iteration, sequence=iteration)
-            if (pending_receipts and f.clock.steady - pending_receipts[0][1] >= max(10_000_000, delay * 10_000_000)
-                    and not (scenario == 'application_delay_one_tick'
-                    and pending_receipts[0][0].source == pending_receipts[0][0].SOURCE_POLICY
-                    and f.clock.steady - pending_receipts[0][1] < 20_000_000)):
-                receipt, received_ns = pending_receipts.pop(0)
-                if (receipt.source == receipt.SOURCE_SAFE_STOP
-                        and _fixture_safe_stop_revokes_pending(
-                            native_receive_ns=received_ns + delay * 10_000_000,
-                            bound_ns=fake_binding['bound_ns'])):
-                    fake_binding['token'] = None
-                allowed_application = (receipt.source != receipt.SOURCE_POLICY or
-                    (fake_binding['token'] is not None and receipt.transition_id == fake_binding['transition_id']
-                     and receipt.source_instance_id == 33 and receipt.sequence == 1))
-                if allowed_application and not (scenario == 'missing_application' and receipt.source == receipt.SOURCE_POLICY):
+            if native_gate:
+                if native_gate.lib.m1_gate_watchdog(native_gate.ptr, f.clock.steady):
+                    raise RuntimeError('C++ ReceiptGate watchdog expired')
+                disposition, native_key = native_gate.consume(f.clock.ros, f.clock.steady)
+                if disposition == 6:
+                    raise RuntimeError('C++ ReceiptGate fault: ' + native_gate.reason())
+                if disposition in (2, 3):
                     status.applied_receipt_valid = True
-                    status.applied_final_publisher_instance_id = receipt.final_publisher_instance_id
-                    status.applied_final_publish_sequence = receipt.final_publish_sequence
+                    status.applied_final_publisher_instance_id = 55
+                    status.applied_final_publish_sequence = native_key
                     status.applied_physics_iteration = iteration
                     status.applied_sim_stamp = ing.stamp(f.clock.ros)
-                    application_times[receipt.final_publish_sequence] = f.clock.steady
-                    if scenario == 'wrong_backend_session' and receipt.source == receipt.SOURCE_POLICY:
-                        status.session_id = 'wrong-session'
+                    application_times[native_key] = f.clock.steady
+            else:
+                if (pending_receipts and f.clock.steady - pending_receipts[0][1] >= max(10_000_000, delay * 10_000_000)
+                        and not (scenario == 'application_delay_one_tick'
+                        and pending_receipts[0][0].source == pending_receipts[0][0].SOURCE_POLICY
+                        and f.clock.steady - pending_receipts[0][1] < 20_000_000)):
+                    receipt, received_ns = pending_receipts.pop(0)
+                    if (receipt.source == receipt.SOURCE_SAFE_STOP
+                            and _fixture_safe_stop_revokes_pending(
+                                native_receive_ns=received_ns + delay * 10_000_000,
+                                bound_ns=fake_binding['bound_ns'])):
+                        fake_binding['token'] = None
+                    allowed_application = (receipt.source != receipt.SOURCE_POLICY or
+                        (fake_binding['token'] is not None and receipt.transition_id == fake_binding['transition_id']
+                         and receipt.source_instance_id == 33 and receipt.sequence == 1))
+                    if allowed_application and not (scenario == 'missing_application' and receipt.source == receipt.SOURCE_POLICY):
+                        status.applied_receipt_valid = True
+                        status.applied_final_publisher_instance_id = receipt.final_publisher_instance_id
+                        status.applied_final_publish_sequence = receipt.final_publish_sequence
+                        status.applied_physics_iteration = iteration
+                        status.applied_sim_stamp = ing.stamp(f.clock.ros)
+                        application_times[receipt.final_publish_sequence] = f.clock.steady
+                        if scenario == 'wrong_backend_session' and receipt.source == receipt.SOURCE_POLICY:
+                            status.session_id = 'wrong-session'
             if split_backend:
                 pending_backend.append((f.clock.steady, status))
             else:
@@ -591,14 +635,14 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 result = asyncio.run(exercise())
                 MATRIX_OUTCOMES.append((scenario, 'COMMIT'))
             except (TimeoutError, RuntimeError) as error:
-                if split_backend and scenario == 'mx_90_0_-10_-10':
+                if not native_gate and split_backend and scenario == 'mx_90_0_-10_-10':
                     raise AssertionError('Heartbeat fixture phase 90 phải commit') from error
-                if scenario == 'mx_0_0_-10_-10':
+                if not native_gate and scenario == 'mx_0_0_-10_-10':
                     if split_backend:
                         raise AssertionError('Lịch giả đã chọn phải commit theo ordering fixture') from error
                     assert type(error) is RuntimeError
                     assert str(error) == 'R08 latest backend state is not a fresh healthy zero'
-                allowed = ('SAFE_STOP application before pending step',
+                allowed = ('C++ ReceiptGate', 'SAFE_STOP application before pending step',
                            'exact post-cutoff SAFE_STOP application in POLICY bind window',
                            'first post-ACK admission publication',
                            'exact POLICY receipt or pinned publisher cutoff evidence',
@@ -681,6 +725,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if scenario not in ('queue_writer_full', 'queue_writer_error'):
                     raise
         final_evidence.close()
+        if native_gate:
+            (tmp_path/'native-gate-trace.json').write_text(json.dumps(native_gate.trace, indent=2))
+            native_gate.close()
     if scenario in ('queue_writer_full', 'queue_writer_error'):
         assert close_errors and stop_errors and context_closed == [True]
         assert 'queued worker evidence writer failed' in str(stop_errors[0])
@@ -749,8 +796,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         books, run_id=run_id, invocation=invocation,
         expected_receipt_key=result.issued_receipt_id)
     assert transition_id == result.transition_identity.transition_id
+    if native_gate:
+        assert any(row[0] == 'consume' and row[2] == 3 and row[3] == sequence
+                   for row in native_gate.trace)
     rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').read_text().splitlines()]
-    if split_backend and scenario == 'mx_0_0_-10_-10':
+    if not native_gate and split_backend and scenario == 'mx_0_0_-10_-10':
         events = [row['event'] for row in rows]
         assert events.index('EXACT_ZERO_APPLICATION_JOINED_WITH_PENDING_BIND') < next(
             i for i, row in enumerate(rows)
