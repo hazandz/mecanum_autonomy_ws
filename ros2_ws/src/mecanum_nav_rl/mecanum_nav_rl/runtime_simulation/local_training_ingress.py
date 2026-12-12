@@ -1246,8 +1246,32 @@ class LocalTrainingIngress:
                 return  # Exact replay không làm mới receive age.
             received = self.now()
             self._record_receive_clock(received, self.ros_now())
+            previous_view = self._reset_scan_view
+            previous_token = self._physics_retention_token
+            previous_window = self._r01a_reset_pair_window
+            can_rebase = (self._r01a_reset_pair_window_enabled
+                and not self._scan_view_poisoned
+                and isinstance(previous_view, ResetScanView)
+                and previous_view.lifecycle_identity is not None
+                and previous_window is not None and previous_window[0] is previous_token)
             with self._scan_view_transition():
+                transition_token = self._physics_retention_token
                 self._put(self.scans, stamp, ReceivedScan(stamp, received, raw), 'scan')
+            current_view = self._reset_scan_view
+            if (can_rebase and self._physics_retention_token is transition_token
+                    and self._r01a_reset_pair_window is previous_window
+                    and isinstance(current_view, ResetScanView)
+                    and (current_view.lifecycle_identity, current_view.barrier_ns,
+                         current_view.scan_reset_stamp_ns) ==
+                        (previous_view.lifecycle_identity, previous_view.barrier_ns,
+                         previous_view.scan_reset_stamp_ns)):
+                by_iteration = self._physics_pairs_by_iteration
+                by_stamp = self._physics_pairs_by_stamp
+                if (len(by_iteration) == len(self.physics_pairs) == len(by_stamp)
+                        and all(by_iteration.get(pair.iteration) is pair
+                                and by_stamp.get(pair.stamp_ns) is pair
+                                for pair in previous_window[1])):
+                    self._r01a_reset_pair_window = (transition_token, previous_window[1])
 
     def on_receipt(self, msg, *, received_ns=None):
         if not isinstance(msg, FinalIssuedCommandReceipt):

@@ -3803,3 +3803,183 @@ def test_scan_update_and_lifecycle_change_invalidate_retention(source):
     lifecycle.episode_generation += 1
     f.ingress.bind_lifecycle(lifecycle)
     assert not f.ingress.is_physics_retention_token_current(token)
+
+
+def test_measurements_reuses_pair_after_successful_scan_while_lock_held(source):
+    import asyncio
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+    f = source
+    f.ingress._r01a_reset_pair_window_enabled = True
+    io = object.__new__(TrainingWorkerIO)
+    io.ingress = f.ingress
+    io._r01a_smoke = True
+    io._r06b_measurement_fault = {}
+    io.fault_hooks = set()
+    io.now = time.monotonic_ns
+    io.ros_now = lambda: f.clock.ros
+    io.deadline_ns = io.now() + 2_000_000_000
+    io.check = lambda **kwargs: None
+    io.pause = asyncio.sleep
+    io.fresh_reset_scan = lambda **kwargs: NS(stamp_ns=f.clock.ros, received_steady_ns=f.clock.steady)
+    io._reset_scan_clearance = lambda _pair: 1.0
+    events = []
+    io.emit = lambda event, facts: events.append((event, facts))
+    held, release = threading.Event(), threading.Event()
+
+    def produce(iteration):
+        f.advance()
+        f.ingress.on_ground_truth(f.gt())
+        f.ingress.on_backend(f.backend(iteration=iteration, sequence=iteration))
+
+    def hold_lock():
+        with f.ingress.lock:
+            held.set()
+            assert release.wait(1)
+
+    async def run():
+        io._physics_pair_event = asyncio.Event()
+        asyncio.get_running_loop().call_soon(produce, 1)
+        stream = io.measurements(deadline_ns=io.deadline_ns, after_iteration=0)
+        first = await anext(stream)
+        produce(2)
+        previous_token = f.ingress._physics_retention_token
+        previous_pair = f.ingress.physics_pair_for_iteration(2)
+        f.advance()
+        f.ingress.on_scan(_reset_scan_fixture(f))
+        assert not f.ingress.is_physics_retention_token_current(previous_token)
+        token, pairs = f.ingress._r01a_reset_pair_window
+        assert token is f.ingress._physics_retention_token
+        assert pairs[-1] is previous_pair
+        thread = threading.Thread(target=hold_lock)
+        thread.start()
+        assert held.wait(1)
+        try:
+            second = await asyncio.wait_for(anext(stream), timeout=.1)
+            assert not release.is_set()
+        finally:
+            release.set()
+            thread.join(1)
+            await stream.aclose()
+        assert not thread.is_alive()
+        assert (first.iteration, second.iteration) == (1, 2)
+        assert first.session_id == second.session_id == 'b23-test'
+        recorded = [facts for event, facts in events if event == 'RESET_MEASUREMENT']
+        assert [facts['iteration'] for facts in recorded] == [1, 2]
+        assert recorded[-1]['reused_published_pair'] is True
+        assert recorded[-1]['snapshot_busy_polls'] == 1
+    asyncio.run(run())
+
+
+def _prepare_scan_rebase_pair(f):
+    f.ingress._r01a_reset_pair_window_enabled = True
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.on_backend(f.backend())
+    return f.ingress._r01a_reset_pair_window
+
+
+def test_scan_rebase_preserves_old_token_invalid_and_replay(source):
+    f = source
+    window = _prepare_scan_rebase_pair(f)
+    f.advance()
+    scan = _reset_scan_fixture(f)
+    f.ingress.on_scan(scan)
+    current = f.ingress._r01a_reset_pair_window
+    assert current[0] is f.ingress._physics_retention_token
+    assert not f.ingress.is_physics_retention_token_current(window[0])
+    assert current[1] is window[1]
+    f.ingress.on_scan(scan)
+    assert f.ingress._r01a_reset_pair_window is current
+
+
+def test_scan_rebase_refuses_invalidated_token_or_missing_retained_pair(source):
+    f = source
+    window = _prepare_scan_rebase_pair(f)
+    with f.ingress.lock:
+        f.ingress._invalidate_physics_retention()
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    assert f.ingress._r01a_reset_pair_window is window
+    assert not f.ingress.is_physics_retention_token_current(window[0])
+
+
+def test_scan_rebase_refuses_index_identity_mismatch(source):
+    f = source
+    window = _prepare_scan_rebase_pair(f)
+    pair = window[1][0]
+    with f.ingress.lock:
+        f.ingress._physics_pairs_by_iteration[pair.iteration] = replace(pair)
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    assert f.ingress._r01a_reset_pair_window is window
+    assert not f.ingress.is_physics_retention_token_current(window[0])
+
+
+def test_scan_rebase_does_not_revive_evicted_pair(source):
+    from collections import deque
+    f = source
+    window = _prepare_scan_rebase_pair(f)
+    first = window[1][0]
+    with f.ingress.lock:
+        f.ingress.physics_pairs = deque(f.ingress.physics_pairs, maxlen=1)
+        f.ingress._retain_physics_pair(replace(first, iteration=2, stamp_ns=first.stamp_ns + 1))
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    assert f.ingress._r01a_reset_pair_window is window
+    assert not f.ingress.is_physics_retention_token_current(window[0])
+
+
+def test_scan_rebase_disabled_does_not_retag_window(source):
+    f = source
+    window = _prepare_scan_rebase_pair(f)
+    f.ingress._r01a_reset_pair_window_enabled = False
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    assert f.ingress._r01a_reset_pair_window is window
+    assert not f.ingress.is_physics_retention_token_current(window[0])
+
+
+@pytest.mark.parametrize('failure', ['token_changed', 'scan_failed'])
+def test_scan_rebase_refuses_interrupted_transition(source, monkeypatch, failure):
+    f = source
+    window = _prepare_scan_rebase_pair(f)
+    original = f.ingress._put
+    def altered(*args, **kwargs):
+        if failure == 'token_changed':
+            f.ingress._invalidate_physics_retention()
+        else:
+            raise RuntimeError('scan mutation failed')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(f.ingress, '_put', altered)
+    f.advance()
+    if failure == 'scan_failed':
+        with pytest.raises(RuntimeError, match='scan mutation failed'):
+            f.ingress.on_scan(_reset_scan_fixture(f))
+    else:
+        f.ingress.on_scan(_reset_scan_fixture(f))
+    assert f.ingress._r01a_reset_pair_window is window
+    assert not f.ingress.is_physics_retention_token_current(window[0])
+
+
+def test_scan_rebase_does_not_cross_reset(source):
+    f = source
+    window = _prepare_scan_rebase_pair(f)
+    f.ingress.reset_noise(2026102901)
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    assert f.ingress._r01a_reset_pair_window is window
+    assert not f.ingress.is_physics_retention_token_current(window[0])
+
+
+def test_scan_rebase_does_not_cross_lifecycle_barrier(source):
+    f = source
+    window = _prepare_scan_rebase_pair(f)
+    lifecycle = copy.deepcopy(f.life)
+    lifecycle.sequence += 1
+    lifecycle.barrier_stamp = stamp(910_000_000)
+    f.ingress.bind_lifecycle(lifecycle)
+    f.advance()
+    f.ingress.on_scan(_reset_scan_fixture(f))
+    assert f.ingress._r01a_reset_pair_window is window
+    assert not f.ingress.is_physics_retention_token_current(window[0])
