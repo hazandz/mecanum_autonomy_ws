@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 from rclpy.serialization import deserialize_message, serialize_message
-from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt, SimulationContactState
+from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt, SimulationContactState, LocalTrainingSafetyInput
 from mecanum_nav_rl.runtime_simulation.b23_runner import (
     FinalPublicationView, RunEvidence, TrainingWorkerIO,
 )
@@ -77,7 +77,7 @@ def _check_fixture_books(books, *, run_id, invocation):
 @pytest.mark.parametrize('scenario', ['normal', 'missing_application', 'wrong_ack_identity',
                                       'wrong_receipt_uuid', 'wrong_receipt_publisher',
                                       'wrong_receipt_lifecycle', 'wrong_receipt_source',
-                                      'wrong_backend_session', 'ack_delay_one_tick', 'application_delay_one_tick',
+                                      'wrong_backend_session', 'early_bind_normal', 'early_bind_cancel_late_ack', 'early_bind_zero_superseded', 'ack_delay_one_tick', 'application_delay_one_tick',
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
 def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario):
     """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
@@ -87,7 +87,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     controls = _load('m1_policy_control_fixture', 'test_local_training_coordinator.py')
     f = ing.source.__wrapped__()
     s = safety.local_adapter.__wrapped__()
-    run_id, invocation = 'M1-FIXTURE', 'fixture-1'
+    run_id = 'B23_M1_FIXTURE' if scenario.startswith('early_bind_') else 'M1-FIXTURE'
+    invocation = 'fixture-1'
     worker_evidence = RunEvidence(tmp_path, 'worker', run_id=run_id, invocation_id=invocation)
     final_evidence = RunEvidence(tmp_path, 'final', run_id=run_id, invocation_id=invocation)
     def worker_emit(name, facts):
@@ -159,6 +160,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         'session_id':'b23-test', 'config_hash':'a'*64, 'backend_instance_id':22,
         'coordinator_ingress_instance_id':11, 'server_leader_pid':999,
         'native_events_path':str(native_path)}
+    if scenario.startswith('early_bind_'):
+        packet_path = tmp_path/'fixture-packet.json'
+        packet_path.write_text(json.dumps({'run_id': run_id, 'case': 'R01a'}))
+        io.descriptor['packet_path'] = str(packet_path)
     io.document = {'training':{'local_training':{'max_vx_mps':.25,
         'max_vy_mps':.2, 'max_wz_radps':.8}}}
     io.policy_source_id, io.safe_stop_source_id = 33, 44
@@ -254,13 +259,45 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             fake_binding['token'] = bytes(out.pending_admission_token)
         else:
             fake_binding['token'] = None
+            inhibit_times.append(f.clock.steady)
         return out
-    client = controls.Client(respond)
+    late_futures = []
+    inhibit_times, late_completion_times = [], []
+    class DeferredFuture:
+        def __init__(self, value):
+            self.value, self.callbacks, self.ready = value, [], False
+        def add_done_callback(self, callback):
+            self.callbacks.append(callback)
+        def done(self):
+            return self.ready
+        def result(self):
+            assert self.ready
+            return self.value
+        def cancel(self):
+            return False  # RPC native mô hình không hủy được.
+        def complete(self):
+            late_completion_times.append(f.clock.steady)
+            self.ready = True
+            for callback in self.callbacks:
+                callback(self)
+    class DeferredClient(controls.Client):
+        def call_async(self, request):
+            if request.operation != request.OP_BIND_PENDING_STEP:
+                return super().call_async(request)
+            self.raw.append(serialize_message(request))
+            future = DeferredFuture(self.respond(request, len(self.raw)))
+            late_futures.append(future)
+            return future
+    client = DeferredClient(respond) if scenario == 'early_bind_cancel_late_ack' else controls.Client(respond)
+    outer_task = []
     io.control = BackendControlSession(LocalTrainingBackendControlPort(client),
         BackendSessionIdentity('b23-test','a'*64,'b'*64,11,22),
         emit=worker_emit, now_ns=io.now, pause=lambda seconds:pause(seconds))
     io.policy_publisher = NS(publish=adapter.on_command)
     async def pause(seconds):
+        if scenario == 'early_bind_cancel_late_ack' and late_futures and not outer_task[0].cancelled():
+            outer_task[0].cancel()
+            await asyncio.sleep(0)
         f.advance(max(10_000_000, round(seconds*1e9)))
         s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
         life = copy.deepcopy(f.life)
@@ -310,7 +347,28 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         adapter.tick()
         await asyncio.sleep(0)
     io.pause = pause
+    retries = []
+    if scenario == 'early_bind_zero_superseded':
+        original_align = io.align_policy_step_launch_window
+        async def align_with_one_intervening_tick(*args, **kwargs):
+            callback = kwargs['after_native_ingress']
+            async def after_native_ingress(aligned):
+                if not retries:
+                    original_sequence = adapter.last_output.sequence
+                    adapter.tick()
+                    assert adapter.last_output.sequence > original_sequence
+                    before_requests = len(request_times)
+                    result = await callback(aligned)
+                    assert result.get('retry_alignment') is True
+                    assert len(request_times) == before_requests
+                    retries.append((original_sequence, adapter.last_output.sequence))
+                    return result
+                return await callback(aligned)
+            kwargs['after_native_ingress'] = after_native_ingress
+            return await original_align(*args, **kwargs)
+        io.align_policy_step_launch_window = align_with_one_intervening_tick
     async def exercise():
+        outer_task.append(asyncio.current_task())
         try:
             return await io.policy_step(b1, (0., .4, 0.))
         finally:
@@ -319,15 +377,20 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             if b1.lifecycle.snapshot.step_in_progress:
                 b1.lifecycle.abort_step('M1 fixture cleanup')
             await io.control.inhibit(deadline_ns=io.now()+1_000_000_000)
+            for future in late_futures:
+                future.complete()
             io.control.cancel_pending_calls()
     try:
-        if scenario in ('normal', 'writer_100ms', 'ack_delay_one_tick', 'application_delay_one_tick'):
+        if scenario == 'early_bind_cancel_late_ack':
+            with pytest.raises(asyncio.CancelledError):
+                asyncio.run(exercise())
+        elif scenario in ('normal', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
-            if scenario in ('writer_5ms', 'writer_25ms', 'receipt_delay_one_tick'):
+            if scenario in ('writer_5ms', 'writer_25ms', 'receipt_delay_one_tick', 'early_bind_zero_superseded'):
                 assert isinstance(raised.value, TimeoutError)
                 assert 'POLICY step missing facts before deadline' in str(raised.value)
             elif scenario == 'missing_application':
@@ -346,7 +409,18 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     finally:
         worker_evidence.close()
         final_evidence.close()
-    if scenario not in ('normal', 'writer_100ms', 'ack_delay_one_tick', 'application_delay_one_tick'):
+    if scenario == 'early_bind_zero_superseded':
+        assert len(retries) == 1 and request_times
+    if scenario == 'early_bind_cancel_late_ack':
+        assert len(late_futures) == 1 and late_futures[0].ready
+        assert len(late_futures[0].callbacks) == 1
+        assert request_times[0] < inhibit_times[0] <= late_completion_times[0]
+        assert late_completion_times[0] - request_times[0] < 100_000_000
+        assert f.ingress.pending_ack is None
+        assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
+        assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
+        assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
+    if scenario not in ('normal', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick'):
         if scenario == 'receipt_delay_one_tick':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             sequence = policy_receipt.final_publish_sequence
