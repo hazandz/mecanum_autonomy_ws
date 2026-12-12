@@ -257,7 +257,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if msg.admission_state == msg.ADMISSION_POLICY_OPEN:
             assert fake_binding['token'] is not None
             assert bytes(msg.admission_token) == fake_binding['token']
-            native_token = bytes([8] * 16) if scenario == 'wrong_native_token' else bytes(msg.admission_token)
+            native_token = bytes([8] * 16) if scenario in ('wrong_native_token', 'native_gate_bad_token') else bytes(msg.admission_token)
             source_ros = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
             native_accept = (bool(native_gate.admit(native_token, source_ros, f.clock.steady))
                              if native_gate else native_token == fake_binding['token'])
@@ -366,6 +366,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         else:
             if native_gate:
                 native_gate.inhibit(f.clock.steady)
+                if scenario == 'native_gate_bad_token':
+                    assert native_gate.reason() == 'policy_admission_wait_expired'
+                    assert not native_gate.admit(bytes([7] * 16), f.clock.ros, f.clock.steady)
+                    assert native_gate.consume(f.clock.ros, f.clock.steady)[0] == 6
+                    assert native_gate.reason() == 'policy_admission_wait_expired'
             fake_binding['token'] = None
             fake_binding['admitted'] = False
             inhibit_times.append(f.clock.steady)
@@ -562,7 +567,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
-            if scenario == 'queue_writer_full':
+            if scenario == 'native_gate_bad_token':
+                assert str(raised.value) == 'C++ ReceiptGate fault: policy_admission_wait_expired'
+            elif scenario == 'queue_writer_full':
                 assert 'capacity exceeded' in str(raised.value)
             elif scenario == 'queue_writer_error':
                 assert 'queued worker evidence writer failed' in str(raised.value)
@@ -680,6 +687,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
         assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
         assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
+    if scenario == 'native_gate_bad_token':
+        assert any(row[0] == 'admit' and row[3] == '08' * 16 and row[4] == 0
+                   for row in native_gate.trace)
+        assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
     if scenario not in ('native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)

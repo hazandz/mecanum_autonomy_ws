@@ -67,4 +67,4 @@ class NativeGate:
         self.trace.append(('inhibit', steady, self.lib.m1_gate_faulted(self.ptr),
                            self.lib.m1_gate_empty(self.ptr), self.lib.m1_gate_pending(self.ptr)))
         assert self.lib.m1_gate_faulted(self.ptr)
-        assert self.lib.m1_gate_empty(self.ptr) and not self.lib.m1_gate_pending(self.ptr)
+        assert self.lib.m1_gate_empty(self.ptr)

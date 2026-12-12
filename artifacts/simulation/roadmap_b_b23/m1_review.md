@@ -221,3 +221,9 @@ M1_BACKEND_SPLIT=1 M1_NATIVE_GATE=1 \
 ```
 
 Bridge cần được build theo lệnh ở mục trước; không launch hay tạo packet.
+
+### Đối chứng token sai với gate C++
+
+Từ base `fa37a6ae9a47f9794f328226a952df1d6358148f`, fixture policy giữ nguyên thông điệp Safety Python nhưng chuyển token `08…08` thay vì `07…07` sang bridge native; đây là fault injection tại ranh giới giả, không mô phỏng CDR/DDS. Gate từ chối admission sai, sau đó `ConsumeNext` báo `policy_admission_wait_expired`; không có B1 commit. Cleanup fixture gửi INHIBIT qua control giả; gate `Invalidate` xóa queue và giữ fault đầu. Sau đó thử lại admission với token đúng vẫn bị từ chối và `ConsumeNext` vẫn fault. Ba lịch normal, early, token sai **3 PASS**, XML SHA256 `79c25b8ddbd144208fa50deb1d97d378ffa7d673c662084ec6939bac8300d07e`.
+
+**Correction:** helper trước yêu cầu `HasPendingPolicyStep() == false` sau mọi `Invalidate`. Đối chứng token sai cho thấy pending vẫn còn; `ReceiptGate::Fault` và `Invalidate` xóa queue nhưng không xóa `pending_policy_`. Helper đã bỏ giả định đó và vẫn kiểm fault/queue; riêng token sai kiểm pending còn tồn tại. Những lần matrix trước đã quan sát pending=0 trên 270 trace cụ thể, không suy đây là invariant của mọi cleanup. `backend_system.cpp` xử lý INHIBIT còn đóng policy và yêu cầu emergency zero, nhưng test này không chạy backend plugin hoặc chứng minh zero vật lý; không gọi đây là cleanup runtime PASS. Không sửa production, không thay contract.
