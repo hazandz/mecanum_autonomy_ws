@@ -461,7 +461,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             disposition, native_key = native_gate.consume(f.clock.ros, f.clock.steady)
             if disposition == 6:
                 raise RuntimeError('C++ ReceiptGate fault: ' + native_gate.reason())
-            if disposition in (2, 3):
+            drop_policy_application = (scenario == 'native_gate_missing_application'
+                                       and any(receipt.final_publish_sequence == native_key
+                                               and receipt.source == receipt.SOURCE_POLICY
+                                               for receipt in published_receipts))
+            if disposition in (2, 3) and not drop_policy_application:
                 status.applied_receipt_valid = True
                 status.applied_final_publisher_instance_id = 55
                 status.applied_final_publish_sequence = native_key
@@ -567,7 +571,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
-            if scenario == 'native_gate_bad_token':
+            if scenario == 'native_gate_missing_application':
+                assert isinstance(raised.value, TimeoutError)
+                assert 'POLICY step missing facts before deadline' in str(raised.value)
+            elif scenario == 'native_gate_bad_token':
                 assert str(raised.value) == 'C++ ReceiptGate fault: policy_admission_wait_expired'
             elif scenario == 'queue_writer_full':
                 assert 'capacity exceeded' in str(raised.value)
@@ -687,6 +694,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
         assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
         assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
+    if scenario == 'native_gate_missing_application':
+        policy_keys = {row[2] for row in native_gate.trace
+                       if row[0] == 'enqueue' and row[3] == 1 and row[5]}
+        assert any(row[0] == 'consume' and row[2] == 3 and row[3] in policy_keys
+                   for row in native_gate.trace)
+        assert not any(key in application_times for key in policy_keys)
     if scenario == 'native_gate_bad_token':
         assert any(row[0] == 'admit' and row[3] == '08' * 16 and row[4] == 0
                    for row in native_gate.trace)
