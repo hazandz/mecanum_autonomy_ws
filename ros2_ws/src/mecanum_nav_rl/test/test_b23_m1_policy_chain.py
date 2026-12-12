@@ -282,6 +282,14 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         published_receipts.append(copy.deepcopy(receipt))
         if native_gate:
             assert native_gate.enqueue(receipt, f.clock.steady), native_gate.reason()
+            if (scenario in ('native_gate_duplicate', 'native_gate_conflict') and receipt.source == receipt.SOURCE_POLICY
+                    and not any(row[0] == 'duplicate_injected' for row in native_gate.trace)):
+                duplicate = copy.deepcopy(receipt)
+                if scenario == 'native_gate_conflict':
+                    duplicate.final_command.linear.x += 0.001
+                assert native_gate.enqueue(duplicate, f.clock.steady)
+                native_gate.trace.append(('duplicate_injected', f.clock.steady,
+                                          receipt.final_publish_sequence))
         receipt_times[receipt.final_publish_sequence] = f.clock.steady
         delivered = copy.deepcopy(receipt)
         if receipt.source == receipt.SOURCE_POLICY:
@@ -565,13 +573,15 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         if scenario == 'early_bind_cancel_late_ack':
             with pytest.raises(asyncio.CancelledError):
                 asyncio.run(exercise())
-        elif scenario in ('native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+        elif scenario in ('native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
-            if scenario == 'native_gate_missing_application':
+            if scenario == 'native_gate_conflict':
+                assert str(raised.value) == 'C++ ReceiptGate fault: publication_key_content_conflict'
+            elif scenario == 'native_gate_missing_application':
                 assert isinstance(raised.value, TimeoutError)
                 assert 'POLICY step missing facts before deadline' in str(raised.value)
             elif scenario == 'native_gate_bad_token':
@@ -694,6 +704,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
         assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
         assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
+    if scenario == 'native_gate_conflict':
+        assert any(row[0] == 'consume' and row[2] == 6 for row in native_gate.trace)
     if scenario == 'native_gate_missing_application':
         policy_keys = {row[2] for row in native_gate.trace
                        if row[0] == 'enqueue' and row[3] == 1 and row[5]}
@@ -704,7 +716,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'admit' and row[3] == '08' * 16 and row[4] == 0
                    for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
-    if scenario not in ('native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+    if scenario not in ('native_gate_duplicate', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             assert policy_receipt.final_publish_sequence in application_times
@@ -738,6 +750,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         books, run_id=run_id, invocation=invocation,
         expected_receipt_key=result.issued_receipt_id)
     assert transition_id == result.transition_identity.transition_id
+    if scenario == 'native_gate_duplicate':
+        duplicate_key = next(row[2] for row in native_gate.trace if row[0] == 'duplicate_injected')
+        assert any(row[0] == 'consume' and row[2] == 4 and row[3] == 0
+                   for row in native_gate.trace)
+        assert sum(row[0] == 'consume' and row[2] == 3 and row[3] == duplicate_key
+                   for row in native_gate.trace) == 1
     if native_gate:
         policy_keys = {row[2] for row in native_gate.trace
                        if row[0] == 'enqueue' and row[3] == 1 and row[5]}
