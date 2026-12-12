@@ -95,7 +95,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                    if scenario.startswith('native_gate_') else None)
     f = ing.source.__wrapped__()
     s = safety.local_adapter.__wrapped__()
-    run_id = 'B23_M1_FIXTURE' if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack')) else 'M1-FIXTURE'
+    run_id = 'B23_M1_FIXTURE' if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded')) else 'M1-FIXTURE'
     invocation = 'fixture-1'
     worker_evidence = RunEvidence(tmp_path, 'worker', run_id=run_id, invocation_id=invocation)
     final_evidence = RunEvidence(tmp_path, 'final', run_id=run_id, invocation_id=invocation)
@@ -220,7 +220,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         'session_id':'b23-test', 'config_hash':'a'*64, 'backend_instance_id':22,
         'coordinator_ingress_instance_id':11, 'server_leader_pid':999,
         'native_events_path':str(native_path)}
-    if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack')):
+    if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded')):
         packet_path = tmp_path/'fixture-packet.json'
         packet_path.write_text(json.dumps({'run_id': run_id, 'case': 'R01a'}))
         io.descriptor['packet_path'] = str(packet_path)
@@ -522,7 +522,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         await asyncio.sleep(0)
     io.pause = pause
     retries = []
-    if scenario == 'early_bind_zero_superseded':
+    if scenario in ('early_bind_zero_superseded', 'native_gate_zero_superseded'):
         original_align = io.align_policy_step_launch_window
         async def align_with_one_intervening_tick(*args, **kwargs):
             callback = kwargs['after_native_ingress']
@@ -599,7 +599,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             elif scenario == 'queue_writer_error':
                 assert 'queued worker evidence writer failed' in str(raised.value)
                 assert isinstance(raised.value.__cause__, OSError)
-            elif scenario in ('writer_5ms', 'writer_25ms', 'receipt_delay_one_tick', 'early_bind_zero_superseded'):
+            elif scenario in ('writer_5ms', 'writer_25ms', 'receipt_delay_one_tick', 'early_bind_zero_superseded', 'native_gate_zero_superseded'):
                 assert isinstance(raised.value, TimeoutError)
                 assert 'POLICY step missing facts before deadline' in str(raised.value)
             elif scenario == 'ros_clock_frozen':
@@ -701,7 +701,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
               [str(error) for error in close_errors])
         return
     assert not cleanup_errors and not close_errors
-    if scenario == 'early_bind_zero_superseded':
+    if scenario in ('early_bind_zero_superseded', 'native_gate_zero_superseded'):
         assert len(retries) == 1 and request_times
     if scenario in ('early_bind_cancel_late_ack', 'native_gate_cancel_late_ack'):
         assert len(late_futures) == 1 and late_futures[0].ready
@@ -712,6 +712,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
         assert not any(receipt.source == receipt.SOURCE_POLICY for receipt in published_receipts)
         assert not (tmp_path/'policy_adapter_issued.jsonl').exists()
+    if scenario == 'native_gate_zero_superseded':
+        assert len(retries) == 1 and request_times
+        assert any(row[0] == 'bind' and row[3] for row in native_gate.trace)
     if scenario == 'native_gate_cancel_late_ack':
         assert any(row[0] == 'bind' and row[3] for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)

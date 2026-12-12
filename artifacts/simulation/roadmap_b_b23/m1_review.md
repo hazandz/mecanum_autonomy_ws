@@ -243,3 +243,7 @@ Từ base `5c9d2131408a1d02f4976b31a2819084816d6161`, fixture giữ receipt do F
 ### Hủy sau native bind trước ACK giả
 
 Từ base `6cf17e4e2b733d60fd7d16b5937c880859a88c92`, fixture early-bind cho gate C++ nhận `SetExpectedPolicyStep`, sau đó hủy task trước khi future ACK giả hoàn tất. Fake control gửi INHIBIT gọi gate `Invalidate` rồi mới hoàn tất future; ingress vẫn inhibited, không POLICY issuance/B1 commit, gate faulted/queue rỗng và pending vẫn còn. Thứ tự request < inhibit ≤ future completion được assert. RPC future/ACK, control cleanup và transport đều là model; không chứng minh xử lý RPC muộn trong native plugin hoặc emergency zero. Tám native probe cùng suite policy/replay **606 PASS**, XML SHA256 `fd099c01912c3a69f01e72010708620656643bffbf969b0860262242b807951c`.
+
+### Zero bị thay trước early bind với gate C++
+
+Từ base `148872d666e99b45080de969ef6301c4f036ed78`, fixture gọi Safety tick thật ngay giữa alignment và callback fence: closure trả `retry_alignment`, số request BIND chưa tăng. Sau retry gate C++ có bind; lịch kết thúc timeout vì lifecycle freshness, không B1 commit. Đây là một interleaving giả lập, không chứng minh nguyên nhân của các lượt runtime. Chín native probe cùng suite policy/replay **607 PASS**, XML SHA256 `51cb562c618f8972df3350e2a905c38bd8cbb5ec9d586342571f3bc2368f5ef9`. ACK/physics/transport và cleanup vẫn fixture.
