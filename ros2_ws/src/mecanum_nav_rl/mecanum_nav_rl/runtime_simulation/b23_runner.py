@@ -1403,8 +1403,9 @@ class BoundedClockCatchupProbe:
         self.window = None
         self.clock_rows = []
         self.deferred_rows = []
-        self.dropped = {'clock':0, 'deferred':0}
-        self.metadata_errors = {'clock':0, 'deferred':0}
+        self.reader_rows = []
+        self.dropped = {'clock':0, 'deferred':0, 'reader':0}
+        self.metadata_errors = {'clock':0, 'deferred':0, 'reader':0}
         self.previous_entity = None
         self.provenance = None
 
@@ -1427,6 +1428,46 @@ class BoundedClockCatchupProbe:
             self.dropped[producer] += 1
         else:
             rows.append(record)
+
+
+def _w1_reader_probe_mark(probe, record, stage):
+    """Marker chẩn đoán: lỗi đo không thay đổi kết quả reader."""
+    try:
+        record[stage + '_ns'] = time.monotonic_ns()
+        record[stage + '_cpu_ns'] = time.thread_time_ns()
+        record[stage + '_tid'] = threading.get_native_id()
+    except BaseException:
+        try:
+            probe.metadata_errors['reader'] += 1
+        except BaseException:
+            pass
+
+
+def _w1_reader_probe_put(probe, record, key, value):
+    try:
+        record[key] = value
+    except BaseException:
+        try:
+            probe.metadata_errors['reader'] += 1
+        except BaseException:
+            pass
+
+
+def _w1_reader_probe_call(probe, record, reader, path, offset):
+    _w1_reader_probe_mark(probe, record, 'reader_start')
+    try:
+        result = reader(path, offset)
+        _w1_reader_probe_put(probe, record, 'reader_outcome',
+            'missing' if result is None else 'success')
+        if result is not None:
+            _w1_reader_probe_put(probe, record, 'reader_bytes', len(result[0]))
+            _w1_reader_probe_put(probe, record, 'reader_position', result[1])
+        return result
+    except BaseException:
+        _w1_reader_probe_put(probe, record, 'reader_outcome', 'exception')
+        raise
+    finally:
+        _w1_reader_probe_mark(probe, record, 'reader_end')
 
 
 def install_clock_catchup_probe(node, executor, probe):
@@ -9989,66 +10030,115 @@ class TrainingWorkerIO:
                 raise TimeoutError('native safety-input drain: deadline expired')
             offset, partial = self._native_offset, self._native_partial
             path = Path(self.descriptor['native_events_path'])
-            future = asyncio.get_running_loop().run_in_executor(
-                None, self._read_native_input_snapshot, path, offset)
-            failures = []
-            recorded = False
-            def record_failure(done):
-                nonlocal recorded
-                if recorded or not done.done():
-                    return
-                recorded = True
-                try:
-                    done.result()
-                except BaseException as error:
-                    failures.append(error)
-            future.add_done_callback(record_failure)
+            probe = getattr(self, '_clock_catchup_probe', None)
+            trace = None
             try:
-                done, _pending = await asyncio.wait({future},
-                    timeout=max(0., (deadline_ns - self.now()) / 1e9))
-                if done:
-                    record_failure(future)
-                    snapshot = None if failures else future.result()
-                else:
-                    failures.append(TimeoutError('native safety-input drain: deadline expired'))
-            except BaseException as error:
-                record_failure(future)
-                failures.append(error)
-            if failures:
-                while not future.done():
+                if probe is not None and probe.active():
+                    trace = {'offset':offset, 'partial_bytes':len(partial)}
+                    _w1_reader_probe_mark(probe, trace, 'submitted')
+            except BaseException:
+                if probe is not None:
                     try:
-                        await asyncio.shield(future)
-                    except asyncio.CancelledError as later:
-                        failures.append(later)
+                        probe.metadata_errors['reader'] += 1
                     except BaseException:
-                        break
-                record_failure(future)
+                        pass
+            try:
+                if trace is None:
+                    future = asyncio.get_running_loop().run_in_executor(
+                        None, self._read_native_input_snapshot, path, offset)
+                else:
+                    future = asyncio.get_running_loop().run_in_executor(None,
+                        _w1_reader_probe_call, probe, trace,
+                        self._read_native_input_snapshot, path, offset)
+                failures = []
+                recorded = False
+                def record_failure(done):
+                    nonlocal recorded
+                    if recorded or not done.done():
+                        return
+                    recorded = True
+                    try:
+                        done.result()
+                    except BaseException as error:
+                        failures.append(error)
+                future.add_done_callback(record_failure)
                 try:
-                    verify_context()
-                except BaseException as later:
-                    failures.append(later)
-                primary = failures[0]
-                for later in failures[1:]:
-                    if later is not primary:
-                        primary.add_note(f'native drain secondary error: {type(later).__name__}: {later}')
-                raise primary
-            verify_context()
-            self.check()
-            if self.now() >= deadline_ns:
-                raise TimeoutError('native safety-input drain: observation completed late')
-            if self._native_offset != offset or self._native_partial != partial:
-                initial_verified = True
-                continue
-            if snapshot is None:
-                return self._native_input_watermark
-            chunk, position = snapshot
-            self._native_offset = position
-            result = self._apply_native_input_bytes(partial + chunk)
-            verify_context()
-            self.check()
-            if self.now() >= deadline_ns:
-                raise TimeoutError('native safety-input drain: observation completed late')
-            return result
+                    done, _pending = await asyncio.wait({future},
+                        timeout=max(0., (deadline_ns - self.now()) / 1e9))
+                    if done:
+                        record_failure(future)
+                        snapshot = None if failures else future.result()
+                    else:
+                        failures.append(TimeoutError('native safety-input drain: deadline expired'))
+                except BaseException as error:
+                    record_failure(future)
+                    failures.append(error)
+                finally:
+                    if trace is not None:
+                        _w1_reader_probe_mark(probe, trace, 'resumed')
+                if failures:
+                    while not future.done():
+                        try:
+                            await asyncio.shield(future)
+                        except asyncio.CancelledError as later:
+                            failures.append(later)
+                        except BaseException:
+                            break
+                    record_failure(future)
+                    try:
+                        verify_context()
+                    except BaseException as later:
+                        failures.append(later)
+                    primary = failures[0]
+                    for later in failures[1:]:
+                        if later is not primary:
+                            primary.add_note(f'native drain secondary error: {type(later).__name__}: {later}')
+                    raise primary
+                verify_context()
+                self.check()
+                if self.now() >= deadline_ns:
+                    raise TimeoutError('native safety-input drain: observation completed late')
+                if self._native_offset != offset or self._native_partial != partial:
+                    if trace is not None:
+                        _w1_reader_probe_put(probe, trace, 'loop_outcome', 'stale_retry')
+                    initial_verified = True
+                    continue
+                if snapshot is None:
+                    if trace is not None:
+                        _w1_reader_probe_put(probe, trace, 'loop_outcome', 'missing')
+                    return self._native_input_watermark
+                chunk, position = snapshot
+                self._native_offset = position
+                if trace is not None:
+                    _w1_reader_probe_mark(probe, trace, 'apply_start')
+                try:
+                    result = self._apply_native_input_bytes(partial + chunk)
+                finally:
+                    if trace is not None:
+                        _w1_reader_probe_mark(probe, trace, 'apply_end')
+                verify_context()
+                self.check()
+                if self.now() >= deadline_ns:
+                    raise TimeoutError('native safety-input drain: observation completed late')
+                if trace is not None:
+                    _w1_reader_probe_put(probe, trace, 'loop_outcome', 'success')
+                return result
+            except BaseException as error:
+                if trace is not None:
+                    _w1_reader_probe_put(probe, trace, 'loop_outcome', type(error).__name__)
+                raise
+            finally:
+                if trace is not None:
+                    try:
+                        if len(probe.reader_rows) < 32:
+                            probe.reader_rows.append(trace)
+                        else:
+                            probe.dropped['reader'] += 1
+                    except BaseException:
+                        try:
+                            probe.metadata_errors['reader'] += 1
+                        except BaseException:
+                            pass
 
     def read_native_r02e_rows(self):
         """Read only newly appended R02E evidence rows from the native JSONL."""
@@ -10666,6 +10756,8 @@ class TrainingWorkerIO:
                         'rows_per_producer':512,
                         'clock_rows':clock_probe.clock_rows,
                         'deferred_rows':clock_probe.deferred_rows,
+                        'reader_rows':clock_probe.reader_rows,
+                        'reader_capacity':32,
                         'dropped':clock_probe.dropped,
                         'metadata_errors':clock_probe.metadata_errors,
                         'missing_or_uncovered':'UNKNOWN',

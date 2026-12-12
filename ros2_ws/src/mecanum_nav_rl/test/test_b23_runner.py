@@ -20968,3 +20968,95 @@ def test_r01a_eager_bind_respects_held_control_session_lock():
         session._lock.release()
         assert not submitted and session._active_task is None
     asyncio.run(scenario())
+
+
+def test_w1_reader_probe_measures_owned_reader_and_loop_resume(native_reader, monkeypatch):
+    import os
+    value, path, record = native_reader
+    path.write_bytes(json.dumps(record).encode() + b'\n')
+    value.now = time.monotonic_ns
+    value.deadline_ns = value.now() + 1_000_000_000
+    value.check = lambda **_kwargs: None
+    probe = runner_module.BoundedClockCatchupProbe()
+    probe.open()
+    value._clock_catchup_probe = probe
+    entered, release = threading.Event(), threading.Event()
+    original = os.pread
+    def blocked(fd, size, offset):
+        entered.set()
+        assert release.wait(1.)
+        return original(fd, size, offset)
+    monkeypatch.setattr(os, 'pread', blocked)
+    async def scenario():
+        task = asyncio.create_task(value._read_native_input_watermark_w1_async(
+            deadline_ns=value.deadline_ns, verify_context=lambda: None))
+        assert await asyncio.to_thread(entered.wait, 1.)
+        assert not task.done() and not probe.reader_rows
+        release.set()
+        assert await task == 9
+    asyncio.run(scenario())
+    row = probe.reader_rows[0]
+    assert row['submitted_ns'] <= row['reader_start_ns'] <= row['reader_end_ns'] <= row['resumed_ns'] <= row['apply_start_ns'] <= row['apply_end_ns']
+    assert row['submitted_tid'] == row['resumed_tid'] == row['apply_start_tid']
+    assert row['reader_start_tid'] == row['reader_end_tid'] != row['submitted_tid']
+    assert row['reader_bytes'] == len(path.read_bytes()) and row['reader_outcome'] == row['loop_outcome'] == 'success'
+    assert probe.dropped['reader'] == probe.metadata_errors['reader'] == 0
+
+
+@pytest.mark.parametrize('failure', ['cancel', 'timeout', 'reader_error'])
+def test_w1_reader_probe_preserves_failure_and_waits_reader(native_reader, monkeypatch, failure):
+    value, _path, _record = native_reader
+    value.now = time.monotonic_ns
+    value.deadline_ns = value.now() + (50_000_000 if failure == 'timeout' else 1_000_000_000)
+    value.check = lambda **_kwargs: None
+    probe = runner_module.BoundedClockCatchupProbe()
+    probe.open()
+    value._clock_catchup_probe = probe
+    entered, release = threading.Event(), threading.Event()
+    def reader(_path, _offset):
+        entered.set()
+        assert release.wait(1.)
+        if failure == 'reader_error':
+            raise OSError('original reader error')
+        return b'', 0
+    monkeypatch.setattr(value, '_read_native_input_snapshot', reader)
+    async def scenario():
+        task = asyncio.create_task(value._read_native_input_watermark_w1_async(
+            deadline_ns=value.deadline_ns, verify_context=lambda: None))
+        assert await asyncio.to_thread(entered.wait, 1.)
+        if failure == 'cancel':
+            task.cancel()
+            await asyncio.sleep(0)
+        elif failure == 'timeout':
+            await asyncio.sleep(.07)
+        assert not task.done() and not probe.reader_rows
+        release.set()
+        expected = {'cancel':asyncio.CancelledError, 'timeout':TimeoutError, 'reader_error':OSError}[failure]
+        with pytest.raises(expected):
+            await task
+        assert value._native_offset == 0
+    asyncio.run(scenario())
+    row = probe.reader_rows[0]
+    assert row['reader_outcome'] == ('exception' if failure == 'reader_error' else 'success')
+    assert row['loop_outcome'] == {'cancel':'CancelledError', 'timeout':'TimeoutError', 'reader_error':'OSError'}[failure]
+    assert 'apply_start_ns' not in row
+
+
+def test_w1_reader_probe_capacity_is_bounded(native_reader):
+    value, path, record = native_reader
+    path.write_bytes(json.dumps(record).encode() + b'\n')
+    value.now = time.monotonic_ns
+    value.deadline_ns = value.now() + 2_000_000_000
+    value.check = lambda **_kwargs: None
+    probe = runner_module.BoundedClockCatchupProbe()
+    probe.open()
+    value._clock_catchup_probe = probe
+    async def scenario():
+        for _ in range(33):
+            value._native_offset = 0
+            value._native_partial = b''
+            value._native_input_watermark = 0
+            assert await value._read_native_input_watermark_w1_async(
+                deadline_ns=value.deadline_ns, verify_context=lambda: None) == 9
+    asyncio.run(scenario())
+    assert len(probe.reader_rows) == 32 and probe.dropped['reader'] == 1
