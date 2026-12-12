@@ -6179,6 +6179,45 @@ def record_oracle_gap_interval(kind, start_ns, end_ns):
         pass
 
 
+def record_oracle_gap_detail(kind, started_ns, started_cpu_ns, *, entity=None):
+    """Ghi bounded trên oracle thread; không đổi lỗi hay làm I/O."""
+    try:
+        gap = getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap', None)
+        if not getattr(_B23_EXECUTOR_DISPATCH, 'oracle_detail_enabled', False) or not isinstance(gap, dict):
+            return
+        items = gap.setdefault('detail', [])
+        if len(items) >= 64:
+            gap['detail_dropped'] = gap.get('detail_dropped', 0) + 1
+            return
+        items.append({'kind':kind, 'started_ns':started_ns, 'completed_ns':time.monotonic_ns(),
+            'started_cpu_ns':started_cpu_ns, 'completed_cpu_ns':time.thread_time_ns(),
+            'thread_native_id':threading.get_native_id(), 'entity':entity})
+    except BaseException:
+        try:
+            gap['detail_errors'] = gap.get('detail_errors', 0) + 1
+        except BaseException:
+            pass
+
+
+def oracle_gap_timed_call(kind, callback, *, entity=None):
+    """Giữ nguyên kết quả và exception; record lỗi cũng không thay semantics."""
+    if not getattr(_B23_EXECUTOR_DISPATCH, 'oracle_detail_enabled', False):
+        return callback()
+    try:
+        started_ns, started_cpu_ns = time.monotonic_ns(), time.thread_time_ns()
+    except BaseException:
+        try:
+            gap = _B23_EXECUTOR_DISPATCH.oracle_gap
+            gap['detail_errors'] = gap.get('detail_errors', 0) + 1
+        except BaseException:
+            pass
+        return callback()
+    try:
+        return callback()
+    finally:
+        record_oracle_gap_detail(kind, started_ns, started_cpu_ns, entity=entity)
+
+
 def install_oracle_take_timing(executor):
     """Time Jazzy's existing take call without changing its result or scheduling."""
     from rclpy.executors import Executor
@@ -6247,7 +6286,10 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
         if count and now_ns() - started_ns >= budget_ns:
             break
         if before_wait is not None:
-            before_wait()
+            if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_detail_enabled', False):
+                oracle_gap_timed_call('before_wait', before_wait)
+            else:
+                before_wait()
         wait_started_ns = now_ns()
         trace_dispatch = dispatch_probe is not None and dispatch_probe.active()
         wait_cpu_ns = time.thread_time_ns() if trace_dispatch else None
@@ -6255,8 +6297,12 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
         # timeout đổi, làm mất lượt của subscription phía sau trong wait set.
         # Mỗi wait vẫn bị chặn bởi timeout và batch kiểm budget sau callback.
         try:
-            handler, entity, node = executor.wait_for_ready_callbacks(
-                timeout_sec=float(wait_timeout_s))
+            if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_detail_enabled', False):
+                handler, entity, node = oracle_gap_timed_call('wait',
+                    lambda: executor.wait_for_ready_callbacks(timeout_sec=float(wait_timeout_s)))
+            else:
+                handler, entity, node = executor.wait_for_ready_callbacks(
+                    timeout_sec=float(wait_timeout_s))
         except TimeoutException:
             if trace_dispatch:
                 dispatch_probe.record('backend_wait_timeout', started_ns=wait_started_ns,
@@ -6297,7 +6343,12 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
             'node_name':getattr(node, 'get_name', lambda: None)(),
         }
         try:
-            handler()
+            if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_detail_enabled', False):
+                oracle_gap_timed_call('handler', handler,
+                    entity={'type':_B23_EXECUTOR_DISPATCH.current['entity_type'],
+                        'topic':_B23_EXECUTOR_DISPATCH.current['entity_topic']})
+            else:
+                handler()
             if handler.exception() is not None:
                 raise handler.exception()
             handler.result()
@@ -6329,7 +6380,10 @@ def spin_ready_callback_batch(executor, *, now_ns=time.monotonic_ns,
                 diagnostics['last_entity_topic'] = getattr(entity, 'topic_name', None)
                 diagnostics['last_node_name'] = getattr(node, 'get_name', lambda: None)()
         if after_callback is not None:
-            after_callback()
+            if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_detail_enabled', False):
+                oracle_gap_timed_call('after_callback', after_callback)
+            else:
+                after_callback()
         count += 1
     return count
 
@@ -6373,7 +6427,10 @@ def spin_worker_executor_until_stopped(executor, stop_event, *, timeout_s=WORKER
             except BaseException:
                 yield_started_ns = None
             try:
-                yield_fn(0)
+                if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_detail_enabled', False):
+                    oracle_gap_timed_call('yield', lambda: yield_fn(0))
+                else:
+                    yield_fn(0)
             finally:
                 if yield_started_ns is not None:
                     try:
@@ -7480,7 +7537,14 @@ class TrainingWorkerIO:
                 if topic == '/mecanum/internal/ground_truth/odom' and executor_dispatch is not None:
                     wire_facts['executor_wait_started_ns'] = executor_dispatch.get('wait_started_ns')
                     wire_facts['executor_ready_selected_ns'] = executor_dispatch.get('ready_selected_ns')
-                    wire_facts['executor_gap_since_previous'] = getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap', None)
+                    gap = getattr(_B23_EXECUTOR_DISPATCH, 'oracle_gap', None)
+                    if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_detail_enabled', False) and isinstance(gap, dict):
+                        try:
+                            import copy
+                            gap = copy.deepcopy(gap)
+                        except BaseException:
+                            gap = None
+                    wire_facts['executor_gap_since_previous'] = gap
                     wire_facts['executor_take_started_ns'] = executor_dispatch.get('take_started_ns')
                     wire_facts['executor_take_returned_ns'] = executor_dispatch.get('take_returned_ns')
                     wire_facts['executor_take_clock_before_ns'] = executor_dispatch.get('take_clock_before_ns')
@@ -7899,6 +7963,13 @@ class TrainingWorkerIO:
                         _B23_EXECUTOR_DISPATCH.previous_oracle = {
                             'wire_sha256':callback_stages.get('oracle_wire_sha256'),
                             'callback_finished_ns':time.monotonic_ns()}
+                        if getattr(_B23_EXECUTOR_DISPATCH, 'oracle_detail_enabled', False):
+                            try:
+                                _B23_EXECUTOR_DISPATCH.previous_oracle.update(
+                                    callback_finished_cpu_ns=time.thread_time_ns(),
+                                    thread_native_id=threading.get_native_id())
+                            except BaseException:
+                                pass
                         _B23_EXECUTOR_DISPATCH.oracle_gap = {
                             'wait_count':0, 'wait_total_ns':0,
                             'wait_last_start_ns':None, 'wait_last_end_ns':None,
@@ -10755,6 +10826,7 @@ class TrainingWorkerIO:
 
     def _spin_oracle_executor(self):
         _B23_EXECUTOR_DISPATCH.oracle_gap_enabled = True
+        _B23_EXECUTOR_DISPATCH.oracle_detail_enabled = getattr(self, '_lock_attribution', False)
         try:
             probe = getattr(self, '_gil_cond_probe', None)
             if probe is not None:
@@ -10773,6 +10845,7 @@ class TrainingWorkerIO:
                 self.oracle_executor_error = error
         finally:
             _B23_EXECUTOR_DISPATCH.oracle_gap_enabled = False
+            _B23_EXECUTOR_DISPATCH.oracle_detail_enabled = False
             _B23_EXECUTOR_DISPATCH.oracle_gap = None
             _B23_EXECUTOR_DISPATCH.previous_oracle = None
 
