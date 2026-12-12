@@ -278,6 +278,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     admission_times, receipt_times, application_times = [], {}, {}
     delayed_receive_times = {}
     fake_binding = {'token':None, 'bind_started_ns':None, 'transition_id':None, 'admitted':False}
+    delayed_native_policy = []
+    native_policy_delay_times = []
     fake_native_rejections = []
     deferred_native_inputs, native_admission_delays = [], []
     reordered_receipts, reordered_pairs = [], []
@@ -337,7 +339,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                             and receipt.source == receipt.SOURCE_POLICY else 'b23-test')
             gate_config = ('b' * 64 if scenario == 'native_gate_wrong_config'
                            and receipt.source == receipt.SOURCE_POLICY else 'a' * 64)
-            if (scenario == 'native_gate_lost_receipt' and receipt.source == receipt.SOURCE_POLICY
+            if (scenario == 'native_gate_policy_native_delay_one_tick'
+                    and receipt.source == receipt.SOURCE_POLICY and not native_policy_delay_times):
+                delayed_native_policy.append((gate_receipt, f.clock.steady))
+                native_policy_delay_times.append((receipt.final_publish_sequence, f.clock.steady))
+            elif (scenario == 'native_gate_lost_receipt' and receipt.source == receipt.SOURCE_POLICY
                     and not dropped_native_receipts):
                 dropped_native_receipts.append(receipt.final_publish_sequence)
             else:
@@ -555,6 +561,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             status.contact_active = True
             injected_contact_pulse.append((iteration, f.clock.steady))
         if native_gate:
+            if delayed_native_policy:
+                delayed, published_ns = delayed_native_policy.pop(0)
+                assert f.clock.steady - published_ns == 10_000_000
+                assert native_gate.enqueue(delayed, f.clock.steady), native_gate.reason()
             if native_gate.lib.m1_gate_watchdog(native_gate.ptr, f.clock.steady):
                 raise RuntimeError('C++ ReceiptGate watchdog expired')
             disposition, native_key = native_gate.consume(f.clock.ros, f.clock.steady)
@@ -713,7 +723,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 asyncio.run(exercise())
         elif scenario in ('native_gate_admission_delay_one_tick', 'native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                               'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
-                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_r02_ledger_lookup', 'native_gate_direct_fence', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_r02_ledger_lookup', 'native_gate_direct_fence', 'native_gate_policy_native_delay_one_tick', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
             result = asyncio.run(exercise())
         else:
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
@@ -957,7 +967,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
     if scenario not in ('native_gate_admission_delay_one_tick', 'native_gate_probe_on', 'native_gate_probe_off', 'native_gate_queue_writer_0ms', 'native_gate_queue_writer_5ms',
                               'native_gate_queue_writer_25ms', 'native_gate_queue_writer_100ms',
-                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_r02_ledger_lookup', 'native_gate_direct_fence', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
+                              'native_gate_r09a_multi', 'native_gate_r09a_step', 'native_gate_r08_step', 'native_gate_duplicate', 'native_gate_r02_ledger_lookup', 'native_gate_direct_fence', 'native_gate_policy_native_delay_one_tick', 'native_gate_normal', 'native_gate_early', 'normal', 'admission_delay_one_tick', 'duplicate_policy_receipt', 'writer_100ms', 'early_bind_normal', 'ack_delay_one_tick', 'application_delay_one_tick', 'queue_writer_0ms', 'queue_writer_5ms', 'queue_writer_25ms', 'queue_writer_100ms'):
         if scenario == 'missing_policy_receipt':
             policy_receipt = next(item for item in published_receipts if item.source == item.SOURCE_POLICY)
             assert policy_receipt.final_publish_sequence in application_times
@@ -1090,6 +1100,13 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert native_admission_delays and min(native_admission_delays) >= 10_000_000
         assert not deferred_native_inputs
         assert any(reason == 'late_after_inhibit' for reason, _ in fake_native_rejections)
+    if scenario == 'native_gate_policy_native_delay_one_tick':
+        assert len(native_policy_delay_times) == 1 and not delayed_native_policy
+        delayed_sequence, published_ns = native_policy_delay_times[0]
+        assert any(row[0] == 'enqueue' and row[2] == delayed_sequence
+                   and row[1] - published_ns == 10_000_000 for row in native_gate.trace)
+        assert any(row[0] == 'consume' and row[2] == 3 and row[3] == delayed_sequence
+                   for row in native_gate.trace)
     assert admission_times[0] <= receipt_times[sequence]
     assert application_times[sequence] - receipt_times[sequence] >= (
         20_000_000 if scenario == 'application_delay_one_tick' else 10_000_000)

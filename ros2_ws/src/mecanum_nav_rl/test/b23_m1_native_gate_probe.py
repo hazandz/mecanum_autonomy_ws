@@ -25,7 +25,8 @@ spec.loader.exec_module(chain)
                                       'native_gate_missing_scan', 'native_gate_noisy_stamp_skew',
                                       'native_gate_r02_ledger_lookup', 'native_gate_direct_fence',
                                       'native_gate_queue_writer_full_real_close',
-                                      'native_gate_queue_writer_error_real_close'])
+                                      'native_gate_queue_writer_error_real_close',
+                                      'native_gate_policy_native_delay_one_tick'])
 def test_native_gate_policy_chain(tmp_path, monkeypatch, scenario):
     chain.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
 
