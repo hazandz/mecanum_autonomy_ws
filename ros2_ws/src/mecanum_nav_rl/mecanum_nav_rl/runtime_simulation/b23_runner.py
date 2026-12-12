@@ -7024,7 +7024,8 @@ class TrainingWorkerIO:
         # Hai mốc provenance R01a không cần chờ khóa emit trước khi bind.
         if (getattr(self, '_r01a_smoke', False)
                 and name in ('POLICY_STEP_NATIVE_ZERO_RECEIPT_OBSERVER_WAIT',
-                             'POLICY_STEP_DEADLINE_ARMED')):
+                             'POLICY_STEP_DEADLINE_ARMED',
+                             'POLICY_BIND_ALIGNMENT_FORCED_REAL_SAFE_STOP_TICK')):
             return self._event_sink(name, facts)
         # Các dòng đo thời gian vẫn là evidence, không có consumer điều khiển.
         # Ghi qua queue để Safety và reset không đợi khóa _emit chung.
@@ -12238,35 +12239,9 @@ class TrainingWorkerIO:
                 **facts,
             }
 
-        def fresh_received_zero_after_cutoff_with_window():
-            nonlocal forced_tick_window
-            alignment_probe['checks'] += 1
-            state = self.ingress.backend_state
-            if state is None or state.fault_flags != 0 or state.paused:
-                reject_alignment_candidate('backend_state_unhealthy',
-                    fault_flags=getattr(state, 'fault_flags', None),
-                    paused=getattr(state, 'paused', None))
-                return None
-            clock_sample = {}
-            def read_worker_clock():
-                if force_safe_stop_tick_window_ns is not None:
-                    try:
-                        clock_sample['worker_before_ns'] = time.monotonic_ns()
-                        clock_sample['worker_cpu_before_ns'] = time.thread_time_ns()
-                    except Exception:
-                        clock_sample['observer_error'] = True
-                value = self.ros_now()
-                if force_safe_stop_tick_window_ns is not None:
-                    try:
-                        clock_sample['worker_after_ns'] = time.monotonic_ns()
-                        clock_sample['worker_cpu_after_ns'] = time.thread_time_ns()
-                    except Exception:
-                        clock_sample['observer_error'] = True
-                return value
-            current_ros_ns = read_worker_clock()
+        def direct_native_for_current_output(current_ros_ns):
             current_window = current_ros_ns // period_ns
-            current_remaining_ns = policy_bind_launch_window_remaining_ns(
-                current_ros_ns, period_ns)
+            current_remaining_ns = policy_bind_launch_window_remaining_ns(current_ros_ns, period_ns)
             if after_native_ingress is not None:
                 # R08 must not wait for the worker's ROS receipt callback to
                 # notice a receipt that the native receiver has already
@@ -12307,6 +12282,40 @@ class TrainingWorkerIO:
                                 'source_sequence':direct['source_sequence'],
                                 'final_publish_sequence':direct['final_publish_sequence'],
                                 'publish_stamp_ns':publish_stamp_ns}
+            return None
+
+        def fresh_received_zero_after_cutoff_with_window():
+            nonlocal forced_tick_window
+            alignment_probe['checks'] += 1
+            state = self.ingress.backend_state
+            if state is None or state.fault_flags != 0 or state.paused:
+                reject_alignment_candidate('backend_state_unhealthy',
+                    fault_flags=getattr(state, 'fault_flags', None),
+                    paused=getattr(state, 'paused', None))
+                return None
+            clock_sample = {}
+            def read_worker_clock():
+                if force_safe_stop_tick_window_ns is not None:
+                    try:
+                        clock_sample['worker_before_ns'] = time.monotonic_ns()
+                        clock_sample['worker_cpu_before_ns'] = time.thread_time_ns()
+                    except Exception:
+                        clock_sample['observer_error'] = True
+                value = self.ros_now()
+                if force_safe_stop_tick_window_ns is not None:
+                    try:
+                        clock_sample['worker_after_ns'] = time.monotonic_ns()
+                        clock_sample['worker_cpu_after_ns'] = time.thread_time_ns()
+                    except Exception:
+                        clock_sample['observer_error'] = True
+                return value
+            current_ros_ns = read_worker_clock()
+            current_window = current_ros_ns // period_ns
+            current_remaining_ns = policy_bind_launch_window_remaining_ns(
+                current_ros_ns, period_ns)
+            direct = direct_native_for_current_output(current_ros_ns)
+            if direct is not None:
+                return direct
             current_output = (getattr(adapter, 'last_output', None)
                 if require_current_output_match else None)
             for receipt in reversed(ingress_receipt_snapshot(self.ingress)):
@@ -12475,6 +12484,18 @@ class TrainingWorkerIO:
                     'scheduled_tick_window_ns':list(force_schedule_window),
                     'safe_stop_sequence':adapter.safe_stop_sequence,
                     'steady_ns':self.now()})
+                if (getattr(self, '_r01a_smoke', False)
+                        and require_current_output_match and after_native_ingress is not None):
+                    self.check()
+                    if self.now() >= min(deadline_ns, self.deadline_ns):
+                        raise TimeoutError('post-cutoff native SAFE_STOP ingress with POLICY bind window: observation completed late')
+                    state = self.ingress.backend_state
+                    if state is not None and state.fault_flags == 0 and not state.paused:
+                        direct = direct_native_for_current_output(self.ros_now())
+                        if (direct is not None and native_zero_ingress_is_fresh(
+                                self.now(), direct['native_receive_ns'],
+                                max_age_ns=100_000_000 - R08_MIN_BIND_WATCHDOG_HEADROOM_NS)):
+                            return direct
             return None
 
         try:
