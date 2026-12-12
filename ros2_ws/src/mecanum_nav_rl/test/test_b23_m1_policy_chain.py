@@ -257,6 +257,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     pending_receipts, published_receipts, request_times = [], [], []
     dropped_native_receipts = []
     deferred_delivery = []
+    injected_physics_gap = []
     next_scan = [(f.clock.ros // 100_000_000 + 1) * 100_000_000]
     next_lifecycle = [f.clock.ros + 200_000_000]
     admission_times, receipt_times, application_times = [], {}, {}
@@ -524,6 +525,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             f.advance(1)
             s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
         iteration = f.ingress._last_join_iteration + 1
+        if (scenario == 'native_gate_physics_gap' and b1.lifecycle.snapshot.step_in_progress
+                and not injected_physics_gap):
+            iteration += 1
+            injected_physics_gap.append(iteration)
         f.ingress.on_ground_truth(f.gt())
         status = f.backend(iteration=iteration, sequence=iteration)
         if native_gate:
@@ -660,7 +665,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
-            if scenario == 'native_gate_lost_receipt':
+            if scenario == 'native_gate_physics_gap':
+                assert str(raised.value) == 'physics iteration missing or gap at exact oracle/status join'
+            elif scenario == 'native_gate_lost_receipt':
                 assert str(raised.value) == 'C++ ReceiptGate fault: final_publication_sequence_gap'
             elif scenario in ('native_gate_wrong_session', 'native_gate_wrong_lifecycle',
                             'native_gate_wrong_publisher', 'native_gate_wrong_config',
@@ -819,6 +826,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'bind' and row[3] for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
         assert not any(row[0] == 'admit' and row[4] for row in native_gate.trace)
+    if scenario == 'native_gate_physics_gap':
+        assert len(injected_physics_gap) == 1
+        assert f.ingress.fault == 'physics iteration missing or gap at exact oracle/status join'
+        assert any(row[0] == 'bind' and row[3] for row in native_gate.trace)
+        assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
     if scenario == 'native_gate_lost_receipt':
         assert len(dropped_native_receipts) == 1
         lost = dropped_native_receipts[0]

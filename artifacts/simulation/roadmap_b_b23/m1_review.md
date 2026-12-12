@@ -417,3 +417,7 @@ Model được thiết kế **sau khi đã xem các lượt trước**, theo gi�
 Từ base `fca99c8c713ad1fd4d2d762ce0675249ea5f9e70`, chọn trước chín lịch phase 2/12/22 ms chưa có trong tập 270 gốc, mỗi phase với `(native delay, Final offset)` là `(0,−10)`, `(0,0)`, `(1,−10)` ms/tick; Safety offset 0. Model lattice phân loại trước ba POSSIBLE và sáu IMPOSSIBLE. Chạy policy fixture causal + gate C++: sáu IMPOSSIBLE không phát marker alignment như dự đoán; ba POSSIBLE chỉ một B1 commit, hai timeout do selected receipt thiếu native application tại cutoff. **9 PASS**, XML SHA256 `ece4c5d42223633faedc29eb10a5b88737d6cde1d8687e644241fed4ec22f7f5`.
 
 Đây là holdout nhỏ cho điều kiện **cần**, không chứng minh POSSIBLE đủ cho B1 và không là oracle liveness đầy đủ cho 270 lịch gốc. Phase holdout, clock, RPC, physics và transport là fixture; không suy feasibility DDS/runtime.
+
+### Thiếu iteration tại exact join với gate C++
+
+Từ base `c74662ddde60cd191306e52104c297ab0193e7bf`, fixture bỏ một physics iteration trong backend status sau B1 begin; ingress production fault đầu `physics iteration missing or gap at exact oracle/status join`, không B1 commit. Fake cleanup INHIBIT gọi gate C++ `Invalidate`: gate faulted/queue rỗng nhưng pending policy còn giữ. Đây là status/physics fault injection, không phải native plugin hay cleanup runtime. Native probe + policy fixture **76 PASS**, XML SHA256 `0ddf405795974b68a326d7596716dd1772440a23444cfff224f2f0a36d2bf32a`. Scan/noisy/contact xuyên gate chưa được kiểm ở đối chứng này.
