@@ -155,6 +155,155 @@ def receipt_worker():
     return io, message
 
 
+def test_closed_w1_receipt_batch_processes_at_most_three_ready_items():
+    io, message = receipt_worker()
+    delivered = []
+    def process(msg, wire, received):
+        delivered.append((wire, received))
+    for index in range(5):
+        io._pending_future_receipts.append((900, 950, process, message(), bytes([index])))
+    assert io._deliver_future_receipts_after_clock(
+        yield_after_safe_stop=True, max_safe_stop_per_turn=3) is True
+    assert delivered == [(bytes([index]), 950) for index in range(3)]
+    assert len(io._pending_future_receipts) == 2
+    assert io._deliver_future_receipts_after_clock(
+        yield_after_safe_stop=True, max_safe_stop_per_turn=3) is None
+    assert delivered == [(bytes([index]), 950) for index in range(5)]
+
+
+def test_closed_w1_batch_retains_future_and_rejects_expired():
+    io, message = receipt_worker()
+    delivered = []
+    def process(msg, wire, received):
+        delivered.append(wire)
+    io._pending_future_receipts.extend([
+        (900, 950, process, message(), b'one'),
+        (1100, 950, process, message(), b'future'),
+    ])
+    assert io._deliver_future_receipts_after_clock(
+        yield_after_safe_stop=True, max_safe_stop_per_turn=3) is None
+    assert delivered == [b'one'] and len(io._pending_future_receipts) == 1
+    io.now = lambda: 2_000
+    with pytest.raises(TimeoutError):
+        io._deliver_future_receipts_after_clock(
+            yield_after_safe_stop=True, max_safe_stop_per_turn=3)
+    assert delivered == [b'one'] and len(io._pending_future_receipts) == 1
+
+
+def test_closed_w1_batch_callback_failure_keeps_head():
+    io, message = receipt_worker()
+    def fail(*args):
+        raise ValueError('receipt failure')
+    io._pending_future_receipts.append((900, 950, fail, message(), b'one'))
+    with pytest.raises(ValueError, match='receipt failure'):
+        io._deliver_future_receipts_after_clock(
+            yield_after_safe_stop=True, max_safe_stop_per_turn=3)
+    assert len(io._pending_future_receipts) == 1
+    assert not io._future_receipt_dispatch_active
+
+
+def test_closed_w1_batch_yields_after_time_budget(monkeypatch):
+    import mecanum_nav_rl.runtime_simulation.b23_runner as runner
+    io, message = receipt_worker()
+    ticks = iter((0, 2_000_000))
+    monkeypatch.setattr(runner.time, 'monotonic_ns', lambda: next(ticks))
+    delivered = []
+    def process(msg, wire, received):
+        delivered.append(wire)
+    for wire in (b'one', b'two'):
+        io._pending_future_receipts.append((900, 950, process, message(), wire))
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True,
+        max_safe_stop_per_turn=3, max_batch_wall_ns=2_000_000) is True
+    assert delivered == [b'one'] and len(io._pending_future_receipts) == 1
+
+
+def test_closed_w1_batch_stops_grouping_on_stop_and_does_not_check_empty():
+    io, message = receipt_worker()
+    calls = []
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True,
+        max_safe_stop_per_turn=3, stop_batch=lambda: calls.append('stop') or True) is None
+    assert calls == []
+    delivered = []
+    def process(msg, wire, received):
+        delivered.append(wire)
+    for wire in (b'one', b'two'):
+        io._pending_future_receipts.append((900, 950, process, message(), wire))
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True,
+        max_safe_stop_per_turn=3, stop_batch=lambda: calls.append('stop') or True) is True
+    assert delivered == [b'one'] and calls == ['stop']
+
+
+def test_closed_w1_pump_processes_three_before_scheduled_monitor():
+    async def run():
+        io, message = receipt_worker()
+        io._r01a_standstill_receipt_yield = True
+        io._r01a_closed_receipt_batch = True
+        io._oracle_deferred_owner_enabled = True
+        io.stop_requested = False
+        io.abort_requested = None
+        io.deadline_ns = 2_000
+        io.pump_error = None
+        for name in ('safety_executor_error', 'worker_executor_error', 'receipt_executor_error',
+                     'control_executor_error', 'backend_status_executor_error', 'oracle_executor_error'):
+            setattr(io, name, None)
+        io._deliver_r04d_ingress_lifecycle_if_due = lambda: None
+        io.check = lambda **kwargs: None
+        async def pause(_duration):
+            io.stop_requested = True
+            await asyncio.sleep(0)
+        io.pause = pause
+        order = []
+        loop = asyncio.get_running_loop()
+        def process(msg, wire, received):
+            order.append(wire)
+            if wire == b'one':
+                loop.call_soon(order.append, b'monitor')
+        for wire in (b'one', b'two', b'three'):
+            io._pending_future_receipts.append((900, 950, process, message(), wire))
+        await io._pump()
+        assert order == [b'one', b'two', b'three', b'monitor']
+        assert io._r01a_closed_receipt_batch_max == 3
+        assert not io._pending_future_receipts
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('disable_ok', [True, False])
+def test_closed_w1_batch_activates_only_after_successful_disable(monkeypatch, disable_ok):
+    import mecanum_nav_rl.runtime_simulation.b23_runner as runner
+    from types import SimpleNamespace
+    async def run():
+        io = object.__new__(TrainingWorkerIO)
+        io._r01a_smoke = True
+        io._r01a_standstill_receipt_yield = True
+        io._r01a_closed_receipt_batch = False
+        adapter = SimpleNamespace(safe_stop_sequence=1, set_policy_hold=lambda _: None,
+            try_disable_stream=lambda: disable_ok)
+        io.safety = SimpleNamespace(local_training=adapter)
+        io.ingress = SimpleNamespace(lifecycle=SimpleNamespace(episode_generation=0),
+            _noise_ready=False, observation0_ack=None, last_published_sample_sequence=0)
+        async def until(predicate, *, deadline_ns, phase):
+            assert not io._r01a_closed_receipt_batch
+            if phase == 'SAFE_STOP tick':
+                adapter.safe_stop_sequence += 1
+                return True
+            assert phase == 'freezing reset Safety stream'
+            if not predicate():
+                raise TimeoutError('disable failed')
+            return True
+        io.until = until
+        async def freeze_admission(*, deadline_ns):
+            return None
+        io.freeze_admission = freeze_admission
+        async def drain(*args, **kwargs):
+            assert io._r01a_closed_receipt_batch
+            raise RuntimeError('reached drain')
+        monkeypatch.setattr(runner, 'drain_final_publication_before_close', drain)
+        with pytest.raises(RuntimeError if disable_ok else TimeoutError):
+            await io.freeze_zero(deadline_ns=123)
+        assert io._r01a_closed_receipt_batch is disable_ok
+    asyncio.run(run())
+
+
 def test_deferred_safe_stop_yields_and_preserves_fifo_when_new_item_arrives():
     io, message = receipt_worker()
     delivered = []
@@ -271,16 +420,19 @@ def test_r01a_scope_closes_before_publish_and_on_every_exit(outcome):
         async def freeze_zero(*, deadline_ns, on_receipt_published):
             assert deadline_ns == 123
             seen.append(('inside', io._r01a_standstill_receipt_yield))
+            assert not io._r01a_closed_receipt_batch
             entered.set()
             if outcome == 'cancel':
                 await asyncio.Event().wait()
             if outcome == 'error':
                 raise ValueError('freeze error')
+            io._r01a_closed_receipt_batch = True
             on_receipt_published(receipt)
             return receipt
 
         def published(value):
             assert value is receipt
+            assert not io._r01a_closed_receipt_batch
             seen.append(('published', io._r01a_standstill_receipt_yield))
             if outcome == 'callback_error':
                 raise RuntimeError('callback error')
@@ -305,6 +457,7 @@ def test_r01a_scope_closes_before_publish_and_on_every_exit(outcome):
         if outcome in ('success', 'callback_error'):
             assert seen[1] == ('published', False)
         assert io._r01a_standstill_receipt_yield is False
+        assert io._r01a_closed_receipt_batch is False
 
     asyncio.run(exercise())
 

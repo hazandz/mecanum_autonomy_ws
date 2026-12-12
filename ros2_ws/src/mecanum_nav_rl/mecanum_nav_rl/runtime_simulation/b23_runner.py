@@ -1636,13 +1636,16 @@ async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None
 async def r01a_standstill_freeze_zero(io, *, deadline_ns, on_receipt_published):
     """Chỉ nhường receipt trước khi W1 công bố receipt cho native pause."""
     io._r01a_standstill_receipt_yield = True
+    io._r01a_closed_receipt_batch = False
     def published(receipt):
         io._r01a_standstill_receipt_yield = False
+        io._r01a_closed_receipt_batch = False
         return on_receipt_published(receipt)
     try:
         return await io.freeze_zero(deadline_ns=deadline_ns, on_receipt_published=published)
     finally:
         io._r01a_standstill_receipt_yield = False
+        io._r01a_closed_receipt_batch = False
 
 
 def ingress_physics_pair_snapshot(ingress):
@@ -7910,12 +7913,14 @@ class TrainingWorkerIO:
                         self._oracle_dispatch_dropped += 1
         return receive
 
-    def _deliver_future_receipts_after_clock(self, *, yield_after_safe_stop=False):
+    def _deliver_future_receipts_after_clock(self, *, yield_after_safe_stop=False,
+            max_safe_stop_per_turn=1, max_batch_wall_ns=None, stop_batch=None):
         """Process only after the owned ROS clock catches up, retaining DDS receive age."""
         if yield_after_safe_stop:
             from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
         queue_lock = self._pending_future_receipts_lock
-        processed_safe_stop = False
+        processed_safe_stop = 0
+        batch_started_ns = time.monotonic_ns() if max_batch_wall_ns is not None else None
         while True:
             quarantined = []
             selected = None
@@ -7965,7 +7970,11 @@ class TrainingWorkerIO:
                     elif source_stamp_ns <= ros_now_ns:
                         if (yield_after_safe_stop and processed_safe_stop
                                 and isinstance(_message, FinalIssuedCommandReceipt)
-                                and _message.source == _message.SOURCE_SAFE_STOP):
+                                and _message.source == _message.SOURCE_SAFE_STOP
+                                and (processed_safe_stop >= max_safe_stop_per_turn
+                                    or (batch_started_ns is not None and
+                                        time.monotonic_ns() - batch_started_ns >= max_batch_wall_ns)
+                                    or (stop_batch is not None and stop_batch()))):
                             return True
                         # Keep the head visible while dispatch runs outside the
                         # lock. New receipts append behind it and cannot pass it.
@@ -7992,8 +8001,14 @@ class TrainingWorkerIO:
                     raise RuntimeError('future receipt queue head changed during FIFO dispatch')
                 self._pending_future_receipts.popleft()
             if yield_after_safe_stop:
-                processed_safe_stop = (isinstance(message, FinalIssuedCommandReceipt)
-                    and message.source == message.SOURCE_SAFE_STOP)
+                if (isinstance(message, FinalIssuedCommandReceipt)
+                        and message.source == message.SOURCE_SAFE_STOP):
+                    processed_safe_stop += 1
+                    if max_safe_stop_per_turn > 1:
+                        self._r01a_closed_receipt_batch_max = max(
+                            getattr(self, '_r01a_closed_receipt_batch_max', 0), processed_safe_stop)
+                else:
+                    processed_safe_stop = 0
 
     def _oracle_catchup_wake(self, _jump=None):
         """Đánh thức oracle khi FIFO pending; không lấy khóa/clock trong jump callback."""
@@ -8401,7 +8416,12 @@ class TrainingWorkerIO:
                 if not getattr(self, '_oracle_deferred_owner_enabled', False):
                     self._deliver_future_ground_truth_after_clock()
                 if getattr(self, '_r01a_standstill_receipt_yield', False):
-                    while self._deliver_future_receipts_after_clock(yield_after_safe_stop=True):
+                    while self._deliver_future_receipts_after_clock(yield_after_safe_stop=True,
+                            **({'max_safe_stop_per_turn':3, 'max_batch_wall_ns':2_000_000,
+                                'stop_batch':lambda: (self.stop_requested
+                                    or self.abort_requested is not None
+                                    or self.now() >= self.deadline_ns)}
+                               if getattr(self, '_r01a_closed_receipt_batch', False) else {})):
                         self._r01a_receipt_yield_count = getattr(self, '_r01a_receipt_yield_count', 0) + 1
                         await asyncio.sleep(0)
                         if self.stop_requested:
@@ -10170,6 +10190,8 @@ class TrainingWorkerIO:
             # Chỉ drain khi lần thử đã đóng stream thật.
             await self.until(adapter.try_disable_stream, deadline_ns=deadline_ns,
                 phase='freezing reset Safety stream')
+            if getattr(self, '_r01a_standstill_receipt_yield', False):
+                self._r01a_closed_receipt_batch = True
         else:
             adapter.set_stream_enabled(False)
         from mecanum_nav_rl_interfaces.msg import CommandEnvelope
@@ -10420,7 +10442,8 @@ class TrainingWorkerIO:
             errors.append('worker_cleanup_deadline_exceeded')
         self.emit('WORKER_CLEANUP', {'errors': errors, 'owned_calls_pending': len(self.control.owned_calls),
             'rpc_pending': sum(not call.done() for call in self.calls),
-            **({'r01a_receipt_yield_count':getattr(self, '_r01a_receipt_yield_count', 0)}
+            **({'r01a_receipt_yield_count':getattr(self, '_r01a_receipt_yield_count', 0),
+                'r01a_closed_receipt_batch_max':getattr(self, '_r01a_closed_receipt_batch_max', 0)}
                if getattr(self, '_r01a_smoke', False) else {}),
             'pump_joined': self.pump_task is None or self.pump_task.done(), 'steady_ns': self.now()})
         self.cleanup_errors = tuple(errors)
