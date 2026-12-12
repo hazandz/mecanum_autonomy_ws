@@ -1,8 +1,10 @@
-> **Correction causal matrix — SUPERSEDES:** trước bản sửa ở cuối report, native ingress row trong matrix được ghi tại Final callback trước khi C++ gate Enqueue. Các kết quả matrix 270, so sánh oracle và proxy rút ra từ matrix cũ không còn chứng minh timeline causal hợp lệ; giữ như lịch sử, chờ chạy lại. Các probe policy riêng không dùng matrix vẫn giữ phạm vi đã ghi.
+> **Correction causal matrix:** native ingress row của matrix cũ được ghi trước C++ gate Enqueue; các kết quả cũ giữ làm lịch sử. Matrix causal đã được chạy lại sau sửa; xem bảng v2 và kết quả tổng ở cuối report. Các probe policy riêng không dùng matrix giữ phạm vi đã ghi.
 
 # B2.3 M1 — replay offline và giới hạn bằng chứng
 
-**Trạng thái: IMPLEMENTED_OFFLINE_ONLY, M1 CHƯA HOÀN TẤT.** Source production được đối chiếu tại `3e9486b8da94e3f2e0fd5329d785d6e2edb4f36f`; không sửa production, không launch runtime. Nhánh làm việc `roadmap-b-b23-local-training-integration`. Kết quả dưới đây không phải R01a PASS, không phê duyệt campaign hay robot thật.
+**Trạng thái: IMPLEMENTED_OFFLINE_ONLY, CHỜ AUDIT M1.** Kết quả hiện hành gồm 270 lịch policy fixture, oracle theo giả định scheduler fixture, A–G và đối chiếu bốn ledger như tổng hợp cuối report. Oracle được dựng sau quan sát lịch cũ; kết quả không tự chứng minh tính độc lập lịch sử. Kết luận hoàn tất M1 thuộc audit/Owner; không đặt runtime làm điều kiện để đánh giá công việc offline. Source production được đối chiếu tại `3e9486b8da94e3f2e0fd5329d785d6e2edb4f36f`; không sửa production, không launch runtime. Nhánh làm việc `roadmap-b-b23-local-training-integration`. Kết quả dưới đây không phải R01a PASS, không phê duyệt campaign hay robot thật.
+
+Các mục dưới ghi theo thứ tự phát triển tại từng base; mô tả thiếu coverage của giai đoạn đầu được cập nhật bởi các mục sau. Bảng đối chiếu A–G và kiểm tổng ở cuối là tổng hợp hiện hành.
 
 ## Ma trận 270 lịch
 
