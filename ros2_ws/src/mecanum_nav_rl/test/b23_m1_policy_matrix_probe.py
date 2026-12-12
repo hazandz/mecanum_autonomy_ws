@@ -244,7 +244,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     next_scan = [(f.clock.ros // 100_000_000 + 1) * 100_000_000]
     admission_times, receipt_times, application_times = [], {}, {}
     delayed_receive_times = {}
-    fake_binding = {'token':None, 'bind_started_ns':None, 'bound_ns':None, 'transition_id':None}
+    invalidation_journal, pending_rejections = [], []
+    fake_binding = {'token':None, 'bind_started_ns':None, 'bound_ns':None, 'inhibited':False, 'transition_id':None}
     def native_row(kind, fields):
         row = {'kind':kind, 'fields':fields, 'run_id':run_id,
                'invocation_id':invocation, 'server_leader_pid':999}
@@ -293,7 +294,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if scenario == 'conflicting_policy_receipt':
                     duplicate.transition_id = 'conflicting-transition'
                 f.ingress.on_receipt(duplicate, received_ns=f.clock.steady)
-            pending_receipts.append((copy.deepcopy(receipt), f.clock.steady))
+            if fake_binding['inhibited']:
+                due = f.clock.steady + delay * 10_000_000
+                pending_rejections.append((due, receipt.final_publish_sequence))
+            else:
+                pending_receipts.append((copy.deepcopy(receipt), f.clock.steady))
         if receipt.source == receipt.SOURCE_SAFE_STOP:
             native_row('B23_SAFE_STOP_RECEIPT_INGRESS', {
                 'publisher':str(receipt.final_publisher_instance_id),
@@ -349,6 +354,15 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         else:
             fake_binding['token'] = None
             inhibit_times.append(f.clock.steady)
+            if split_backend:
+                fake_binding['inhibited'] = True
+                for receipt, received_ns in pending_receipts:
+                    native_due_ns = received_ns + delay * 10_000_000
+                    if native_due_ns <= f.clock.steady:
+                        invalidation_journal.append(('invalidated_in_gate', receipt.final_publish_sequence, f.clock.steady))
+                    else:
+                        pending_rejections.append((native_due_ns, receipt.final_publish_sequence))
+                pending_receipts.clear()
         return out
     late_futures = []
     inhibit_times, late_completion_times = [], []
@@ -395,11 +409,14 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         emit=worker_emit, now_ns=io.now, pause=lambda seconds:pause(seconds))
     io.policy_publisher = NS(publish=adapter.on_command)
     next_physics = [f.clock.steady + 10_000_000]
+    scheduler_stopping = [False]
+    cleanup_residual_receipts = []
     async def pause(seconds):
         target = f.clock.steady + max(1, round(seconds * 1_000_000_000))
-        due_times = [next_physics[0], next_safety[0]]
+        due_times = [] if scheduler_stopping[0] else [next_physics[0], next_safety[0]]
         due_times += [due for due, _ in pending_final]
         due_times += [due for due, _ in pending_native]
+        due_times += [due for due, _ in pending_rejections]
         if split_backend:
             due_times += [due for due, _ in pending_backend]
         due_times += [due for due, *_ in pending_rpc]
@@ -422,6 +439,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             future.complete()
         due_rows = [row for due, row in pending_native if due <= f.clock.steady]
         pending_native[:] = [(due, row) for due, row in pending_native if due > f.clock.steady]
+        ready_rejections = [(due, sequence) for due, sequence in pending_rejections if due <= f.clock.steady]
+        pending_rejections[:] = [(due, sequence) for due, sequence in pending_rejections if due > f.clock.steady]
+        for due, sequence in ready_rejections:
+            invalidation_journal.append(('rejected_after_inhibit', sequence, f.clock.steady))
         if due_rows:
             with native_path.open('a') as stream:
                 for row in due_rows:
@@ -432,7 +453,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             for msg in ready_backend:
                 f.ingress.on_backend(msg)
                 adapter.on_backend(msg)
-        if f.clock.steady >= next_physics[0]:
+        if not scheduler_stopping[0] and f.clock.steady >= next_physics[0]:
             next_physics[0] += 10_000_000
             f.clock.ros += 10_000_000
             s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
@@ -484,7 +505,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 fresh_scan.header.stamp = ing.stamp(f.clock.ros)
                 f.ingress.on_scan(fresh_scan)
                 adapter.on_scan(fresh_scan)
-        if f.clock.steady >= next_safety[0]:
+        if not scheduler_stopping[0] and f.clock.steady >= next_safety[0]:
             next_safety[0] += 20_000_000
             adapter.tick()
         await asyncio.sleep(0)
@@ -522,17 +543,22 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             if queue_writer is not None:
                 decision_while_writer_blocked.append(not writer_release.is_set())
             try:
+                scheduler_stopping[0] = split_backend
                 adapter.set_policy_hold(True)
+                if split_backend:
+                    adapter.set_stream_enabled(False)
                 f.ingress.inhibit()
                 if b1.lifecycle.snapshot.step_in_progress:
                     b1.lifecycle.abort_step('M1 fixture cleanup')
                 await io.control.inhibit(deadline_ns=io.now()+1_000_000_000)
                 if split_backend:
-                    for due, status in pending_backend:
-                        assert due <= f.clock.steady
-                        f.ingress.on_backend(status)
-                        adapter.on_backend(status)
-                    pending_backend.clear()
+                    cleanup_deadline = f.clock.steady + 1_000_000_000
+                    while pending_final or pending_native or pending_backend or pending_rpc or pending_rejections:
+                        if f.clock.steady >= cleanup_deadline:
+                            raise TimeoutError('fixture event drain deadline')
+                        await pause(0.001)
+                    cleanup_residual_receipts.append(len(pending_receipts))
+                    print('MODEL_INHIBIT_JOURNAL', scenario, invalidation_journal)
                 for future in late_futures:
                     future.complete()
                 io.control.cancel_pending_calls()
@@ -566,6 +592,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 assert not b1.lifecycle.snapshot.step_in_progress
                 assert not io.control.owned_calls and fake_binding['token'] is None
                 assert not cleanup_errors and not pending_rpc
+                if split_backend:
+                    assert not pending_final and not pending_native and not pending_backend and not pending_receipts and not pending_rejections
+                    print('TEARDOWN_RESIDUAL_RECEIPTS', scenario, cleanup_residual_receipts)
                 assert f.ingress.pending_ack is None
                 assert f.ingress.admission_state == LocalTrainingSafetyInput.ADMISSION_INHIBITED
                 assert adapter.policy_hold is True
@@ -658,6 +687,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
               [str(error) for error in close_errors])
         return
     assert not cleanup_errors and not close_errors
+    if split_backend:
+        assert not pending_final and not pending_native and not pending_backend and not pending_receipts and not pending_rejections and not pending_rpc
     if scenario == 'early_bind_zero_superseded':
         assert len(retries) == 1 and request_times
     if scenario == 'early_bind_cancel_late_ack':
