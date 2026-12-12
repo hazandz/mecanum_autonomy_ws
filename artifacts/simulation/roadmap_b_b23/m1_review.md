@@ -297,3 +297,19 @@ M1_BACKEND_SPLIT=1 M1_NATIVE_GATE=1 M1_TRACE_TIMEOUT=1 \
   ros2_ws/src/mecanum_nav_rl/test/b23_m1_timeout_proxy_probe.py \
   --basetemp=_b23/m1/timeout-pause-group-final --junitxml=_b23/m1/timeout-pause-group-final.xml
 ```
+
+### Identity và payload qua C ABI v2
+
+Từ base `dbb9148ff904bd378a32d9a963b7f58ff6ce3e22`, C ABI test chuyển publisher/source instance, sequence, lifecycle, frame và đủ sáu thành phần twist từ receipt fixture sang `ReceiptGate` C++ thay vì điền hằng số. Receipt ROS không chứa session/config: hai giá trị này được truyền riêng bởi transport fixture. Bảy kiểm gate trực tiếp tiêm sai session, config, publisher, lifecycle, frame, source instance và twist ngoài mặt phẳng; gate fault đúng loại. Ba kiểm qua `policy_step` tiêm sai session/lifecycle/publisher riêng tại bridge, gate fault và không B1 commit. Injection không chứng minh ROS/DDS hoặc plugin xử lý input thật.
+
+ABI được đánh version 2; helper từ chối binary thiếu/sai version trước khi gọi chữ ký mới. Đã thử binary ABI cũ thực: nhận lỗi yêu cầu build lại, không gọi ABI sai; test mock cũng PASS. Nguồn `receipt_gate.cpp` SHA256 `f5a38d61aae2a796be009fb9df8b8f187bdf17669e18cd20c1eb4ba5e995e60d`, bridge source SHA256 `b363362a48110b33b9d7c25841ee15558ca4fa5431bfd741a27c360a8f68d4a7`, binary v2 SHA256 `7401685b87f97b3e89738e6ad58d92d6c50096359fc450b52f90ca4756b160ce`. Probe native + suite policy/replay **627 PASS**, XML SHA256 `8e62ec36a441887ad4a69f6453825cf741cbad138dabfc2baf8908daada55281`; test ABI cũ riêng **1 PASS**, matrix đại diện **3 PASS**. Matrix 270 cũ dùng ABI v1 hằng số và chỉ chứng minh đúng identity fixture cố định; chưa chạy lại cả matrix với ABI v2.
+
+Lệnh build riêng, không ghi đè binary/trace cũ:
+
+```bash
+g++ -std=c++17 -O2 -shared -fPIC -I ros2_ws/src/mecanum_sim_backend/include \
+  ros2_ws/src/mecanum_sim_backend/src/receipt_gate.cpp \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_receipt_gate_bridge.cpp \
+  -o _b23/m1/receipt-gate-identity-v2.so
+# Thêm M1_GATE_LIBRARY="$PWD/_b23/m1/receipt-gate-identity-v2.so" vào các lệnh pytest ở trên.
+```

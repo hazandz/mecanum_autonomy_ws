@@ -5,6 +5,7 @@
 #include <string>
 using namespace mecanum_sim_backend;
 extern "C" {
+int m1_gate_abi_version() { return 2; }
 void *m1_gate_create() {
   GateBinding b;
   b.session_id = "b23-test"; b.config_hash = std::string(64, 'a');
@@ -15,17 +16,20 @@ void *m1_gate_create() {
   try { return new ReceiptGate(b); } catch (...) { return nullptr; }
 }
 void m1_gate_destroy(void *ptr) { delete static_cast<ReceiptGate *>(ptr); }
-int m1_gate_enqueue(void *ptr, std::uint8_t source, std::uint64_t source_seq,
-                    std::uint64_t final_seq, std::int64_t ros_stamp,
-                    std::int64_t received, std::uint64_t step,
-                    const char *transition, double vx, double vy, double wz) {
+int m1_gate_enqueue(void *ptr, const char *session, const char *config, const char *frame,
+                    std::uint8_t source, std::uint64_t source_id, std::uint64_t source_seq,
+                    std::uint64_t publisher_id, std::uint64_t final_seq,
+                    std::uint32_t episode, std::uint32_t reset_epoch, std::uint32_t runtime,
+                    std::int64_t ros_stamp, std::int64_t received, std::uint64_t step,
+                    const char *transition, double vx, double vy, double vz,
+                    double wx, double wy, double wz) {
   ReceiptFacts r;
-  r.session_id = "b23-test"; r.config_hash = std::string(64, 'a');
-  r.frame_id = "base_link"; r.key = {55, final_seq};
-  r.episode_generation = 1; r.reset_epoch = 2; r.runtime_generation = 3;
-  r.source = source; r.sequence = source_seq; r.source_instance_id = source == 4 ? 44 : 33;
+  r.session_id = session ? session : ""; r.config_hash = config ? config : "";
+  r.frame_id = frame ? frame : ""; r.key = {publisher_id, final_seq};
+  r.episode_generation = episode; r.reset_epoch = reset_epoch; r.runtime_generation = runtime;
+  r.source = source; r.sequence = source_seq; r.source_instance_id = source_id;
   r.step_index = step; r.transition_id = transition ? transition : "";
-  r.stamp_ns = ros_stamp; r.twist = {vx, vy, 0., 0., 0., wz};
+  r.stamp_ns = ros_stamp; r.twist = {vx, vy, vz, wx, wy, wz};
   return static_cast<ReceiptGate *>(ptr)->Enqueue(r, received);
 }
 int m1_gate_consume(void *ptr, std::int64_t ros_now, std::int64_t steady_now,

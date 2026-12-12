@@ -14,7 +14,8 @@ chain = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(chain)
 
 
-@pytest.mark.parametrize('scenario', ['native_gate_normal', 'native_gate_early', 'native_gate_bad_token', 'native_gate_missing_application', 'native_gate_duplicate', 'native_gate_conflict', 'native_gate_wrong_source_sequence', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded', 'native_gate_r08_step', 'native_gate_r09a_step', 'native_gate_r09a_multi'])
+@pytest.mark.parametrize('scenario', ['native_gate_normal', 'native_gate_early', 'native_gate_bad_token', 'native_gate_missing_application', 'native_gate_duplicate', 'native_gate_conflict', 'native_gate_wrong_source_sequence', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded', 'native_gate_r08_step', 'native_gate_r09a_step', 'native_gate_r09a_multi', 'native_gate_wrong_session',
+                                      'native_gate_wrong_lifecycle', 'native_gate_wrong_publisher'])
 def test_native_gate_policy_chain(tmp_path, monkeypatch, scenario):
     chain.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
 
@@ -61,3 +62,51 @@ def test_native_gate_admission_wait_boundary(age_ns, fault):
         assert gate.reason() == ('policy_admission_wait_expired' if fault else '')
     finally:
         gate.close()
+
+
+@pytest.mark.parametrize('fault,reason', [
+    ('session', 'session_or_config_mismatch'),
+    ('config', 'session_or_config_mismatch'),
+    ('publisher', 'final_publisher_instance_mismatch'),
+    ('lifecycle', 'lifecycle_mismatch'),
+    ('frame', 'frame_mismatch'),
+    ('source_instance', 'safe_stop_identity_mismatch'),
+    ('nonplanar', 'non_planar_command'),
+])
+def test_native_gate_rejects_identity_and_payload(fault, reason):
+    """Bridge chuyển nguyên field receipt; session/config là transport fixture."""
+    ingress = chain._load('m1_gate_identity_ingress', 'test_local_training_ingress.py')
+    gate = chain._load('m1_gate_identity_helper', 'b23_m1_native_gate_helper.py').NativeGate()
+    fixture = ingress.source.__wrapped__()
+    try:
+        anchor = fixture.receipt(1)
+        assert gate.enqueue(anchor, fixture.clock.steady)
+        assert gate.consume(fixture.clock.ros, fixture.clock.steady) == (2, 1)
+        receipt = fixture.receipt(2)
+        session, config = 'b23-test', 'a' * 64
+        if fault == 'session':
+            session = 'other-session'
+        elif fault == 'config':
+            config = 'b' * 64
+        elif fault == 'publisher':
+            receipt.final_publisher_instance_id = 56
+        elif fault == 'lifecycle':
+            receipt.reset_epoch += 1
+        elif fault == 'frame':
+            receipt.header.frame_id = 'wrong_frame'
+        elif fault == 'source_instance':
+            receipt.source_instance_id = 45
+        elif fault == 'nonplanar':
+            receipt.final_command.angular.x = 0.001
+        assert gate.enqueue(receipt, fixture.clock.steady + 1, session=session, config=config)
+        disposition, _ = gate.consume(fixture.clock.ros, fixture.clock.steady + 1)
+        assert disposition == 6 and gate.reason() == reason
+    finally:
+        gate.close()
+
+
+def test_native_gate_refuses_old_bridge_abi(monkeypatch):
+    helper = chain._load('m1_gate_old_abi_helper', 'b23_m1_native_gate_helper.py')
+    monkeypatch.setattr(helper.C, 'CDLL', lambda _: object())
+    with pytest.raises(RuntimeError, match='Bridge ABI cũ'):
+        helper.NativeGate()
