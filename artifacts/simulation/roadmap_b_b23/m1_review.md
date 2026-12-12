@@ -99,3 +99,20 @@ PYTHONDONTWRITEBYTECODE=1 /home/hazan/.venvs/b23-local-training-pydantic-2.10.6-
 ```
 
 Kết quả lệnh: `1 failed, 270 passed`, exit 1; JUnit SHA-256 `6d7fffe0cf4bfa602f1d42e7ec2cae14ccf7102ced9dc7d12be34f97c2bba585`, log SHA-256 `ae38a4eeeaa06dce8944299d99481ff9ee4a2cd546dd3f6e873f391d25c70c9f`. Chọn basetemp mới khi chạy lại để giữ artifact trước. Bước tiếp theo là có lịch có căn cứ đạt BIND/application/B1 với scheduler mô hình đúng hơn và oracle feasibility độc lập, cùng các đối chứng còn thiếu; không hạ ngưỡng hay đổi production. `PLAN_UPDATE_PROPOSAL`: B2.3/M1, nhánh công việc và base như trên, evidence `IMPLEMENTED_OFFLINE_ONLY`, blocker là oracle khả thi/expectation và 0 commit trên model; campaign/runtime vẫn dừng, M1 chưa hoàn tất.
+
+### Một lịch có expectation và hai thứ tự callback
+
+Từ base `55c3a0e45ce866d3fdffeaf67c177fea101c3e54`, probe có thêm chế độ test `M1_BACKEND_SPLIT=1`: backend status và GroundTruth được giao bằng hai callback giả độc lập thay vì xử lý liên tiếp không nhường loop. Việc hai callback có thể có thứ tự khác là phù hợp với hai executor riêng ở `b23_runner.py:6841–6850,6887–6896`; không chứng minh scheduler/DDS runtime sẽ tạo thứ tự đó. Khi cùng hạn, model tiến steady tối thiểu 1 ns, giữ ROS theo physics. Native và packet vẫn giả.
+
+Đã đặt expectation trước lần kiểm lại cho duy nhất `mx_0_0_-10_-10`: ở ordering không tách, latest backend đã mất application nên kỳ vọng đúng `RuntimeError: R08 latest backend state is not a fresh healthy zero`; ở ordering tách, exact application còn current khi admission được quan sát nên kỳ vọng transaction commit. Cả hai test riêng PASS: ordering tách đi qua POLICY application và B1, chọn receipt `55:15`, đối chiếu bốn ledger và `CommittedRLTransition.issued_receipt_id`; fake cleanup sau INHIBIT giao nốt callback backend đến hạn, bốn hàng đợi fake rỗng, không cleanup error. Đây là expectation có căn cứ từ trace thăm dò và source, **không phải oracle độc lập cho 270 lịch**. `policy-split-final.xml` SHA `a784e90ac0743fb4c216ca570775b41fe190a986ccc7f2c6eb1730506781e7d8`; `policy-unsplit-final.xml` SHA `2d5420c0c8a18a737be767fdb34e469d9a588135c86aa745b792e776c7a61a6b`.
+
+Một lần thử ép mọi hàng đợi model rỗng ở pha0 (`_b23/m1/policy-mx26.log`) cho thấy **22/27 case** còn event Final/native sau fake INHIBIT; không xóa các event để giả nhận cleanup hoàn tất. Chỉ lịch commit nêu trên đã drain callback backend đến hạn và kiểm queue rỗng; còn lại cần mô hình teardown và oracle hợp lệ. Matrix mặc định đã ghi ở trên vẫn FAIL, không được thay kết quả bởi một lịch xanh; chưa chạy lại 270 với ordering tách. Lệnh tường minh cho lịch commit:
+
+```bash
+M1_BACKEND_SPLIT=1 PYTHONPATH="$PWD/ros2_ws/src/mecanum_nav_rl:$PWD/ros2_ws/src/mecanum_nav_bringup:$PYTHONPATH" \
+PYTHONDONTWRITEBYTECODE=1 /home/hazan/.venvs/b23-local-training-pydantic-2.10.6-py312/bin/python -m pytest -q -p no:cacheprovider \
+  --basetemp=_b23/m1/policy-pytest-split-final --junitxml=_b23/m1/policy-split-final.xml \
+  'ros2_ws/src/mecanum_nav_rl/test/b23_m1_policy_matrix_probe.py::test_m1_real_policy_step_one_virtual_schedule[mx_0_0_-10_-10]'
+```
+
+Lệnh dùng ROS setup và `_b23/m1/install/setup.bash` như trên, cần basetemp mới nếu chạy lại. B2.3/M1 vẫn `IMPLEMENTED_OFFLINE_ONLY`, 269 lịch không có oracle outcome độc lập, teardown model và A–G còn thiếu; không runtime.

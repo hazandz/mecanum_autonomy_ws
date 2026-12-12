@@ -10,6 +10,7 @@ import itertools
 import copy
 import importlib.util
 import json
+import os
 import threading
 import time
 import traceback
@@ -89,6 +90,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     _, phase, delay, safety_off, final_off = scenario.split('_')
     phase, delay, safety_off, final_off = map(int, (phase, delay, safety_off, final_off))
     pending_native = []
+    pending_backend = []
+    split_backend = os.environ.get('M1_BACKEND_SPLIT') == '1'
     ing = _load('m1_policy_ingress_fixture', 'test_local_training_ingress.py')
     safety = _load('m1_policy_safety_fixture', 'test_local_training_safety.py')
     runner = _load('m1_policy_worker_fixture', 'test_b23_runner.py')
@@ -383,8 +386,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         due_times = [next_physics[0], next_safety[0]]
         due_times += [due for due, _ in pending_final]
         due_times += [due for due, _ in pending_native]
+        if split_backend:
+            due_times += [due for due, _ in pending_backend]
         due_times += [due for due, *_ in pending_rpc]
-        f.clock.steady = max(f.clock.steady, min(target, *due_times))
+        f.clock.steady = max(f.clock.steady + (1 if split_backend else 0), min(target, *due_times))
         s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
         ready_final = [msg for due, msg in pending_final if due <= f.clock.steady]
         pending_final[:] = [(due, msg) for due, msg in pending_final if due > f.clock.steady]
@@ -407,6 +412,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             with native_path.open('a') as stream:
                 for row in due_rows:
                     stream.write(json.dumps(row)+'\n')
+        if split_backend:
+            ready_backend = [msg for due, msg in pending_backend if due <= f.clock.steady]
+            pending_backend[:] = [(due, msg) for due, msg in pending_backend if due > f.clock.steady]
+            for msg in ready_backend:
+                f.ingress.on_backend(msg)
+                adapter.on_backend(msg)
         if f.clock.steady >= next_physics[0]:
             next_physics[0] += 10_000_000
             f.clock.ros += 10_000_000
@@ -447,8 +458,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                     application_times[receipt.final_publish_sequence] = f.clock.steady
                     if scenario == 'wrong_backend_session' and receipt.source == receipt.SOURCE_POLICY:
                         status.session_id = 'wrong-session'
-            f.ingress.on_backend(status)
-            adapter.on_backend(status)
+            if split_backend:
+                pending_backend.append((f.clock.steady, status))
+            else:
+                f.ingress.on_backend(status)
+                adapter.on_backend(status)
             if f.clock.ros >= next_scan[0]:
                 next_scan[0] += 100_000_000
                 fresh_scan = copy.deepcopy(scan)
@@ -498,6 +512,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if b1.lifecycle.snapshot.step_in_progress:
                     b1.lifecycle.abort_step('M1 fixture cleanup')
                 await io.control.inhibit(deadline_ns=io.now()+1_000_000_000)
+                if split_backend:
+                    for due, status in pending_backend:
+                        assert due <= f.clock.steady
+                        f.ingress.on_backend(status)
+                        adapter.on_backend(status)
+                    pending_backend.clear()
                 for future in late_futures:
                     future.complete()
                 io.control.cancel_pending_calls()
@@ -514,6 +534,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 result = asyncio.run(exercise())
                 MATRIX_OUTCOMES.append((scenario, 'COMMIT'))
             except (TimeoutError, RuntimeError) as error:
+                if scenario == 'mx_0_0_-10_-10':
+                    if split_backend:
+                        raise AssertionError('Lịch giả đã chọn phải commit theo ordering fixture') from error
+                    assert type(error) is RuntimeError
+                    assert str(error) == 'R08 latest backend state is not a fresh healthy zero'
                 allowed = ('SAFE_STOP application before pending step',
                            'exact post-cutoff SAFE_STOP application in POLICY bind window',
                            'first post-ACK admission publication',
@@ -661,6 +686,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         expected_receipt_key=result.issued_receipt_id)
     assert transition_id == result.transition_identity.transition_id
     rows = [json.loads(line) for line in (tmp_path/'worker-events.jsonl').read_text().splitlines()]
+    if split_backend and scenario == 'mx_0_0_-10_-10':
+        events = [row['event'] for row in rows]
+        assert events.index('EXACT_ZERO_APPLICATION_JOINED_WITH_PENDING_BIND') < next(
+            i for i, row in enumerate(rows)
+            if row['event'] == 'PHYSICS_PAIR' and row['facts'].get('iteration') == 19)
     if scenario == 'duplicate_policy_receipt':
         received_keys = [row['facts']['receipt_key'] for row in rows
                          if row['event'] == 'RECEIPT_RECEIVED']
@@ -692,6 +722,10 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     assert admission_times[0] <= receipt_times[sequence]
     assert application_times[sequence] - receipt_times[sequence] >= max(10_000_000, delay * 10_000_000)
     assert not io.control.owned_calls
+    if split_backend and scenario == 'mx_0_0_-10_-10':
+        assert result.issued_receipt_id == f'{publisher}:{sequence}'
+        assert not pending_backend and not pending_final and not pending_native and not pending_rpc
+        assert not cleanup_errors
     wrong_uuid = copy.deepcopy(books)
     next(row for row in wrong_uuid['policy_backend_applied']
          if row['facts']['publish_sequence'] == sequence)['facts']['transition_id'] = 'wrong-uuid'
