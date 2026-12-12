@@ -10905,11 +10905,27 @@ class TrainingWorkerIO:
                 if pair is not None:
                     snapshot_profile['selected_ns'] = self.now()
                     snapshot_profile['cached_pair'] = True
+                    snapshot_profile['published_pair'] = False
                     return pair
             pairs = reset_physics_pair_snapshot(
                 self.ingress, now_ns=self.now, emit=self.emit, profile=snapshot_profile,
                 nonblocking=reuse_enabled, with_retention=reuse_enabled)
             if pairs is None:
+                if reuse_enabled:
+                    snapshot_profile['busy_polls'] = snapshot_profile.get('busy_polls', 0) + 1
+                    window = getattr(self.ingress, '_r01a_reset_pair_window', None)
+                    if window is not None:
+                        token, published_pairs = window
+                        for candidate in published_pairs:
+                            if candidate.iteration == last + 1:
+                                pair = reset_reuse_cached_pair(self.ingress, (candidate, token), last=last,
+                                    scan_received_ns=reset_scan.received_steady_ns, now_ns=self.now,
+                                    check=self.check, deadline_ns=min(deadline_ns, self.deadline_ns))
+                                if pair is not None:
+                                    snapshot_profile['selected_ns'] = self.now()
+                                    snapshot_profile['cached_pair'] = False
+                                    snapshot_profile['published_pair'] = True
+                                    return pair
                 return None
             if reuse_enabled:
                 pairs, token = pairs
@@ -10921,12 +10937,15 @@ class TrainingWorkerIO:
             if pair is not None:
                 snapshot_profile['selected_ns'] = self.now()
                 snapshot_profile['cached_pair'] = False
+                snapshot_profile['published_pair'] = False
                 if token is not None:
                     next_item = next((p for p in pairs if p.iteration == pair.iteration + 1), None)
                     if next_item is not None:
                         cached_pair = (next_item, token)
             return pair
         while self.now() < deadline_ns:
+            snapshot_profile['busy_polls'] = 0
+            snapshot_profile['published_pair'] = False
             join_started_ns = self.now()
             pair = await self.until(next_pair, deadline_ns=deadline_ns, phase='fresh reset physics pair')
             join_completed_ns = self.now()
@@ -10972,7 +10991,9 @@ class TrainingWorkerIO:
                 'contact_active': sample.contact_active, 'backend_received_ns': sample.receive_steady_ns,
                 'oracle_received_ns': sample.oracle_receive_steady_ns, 'steady_ns': emitted_ns,
                 'previous_yield_ns':previous_yield_ns, 'join_started_ns':join_started_ns,
-                **({'reused_snapshot_pair':snapshot_profile.get('cached_pair', False)}
+                **({'reused_snapshot_pair':snapshot_profile.get('cached_pair', False),
+                    'reused_published_pair':snapshot_profile.get('published_pair', False),
+                    'snapshot_busy_polls':snapshot_profile.get('busy_polls', 0)}
                    if getattr(self, '_r01a_smoke', False) else {}),
                 'pair_selected_ns':snapshot_profile.get('selected_ns'),
                 'join_completed_ns':join_completed_ns, 'decode_completed_ns':decode_completed_ns,
@@ -15781,6 +15802,7 @@ async def training_child(path):
         io._oracle_deferred_owner_enabled = (
             'time_only_rollback_after_contact_proof' not in io.fault_hooks)
         io._r01a_smoke = packet['case'] == 'R01a'
+        io.ingress._r01a_reset_pair_window_enabled = io._r01a_smoke
         io._configure_oracle_catchup_wake()
         io.start_pump()
         await io.startup()

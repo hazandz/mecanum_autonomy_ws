@@ -173,6 +173,8 @@ class LocalTrainingIngress:
         self._oracles, self._states = OrderedDict(), OrderedDict()
         self.physics_pairs = deque(maxlen=self.PHYSICS_PAIR_CAPACITY)
         self._physics_retention_token = object()
+        self._r01a_reset_pair_window_enabled = False
+        self._r01a_reset_pair_window = None
         self.receipts = deque(maxlen=128)
         self.backend_state = None
         self.backend_received_ns = -1
@@ -594,6 +596,8 @@ class LocalTrainingIngress:
             result = self._on_ground_truth(msg, pair_evidence, deferred_events,
                 raw=raw, stamp=stamp, received=received,
                 deferred_publications=deferred_publications)
+            if pair_evidence:
+                self._publish_r01a_reset_pair_window(pair_evidence[-1][1])
             completed = True
             return result
         finally:
@@ -1054,6 +1058,21 @@ class LocalTrainingIngress:
             joined = self._join_physics(stamp)
             if joined is not None:
                 pair_evidence.append(joined)
+                if self.r08_selected_application_callback is None:
+                    self._publish_r01a_reset_pair_window(joined[1])
+
+    def _publish_r01a_reset_pair_window(self, facts):
+        """Công bố cặp đã ghép thành công dưới khóa, giữ tối đa 16 tham chiếu."""
+        if (not self._r01a_reset_pair_window_enabled
+                or not isinstance(self._reset_scan_view, ResetScanView)):
+            return
+        pair = self.physics_pair_for_iteration(facts['iteration'])
+        if pair is None or pair.stamp_ns != facts['stamp_ns']:
+            return
+        token = self._physics_retention_token
+        previous = self._r01a_reset_pair_window
+        pairs = previous[1] if previous is not None and previous[0] is token else ()
+        self._r01a_reset_pair_window = (token, (pairs + (pair,))[-16:])
 
     def _join_physics(self, stamp):
         timing_owner = getattr(self, '_producer_timing_owner', None)

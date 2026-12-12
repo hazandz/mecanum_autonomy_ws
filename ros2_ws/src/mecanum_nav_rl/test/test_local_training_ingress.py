@@ -3629,6 +3629,156 @@ def test_measurements_reuses_committed_next_pair_while_ingress_lock_held(source)
     asyncio.run(run())
 
 
+def test_measurements_finds_later_committed_pair_while_ingress_lock_held(source):
+    import asyncio
+    import time
+    from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+    f = source
+    f.ingress._r01a_reset_pair_window_enabled = True
+    io = object.__new__(TrainingWorkerIO)
+    io.ingress = f.ingress
+    io._r01a_smoke = True
+    io._r06b_measurement_fault = {}
+    io.fault_hooks = set()
+    io.now = time.monotonic_ns
+    io.ros_now = lambda: f.clock.ros
+    io.deadline_ns = io.now() + 2_000_000_000
+    io.check = lambda **kwargs: None
+    io.pause = asyncio.sleep
+    io.fresh_reset_scan = lambda **kwargs: NS(stamp_ns=f.clock.ros, received_steady_ns=f.clock.steady)
+    io._reset_scan_clearance = lambda _pair: 1.0
+    events = []
+    io.emit = lambda event, facts: events.append((event, facts))
+    held, release = threading.Event(), threading.Event()
+
+    def produce(iteration):
+        f.advance()
+        f.ingress.on_ground_truth(f.gt())
+        f.ingress.on_backend(f.backend(iteration=iteration, sequence=iteration))
+
+    def hold_lock():
+        with f.ingress.lock:
+            held.set()
+            assert release.wait(1)
+
+    async def run():
+        io._physics_pair_event = asyncio.Event()
+        asyncio.get_running_loop().call_soon(produce, 1)
+        stream = io.measurements(deadline_ns=io.deadline_ns, after_iteration=0)
+        first = await anext(stream)
+        produce(2)
+        thread = threading.Thread(target=hold_lock)
+        thread.start()
+        assert held.wait(1)
+        try:
+            second = await asyncio.wait_for(anext(stream), timeout=.1)
+            assert not release.is_set()
+        finally:
+            release.set()
+            thread.join(1)
+            await stream.aclose()
+        assert not thread.is_alive()
+        assert (first.iteration, second.iteration) == (1, 2)
+        assert first.session_id == second.session_id == 'b23-test'
+        recorded = [facts for event, facts in events if event == 'RESET_MEASUREMENT']
+        assert [facts['iteration'] for facts in recorded] == [1, 2]
+        assert recorded[-1]['reused_published_pair'] is True
+        assert recorded[-1]['snapshot_busy_polls'] == 1
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('oracle_first', [True, False])
+def test_r01a_published_pair_window_both_arrival_orders(source, oracle_first):
+    import hashlib
+    from rclpy.serialization import deserialize_message
+    f = source
+    f.ingress._r01a_reset_pair_window_enabled = True
+    oracle, backend = f.gt(), f.backend()
+    if oracle_first:
+        f.ingress.on_ground_truth(oracle)
+        f.ingress.on_backend(backend)
+    else:
+        f.ingress.on_backend(backend)
+        f.ingress.on_ground_truth(oracle)
+    token, pairs = f.ingress._r01a_reset_pair_window
+    assert token is f.ingress._physics_retention_token
+    assert len(pairs) == 1 and pairs[0] is f.ingress.physics_pairs[-1]
+    assert deserialize_message(pairs[0].oracle_bytes, type(oracle)) == oracle
+    assert deserialize_message(pairs[0].backend_bytes, type(backend)) == backend
+    facts = [facts for event, facts in f.events if event == 'PHYSICS_PAIR'][-1]
+    assert hashlib.sha256(pairs[0].oracle_bytes).hexdigest() == facts['oracle_sha256']
+    assert hashlib.sha256(pairs[0].backend_bytes).hexdigest() == facts['backend_sha256']
+
+
+def test_r01a_published_pair_window_is_bounded_and_not_retagged(source):
+    f = source
+    f.ingress._r01a_reset_pair_window_enabled = True
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.on_backend(f.backend())
+    first = f.ingress.physics_pairs[-1]
+    old_token = f.ingress._physics_retention_token
+    with f.ingress.lock:
+        for iteration in range(2, 19):
+            current = replace(first, iteration=iteration, stamp_ns=first.stamp_ns + iteration)
+            f.ingress._retain_physics_pair(current)
+            f.ingress._publish_r01a_reset_pair_window({'iteration':iteration, 'stamp_ns':current.stamp_ns})
+        token, window = f.ingress._r01a_reset_pair_window
+        assert token is old_token
+        assert len(window) == 16
+        assert [p.iteration for p in window] == list(range(3, 19))
+        f.ingress._invalidate_physics_retention()
+        current = replace(first, iteration=19, stamp_ns=first.stamp_ns + 19)
+        f.ingress._retain_physics_pair(current)
+        f.ingress._publish_r01a_reset_pair_window({'iteration':19, 'stamp_ns':current.stamp_ns})
+        token, window = f.ingress._r01a_reset_pair_window
+        assert token is not old_token
+        assert window == (current,)
+
+
+def test_r01a_published_pair_window_skips_backend_with_r08_callback(source):
+    f = source
+    f.ingress._r01a_reset_pair_window_enabled = True
+    f.ingress.on_ground_truth(f.gt())
+    def bad_callback(_message):
+        raise RuntimeError('callback failed')
+    f.ingress.r08_selected_application_callback = bad_callback
+    with pytest.raises(RuntimeError, match='callback failed'):
+        f.ingress.on_backend(f.backend())
+    assert f.ingress._r01a_reset_pair_window is None
+
+
+def test_r01a_published_pair_window_ignores_poisoned_scan_view(source):
+    f = source
+    f.ingress._r01a_reset_pair_window_enabled = True
+    f.ingress._reset_scan_view = object()
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.on_backend(f.backend())
+    assert f.ingress._r01a_reset_pair_window is None
+
+
+def test_r01a_published_pair_window_not_updated_if_oracle_fails(source, monkeypatch):
+    f = source
+    f.ingress._r01a_reset_pair_window_enabled = True
+    f.ingress.on_backend(f.backend())
+    original = f.ingress._on_ground_truth
+    def fail_after_join(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError('oracle callback failed after join')
+    monkeypatch.setattr(f.ingress, '_on_ground_truth', fail_after_join)
+    with pytest.raises(RuntimeError, match='oracle callback failed after join'):
+        f.ingress.on_ground_truth(f.gt())
+    assert f.ingress._r01a_reset_pair_window is None
+
+
+def test_r01a_published_pair_window_disabled_by_default(source):
+    f = source
+    assert not f.ingress._r01a_reset_pair_window_enabled
+    f.ingress.on_ground_truth(f.gt())
+    f.ingress.on_backend(f.backend())
+    assert f.ingress._r01a_reset_pair_window is None
+
+
 def test_scan_view_transition_invalidates_retention_before_publication(source):
     f = source
     token = f.ingress._physics_retention_token
