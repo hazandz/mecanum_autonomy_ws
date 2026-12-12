@@ -30,15 +30,17 @@ def stamp(value):
     return value.sec * 1_000_000_000 + value.nanosec
 
 
-def reconstruct_selection(final_rows, received_rows, issue, observation, request, reset_barrier):
+def reconstruct_selection(final_rows, received_rows, issue, observation, request, reset_barrier,
+                          *, run_id='M1-FIXTURE', invocation='fixture-1', publisher_id=55,
+                          session='b23-test', config='a' * 64):
     """Model test-only: join full publisher/ingress rồi gọi selector production."""
-    if request.session_id != 'b23-test' or request.config_hash != 'a' * 64:
+    if request.session_id != session or request.config_hash != config:
         raise ValueError('request binding mismatch')
     finals = {}
     for row in final_rows:
         if row['event'] != 'FINAL_PUBLISHED':
             continue
-        if row.get('run_id') != 'M1-FIXTURE' or row.get('invocation_id') != 'fixture-1' or row.get('role') != 'final':
+        if row.get('run_id') != run_id or row.get('invocation_id') != invocation or row.get('role') != 'final':
             raise ValueError('FINAL_PUBLISHED ownership mismatch')
         facts = row['facts']
         key = f"{facts['publisher_instance_id']}:{facts['publish_sequence']}"
@@ -52,7 +54,7 @@ def reconstruct_selection(final_rows, received_rows, issue, observation, request
     for row in received_rows:
         if row['event'] != 'RECEIPT_RECEIVED':
             continue
-        if row.get('run_id') != 'M1-FIXTURE' or row.get('invocation_id') != 'fixture-1' or row.get('role') != 'worker':
+        if row.get('run_id') != run_id or row.get('invocation_id') != invocation or row.get('role') != 'worker':
             raise ValueError('RECEIPT_RECEIVED ownership mismatch')
         facts = row['facts']
         msg = deserialize_message(bytes.fromhex(facts['message_cdr_hex']), FinalIssuedCommandReceipt)
@@ -76,13 +78,13 @@ def reconstruct_selection(final_rows, received_rows, issue, observation, request
             raise ValueError('ingress source is not admitted')
         views.append(IssuedCommandReceiptView(stamp(msg.header.stamp), msg.final_publisher_instance_id,
             msg.final_publish_sequence, source, msg.source_instance_id, msg.sequence, msg.step_index,
-            msg.transition_id, identity, 'b23-test', 'a' * 64,
+            msg.transition_id, identity, session, config,
             (msg.final_command.linear.x, msg.final_command.linear.y, msg.final_command.angular.z),
             facts['received_ns'], msg.header.frame_id, True))
     publisher = int(observation['selected_receipt_key'].split(':')[0])
-    if publisher != 55:
+    if publisher != publisher_id:
         raise ValueError('publisher binding mismatch')
-    binding = ReceiptStreamBinding(publisher, 'b23-test', 'a' * 64, identity, 'base_link')
+    binding = ReceiptStreamBinding(publisher, session, config, identity, 'base_link')
     issuance = PolicyActionIssuance(issue['source_instance_id'], issue['sequence'], identity,
                                     issue['step_index'], issue['transition_id'])
     return select_final_issued_at_cutoff(tuple(views), binding=binding, issuance=issuance,
