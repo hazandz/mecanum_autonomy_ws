@@ -164,6 +164,40 @@ def test_observed_pause_candidate_proxy():
 
 
 
+
+def _history_snapshot_candidates(trace, *, target_cutoff_ns, baseline_sequence):
+    """Điều kiện cần trên snapshot receipt history; không dự báo liveness."""
+    candidates = []
+    for row in trace:
+        stage, ros, steady, source, sequence, instance, episode, reset, runtime, vx, vy, wz, receipts = row
+        if not (source == 4 and instance == 44 and (episode, reset, runtime) == (1, 2, 3)
+                and (vx, vy, wz) == (0.0, 0.0, 0.0)
+                and 25_000_000 <= 100_000_000 - ros % 100_000_000 <= 35_000_000):
+            continue
+        for receipt in receipts:
+            publisher, key, kind, receipt_source, receipt_sequence, stamp, _received, ep, re, ru, command, native = receipt
+            if (publisher == 55 and key > baseline_sequence and kind == 'SAFE_STOP'
+                    and receipt_source == 44 and receipt_sequence == sequence
+                    and (ep, re, ru) == (1, 2, 3) and command == [0.0, 0.0, 0.0]
+                    and stamp > target_cutoff_ns and stamp // 100_000_000 == ros // 100_000_000
+                    and 25_000_000 <= 100_000_000 - stamp % 100_000_000 <= 35_000_000
+                    and native is not None and 0 <= steady - int(native) <= 100_000_000):
+                candidates.append((stage, ros, steady, sequence, key))
+    return candidates
+
+
+def test_history_snapshot_candidate_condition():
+    receipt = [55, 12, 'SAFE_STOP', 44, 12, 1_170_000_000, 2_170_000_000,
+               1, 2, 3, [0.0, 0.0, 0.0], '2170000000']
+    row = ['native_after', 1_170_000_000, 2_170_000_000, 4, 12, 44,
+           1, 2, 3, 0.0, 0.0, 0.0, [receipt]]
+    assert _history_snapshot_candidates([row], target_cutoff_ns=1_100_000_000, baseline_sequence=3)
+    assert not _history_snapshot_candidates([row], target_cutoff_ns=1_170_000_000, baseline_sequence=3)
+    damaged = copy.deepcopy(row)
+    damaged[-1][0][-1] = None
+    assert not _history_snapshot_candidates([damaged], target_cutoff_ns=1_100_000_000, baseline_sequence=3)
+
+
 def _direct_snapshot_candidates(trace, *, target_cutoff_ns, baseline_sequence):
     """Điều kiện cần cho direct witness trên snapshot test; không kiểm receipt history."""
     candidates = []
@@ -381,6 +415,45 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
 
     trace_direct = os.environ.get('M1_TRACE_DIRECT') == '1'
     direct_trace, direct_dropped = [], [0]
+    trace_history = os.environ.get('M1_TRACE_HISTORY') == '1'
+    assert not trace_history or trace_direct
+    history_trace, history_dropped, latest_history = [], [0], [()]
+    if trace_history:
+        import mecanum_nav_rl.runtime_simulation.b23_runner as runner_source
+        original_history = runner_source.ingress_receipt_snapshot
+        def capture_history(stage):
+            output = adapter.last_output
+            if output is None:
+                return
+            selected = []
+            for receipt in latest_history[0]:
+                if receipt.source_sequence != output.sequence:
+                    continue
+                key = (str(receipt.final_publisher_instance_id), str(receipt.final_publish_sequence),
+                       str(receipt.source_sequence), str(receipt.publish_stamp_ns))
+                native = getattr(io, '_native_safe_stop_ingress', {}).get(key, {})
+                selected.append([receipt.final_publisher_instance_id, receipt.final_publish_sequence,
+                    receipt.source.value, receipt.source_instance_id, receipt.source_sequence,
+                    receipt.publish_stamp_ns, receipt.received_steady_ns,
+                    receipt.lifecycle.episode_generation, receipt.lifecycle.reset_epoch,
+                    receipt.lifecycle.runtime_generation, list(receipt.final_command),
+                    native.get('fields', {}).get('receive_ns')])
+            row = [stage, f.clock.ros, f.clock.steady, output.source, output.sequence,
+                   output.source_instance_id, output.episode_generation, output.reset_epoch,
+                   output.runtime_generation, output.twist.linear.x, output.twist.linear.y,
+                   output.twist.angular.z, selected]
+            if not history_trace or row != history_trace[-1]:
+                if len(history_trace) < 16384:
+                    history_trace.append(row)
+                else:
+                    history_dropped[0] += 1
+        def observed_history(ingress):
+            result = original_history(ingress)
+            latest_history[0] = result
+            capture_history('history')
+            return result
+        monkeypatch.setattr(runner_source, 'ingress_receipt_snapshot', observed_history)
+
     if trace_direct:
         def capture_direct(stage):
             output = adapter.last_output
@@ -406,6 +479,8 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         def observed_native_read():
             result = original_native_read()
             capture_direct('native_after')
+            if trace_history:
+                capture_history('native_after')
             return result
         io.ros_now = observed_ros_now
         io.read_native_input_watermark = observed_native_read
@@ -898,6 +973,19 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                 if scenario not in ('queue_writer_full', 'queue_writer_error'):
                     raise
         final_evidence.close()
+        if trace_history:
+            (tmp_path / 'fixture-history-trace.json').write_text(json.dumps(
+                {'rows': history_trace, 'dropped': history_dropped[0]}, indent=2))
+            if native_gate and split_backend and scenario == 'mx_0_0_-10_0':
+                assert history_dropped[0] == 0
+                recorded = [json.loads(line) for line in (tmp_path / 'worker-events.jsonl').read_text().splitlines()]
+                timeout = next(row['facts'] for row in recorded
+                               if row['event'] == 'POLICY_STEP_BIND_WINDOW_ALIGNMENT_TIMED_OUT')
+                assert any(row[0] == 'history' for row in history_trace)
+                assert any(row[0] == 'native_after' for row in history_trace)
+                assert not _history_snapshot_candidates(
+                    history_trace, target_cutoff_ns=timeout['target_cutoff_ns'],
+                    baseline_sequence=timeout['baseline_publish_sequence'])
         if trace_direct:
             (tmp_path / 'fixture-direct-trace.json').write_text(json.dumps(
                 {'rows': direct_trace, 'dropped': direct_dropped[0]}, indent=2))
