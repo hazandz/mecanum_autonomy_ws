@@ -1,0 +1,371 @@
+"""Nhường pump giữa receipt deferred trong standstill R01a."""
+import asyncio
+import hashlib
+import importlib.util
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+import pytest
+from rclpy.serialization import deserialize_message, serialize_message
+from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+from mecanum_nav_rl.runtime_simulation.b23_runner import TrainingWorkerIO
+
+
+def load_fixture(name, filename):
+    path = Path(__file__).resolve().parent / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def monitor_case():
+    ingress_fixture = load_fixture('receipt_ingress_fixture', 'test_local_training_ingress.py')
+    reset_fixture = load_fixture('receipt_reset_fixture', 'test_local_training_reset.py')
+    f = ingress_fixture.source.__wrapped__()
+    clock = reset_fixture.ResetStreamClock()
+    adapter, _ = reset_fixture.async_reset_fixture(clock, reset_fixture.Services(), [])
+    adapter._monitor_yield_batch = 2
+    io = object.__new__(TrainingWorkerIO)
+    io._pending_future_receipts = deque()
+    io._pending_future_receipts_lock = threading.Lock()
+    io._future_receipt_dispatch_active = False
+    io._r01a_smoke = True
+    io._r01a_standstill_receipt_yield = True
+    io._receipt_max_age_ns = 500_000_000
+    io._oracle_deferred_owner_enabled = True
+    io.fault_hooks = ()
+    io.now = lambda: f.clock.steady
+    io.ros_now = lambda: f.clock.ros
+    io.emit = lambda *_: None
+    io.pause = asyncio.sleep
+    io.stop_requested = False
+    io.pump_error = None
+    for name in ('safety_executor_error', 'worker_executor_error', 'receipt_executor_error',
+                 'control_executor_error', 'backend_status_executor_error', 'oracle_executor_error'):
+        setattr(io, name, None)
+    io._deliver_r04d_ingress_lifecycle_if_due = lambda: None
+    ready, validated, receipts_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    second, release = threading.Event(), threading.Event()
+    marks, messages, expected = [], [], []
+
+    def trace(sample, started, ended, success):
+        if sample.iteration == 22:
+            marks.append(('validation', started, ended, success, release.is_set()))
+            validated.set()
+
+    adapter._validation_trace = trace
+
+    async def measured():
+        for sample in clock.stream(1, 300_000_000):
+            yield sample
+        await ready.wait()
+        yield next(clock.stream(22, 510_000_000))
+        await asyncio.Event().wait()
+
+    def process(message, wire, received):
+        marks.append(('receipt_enter', message.final_publish_sequence, time.monotonic_ns()))
+        if message.final_publish_sequence == 1:
+            ready.set()
+        else:
+            second.set()
+            assert release.wait(1)
+        f.ingress.on_receipt(message, received_ns=received)
+        messages.append((message.final_publish_sequence, received, hashlib.sha256(wire).hexdigest(), wire.hex()))
+        if message.final_publish_sequence == 2:
+            receipts_done.set()
+        marks.append(('receipt_exit', message.final_publish_sequence, time.monotonic_ns()))
+
+    for sequence in (1, 2):
+        f.advance()
+        message = f.receipt(sequence)
+        wire = serialize_message(message)
+        expected.append((sequence, f.clock.steady, hashlib.sha256(wire).hexdigest(), wire.hex()))
+        io._pending_future_receipts.append((f.clock.ros, f.clock.steady, process, message, wire))
+
+    def controlled_release():
+        assert second.wait(1)
+        time.sleep(.04)
+        release.set()
+
+    helper = threading.Thread(target=controlled_release)
+    helper.start()
+
+    async def w1():
+        pump = asyncio.create_task(io._pump())
+        try:
+            await asyncio.wait_for(validated.wait(), 1)
+            await asyncio.wait_for(receipts_done.wait(), 1)
+        finally:
+            io.stop_requested = True
+            await asyncio.wait_for(pump, 1)
+        raise RuntimeError('fixture finished')
+
+    try:
+        with pytest.raises(RuntimeError, match='fixture finished'):
+            await adapter.execute_async(
+                target=reset_fixture.ResetTarget(0, 0, .1, 0),
+                measured_standstill=measured(), applied_zero_receipt=w1,
+                reset_emulator_and_buffers=lambda: None, reset_deadline=clock.now() + 15)
+    finally:
+        release.set()
+        helper.join(1)
+    assert not helper.is_alive()
+    assert io.pump_error is None and not io._pending_future_receipts
+    receipt_events = [facts for event, facts in f.events if event == 'RECEIPT_RECEIVED']
+    assert messages == expected
+    assert [facts['receipt_key'] for facts in receipt_events] == ['55:1', '55:2']
+    for facts, item in zip(receipt_events, expected):
+        original = bytes.fromhex(item[3])
+        stored = bytes.fromhex(facts['message_cdr_hex'])
+        assert facts['received_ns'] == item[1]
+        assert f.ingress._receipt_bytes[item[0]] == stored
+        assert deserialize_message(original, FinalIssuedCommandReceipt) == \
+            deserialize_message(stored, FinalIssuedCommandReceipt)
+    assert io._r01a_receipt_yield_count == 1
+    return marks
+
+
+def test_r01a_monitor_runs_between_two_deferred_receipts():
+    marks = asyncio.run(monitor_case())
+    validation = next(mark for mark in marks if mark[0] == 'validation')
+    assert validation[-1] is False, 'monitor bị chặn đến khi receipt 2 hoàn tất'
+
+
+def receipt_worker():
+    from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
+
+    io = object.__new__(TrainingWorkerIO)
+    io._pending_future_receipts = deque()
+    io._pending_future_receipts_lock = threading.Lock()
+    io._future_receipt_dispatch_active = False
+    io._receipt_max_age_ns = 500
+    io.fault_hooks = ()
+    io.now = lambda: 1_000
+    io.ros_now = lambda: 1_000
+    io.emit = lambda *_: None
+
+    def message(source=None):
+        value = FinalIssuedCommandReceipt()
+        value.source = value.SOURCE_SAFE_STOP if source is None else source
+        return value
+
+    return io, message
+
+
+def test_deferred_safe_stop_yields_and_preserves_fifo_when_new_item_arrives():
+    io, message = receipt_worker()
+    delivered = []
+
+    def process(msg, wire, received):
+        delivered.append((wire, received))
+        if wire == b'one':
+            with io._pending_future_receipts_lock:
+                io._pending_future_receipts.append((900, 950, process, message(), b'three'))
+
+    io._pending_future_receipts.extend([
+        (900, 950, process, message(), b'one'),
+        (900, 950, process, message(), b'two'),
+    ])
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True) is True
+    assert delivered == [(b'one', 950)]
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True) is True
+    assert delivered == [(b'one', 950), (b'two', 950)]
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True) is None
+    assert delivered == [(b'one', 950), (b'two', 950), (b'three', 950)]
+    assert not io._pending_future_receipts
+
+
+def test_deferred_future_head_does_not_spin_or_yield():
+    io, message = receipt_worker()
+    delivered = []
+    process = lambda _msg, wire, received: delivered.append((wire, received))
+    io._pending_future_receipts.extend([
+        (900, 950, process, message(), b'one'),
+        (1_100, 950, process, message(), b'two'),
+    ])
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True) is None
+    assert delivered == [(b'one', 950)] and len(io._pending_future_receipts) == 1
+    io.ros_now = lambda: 1_100
+    io._deliver_future_receipts_after_clock(yield_after_safe_stop=True)
+    assert delivered == [(b'one', 950), (b'two', 950)]
+
+
+def test_deferred_expired_next_head_fails_before_yield():
+    io, message = receipt_worker()
+    delivered = []
+    process = lambda _msg, wire, _received: delivered.append(wire)
+    io._pending_future_receipts.extend([
+        (900, 950, process, message(), b'one'),
+        (900, 1, process, message(), b'expired'),
+    ])
+    with pytest.raises(TimeoutError, match='original B1 receipt freshness'):
+        io._deliver_future_receipts_after_clock(yield_after_safe_stop=True)
+    assert delivered == [b'one'] and len(io._pending_future_receipts) == 1
+
+
+def test_deferred_policy_head_is_processed_without_new_yield():
+    io, message = receipt_worker()
+    delivered = []
+    policy = message()
+    policy.source = policy.SOURCE_POLICY
+    process = lambda _msg, wire, _received: delivered.append(wire)
+    io._pending_future_receipts.extend([
+        (900, 950, process, message(), b'safe'),
+        (900, 950, process, policy, b'policy'),
+    ])
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True) is None
+    assert delivered == [b'safe', b'policy']
+
+
+def test_deferred_next_callback_exception_preserves_head_and_latch():
+    io, message = receipt_worker()
+    delivered = []
+
+    def process(_msg, wire, _received):
+        if wire == b'two':
+            raise ValueError('bad receipt')
+        delivered.append(wire)
+
+    io._pending_future_receipts.extend([
+        (900, 950, process, message(), b'one'),
+        (900, 950, process, message(), b'two'),
+    ])
+    assert io._deliver_future_receipts_after_clock(yield_after_safe_stop=True) is True
+    with pytest.raises(ValueError, match='bad receipt'):
+        io._deliver_future_receipts_after_clock(yield_after_safe_stop=True)
+    assert delivered == [b'one'] and len(io._pending_future_receipts) == 1
+    assert io._future_receipt_dispatch_active is False
+
+
+def test_default_drain_does_not_inspect_message_source():
+    io, _message = receipt_worker()
+    delivered = []
+
+    class Opaque:
+        @property
+        def source(self):
+            raise AssertionError('default path must not inspect source')
+
+    process = lambda _msg, wire, _received: delivered.append(wire)
+    io._pending_future_receipts.extend([
+        (900, 950, process, Opaque(), b'one'),
+        (900, 950, process, Opaque(), b'two'),
+    ])
+    assert io._deliver_future_receipts_after_clock() is None
+    assert delivered == [b'one', b'two']
+
+
+@pytest.mark.parametrize('outcome', ['success', 'error', 'cancel', 'callback_error'])
+def test_r01a_scope_closes_before_publish_and_on_every_exit(outcome):
+    from mecanum_nav_rl.runtime_simulation.b23_runner import r01a_standstill_freeze_zero
+
+    async def exercise():
+        io = object.__new__(TrainingWorkerIO)
+        entered = asyncio.Event()
+        seen = []
+        receipt = object()
+
+        async def freeze_zero(*, deadline_ns, on_receipt_published):
+            assert deadline_ns == 123
+            seen.append(('inside', io._r01a_standstill_receipt_yield))
+            entered.set()
+            if outcome == 'cancel':
+                await asyncio.Event().wait()
+            if outcome == 'error':
+                raise ValueError('freeze error')
+            on_receipt_published(receipt)
+            return receipt
+
+        def published(value):
+            assert value is receipt
+            seen.append(('published', io._r01a_standstill_receipt_yield))
+            if outcome == 'callback_error':
+                raise RuntimeError('callback error')
+
+        io.freeze_zero = freeze_zero
+        task = asyncio.create_task(r01a_standstill_freeze_zero(
+            io, deadline_ns=123, on_receipt_published=published))
+        await entered.wait()
+        if outcome == 'cancel':
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        elif outcome == 'error':
+            with pytest.raises(ValueError, match='freeze error'):
+                await task
+        elif outcome == 'callback_error':
+            with pytest.raises(RuntimeError, match='callback error'):
+                await task
+        else:
+            assert await task is receipt
+        assert seen[0] == ('inside', True)
+        if outcome in ('success', 'callback_error'):
+            assert seen[1] == ('published', False)
+        assert io._r01a_standstill_receipt_yield is False
+
+    asyncio.run(exercise())
+
+
+def test_stopping_pump_after_yield_leaves_pending_receipt_owned():
+    async def exercise():
+        io, message = receipt_worker()
+        io._r01a_standstill_receipt_yield = True
+        io._oracle_deferred_owner_enabled = True
+        io.stop_requested = False
+        io.pump_error = None
+        io.pause = asyncio.sleep
+        io._deliver_r04d_ingress_lifecycle_if_due = lambda: None
+        for name in ('safety_executor_error', 'worker_executor_error', 'receipt_executor_error',
+                     'control_executor_error', 'backend_status_executor_error', 'oracle_executor_error'):
+            setattr(io, name, None)
+        delivered = []
+
+        def process(_msg, wire, _received):
+            delivered.append(wire)
+            if wire == b'one':
+                asyncio.get_running_loop().call_soon(setattr, io, 'stop_requested', True)
+
+        io._pending_future_receipts.extend([
+            (900, 950, process, message(), b'one'),
+            (900, 950, process, message(), b'two'),
+        ])
+        await asyncio.wait_for(io._pump(), 1)
+        assert delivered == [b'one']
+        assert len(io._pending_future_receipts) == 1
+        assert io._future_receipt_dispatch_active is False
+        assert io._r01a_receipt_yield_count == 1
+
+    asyncio.run(exercise())
+
+
+def test_pump_latches_later_receipt_error_and_keeps_failed_head():
+    async def exercise():
+        io, message = receipt_worker()
+        io._r01a_standstill_receipt_yield = True
+        io._oracle_deferred_owner_enabled = True
+        io.stop_requested = False
+        io.pump_error = None
+        io.pause = asyncio.sleep
+        io._deliver_r04d_ingress_lifecycle_if_due = lambda: None
+        for name in ('safety_executor_error', 'worker_executor_error', 'receipt_executor_error',
+                     'control_executor_error', 'backend_status_executor_error', 'oracle_executor_error'):
+            setattr(io, name, None)
+
+        def process(_msg, wire, _received):
+            if wire == b'two':
+                raise ValueError('second receipt failed')
+
+        io._pending_future_receipts.extend([
+            (900, 950, process, message(), b'one'),
+            (900, 950, process, message(), b'two'),
+        ])
+        with pytest.raises(ValueError, match='second receipt failed') as error:
+            await asyncio.wait_for(io._pump(), 1)
+        assert io.pump_error is error.value
+        assert len(io._pending_future_receipts) == 1
+        assert io._future_receipt_dispatch_active is False
+
+    asyncio.run(exercise())

@@ -1633,6 +1633,18 @@ async def execute_reset_with_bounded_thread_handoff(adapter, *, trace_owner=None
             _RESET_HANDOFF_LOCK.release()
 
 
+async def r01a_standstill_freeze_zero(io, *, deadline_ns, on_receipt_published):
+    """Chỉ nhường receipt trước khi W1 công bố receipt cho native pause."""
+    io._r01a_standstill_receipt_yield = True
+    def published(receipt):
+        io._r01a_standstill_receipt_yield = False
+        return on_receipt_published(receipt)
+    try:
+        return await io.freeze_zero(deadline_ns=deadline_ns, on_receipt_published=published)
+    finally:
+        io._r01a_standstill_receipt_yield = False
+
+
 def ingress_physics_pair_snapshot(ingress):
     """Copy callback-owned physics history while holding its producer lock."""
     lock = getattr(ingress, 'lock', None)
@@ -7898,9 +7910,12 @@ class TrainingWorkerIO:
                         self._oracle_dispatch_dropped += 1
         return receive
 
-    def _deliver_future_receipts_after_clock(self):
+    def _deliver_future_receipts_after_clock(self, *, yield_after_safe_stop=False):
         """Process only after the owned ROS clock catches up, retaining DDS receive age."""
+        if yield_after_safe_stop:
+            from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt
         queue_lock = self._pending_future_receipts_lock
+        processed_safe_stop = False
         while True:
             quarantined = []
             selected = None
@@ -7948,6 +7963,10 @@ class TrainingWorkerIO:
                             'max_original_receive_age_ns':self._receipt_max_age_ns,
                             'wire_sha256':hashlib.sha256(wire).hexdigest()}
                     elif source_stamp_ns <= ros_now_ns:
+                        if (yield_after_safe_stop and processed_safe_stop
+                                and isinstance(_message, FinalIssuedCommandReceipt)
+                                and _message.source == _message.SOURCE_SAFE_STOP):
+                            return True
                         # Keep the head visible while dispatch runs outside the
                         # lock. New receipts append behind it and cannot pass it.
                         self._future_receipt_dispatch_active = True
@@ -7972,6 +7991,9 @@ class TrainingWorkerIO:
                         or self._pending_future_receipts[0] is not selected):
                     raise RuntimeError('future receipt queue head changed during FIFO dispatch')
                 self._pending_future_receipts.popleft()
+            if yield_after_safe_stop:
+                processed_safe_stop = (isinstance(message, FinalIssuedCommandReceipt)
+                    and message.source == message.SOURCE_SAFE_STOP)
 
     def _oracle_catchup_wake(self, _jump=None):
         """Đánh thức oracle khi FIFO pending; không lấy khóa/clock trong jump callback."""
@@ -8378,7 +8400,17 @@ class TrainingWorkerIO:
                     ) from self.oracle_executor_error
                 if not getattr(self, '_oracle_deferred_owner_enabled', False):
                     self._deliver_future_ground_truth_after_clock()
-                self._deliver_future_receipts_after_clock()
+                if getattr(self, '_r01a_standstill_receipt_yield', False):
+                    while self._deliver_future_receipts_after_clock(yield_after_safe_stop=True):
+                        self._r01a_receipt_yield_count = getattr(self, '_r01a_receipt_yield_count', 0) + 1
+                        await asyncio.sleep(0)
+                        if self.stop_requested:
+                            break
+                        if not getattr(self, '_r01a_standstill_receipt_yield', False):
+                            self._deliver_future_receipts_after_clock()
+                            break
+                else:
+                    self._deliver_future_receipts_after_clock()
                 self._deliver_r04d_ingress_lifecycle_if_due()
                 pause_started_ns = time.monotonic_ns()
                 pause_thread_started_ns, pause_process_started_ns = time.thread_time_ns(), time.process_time_ns()
@@ -10346,6 +10378,8 @@ class TrainingWorkerIO:
             errors.append('worker_cleanup_deadline_exceeded')
         self.emit('WORKER_CLEANUP', {'errors': errors, 'owned_calls_pending': len(self.control.owned_calls),
             'rpc_pending': sum(not call.done() for call in self.calls),
+            **({'r01a_receipt_yield_count':getattr(self, '_r01a_receipt_yield_count', 0)}
+               if getattr(self, '_r01a_smoke', False) else {}),
             'pump_joined': self.pump_task is None or self.pump_task.done(), 'steady_ns': self.now()})
         self.cleanup_errors = tuple(errors)
         return not errors
@@ -10956,9 +10990,14 @@ class TrainingWorkerIO:
                 raise TimeoutError('native pause did not acknowledge within shared 1 s deadline') from error
             return True
         async def w1():
-            result = await self.freeze_zero(
-                deadline_ns=min(deadline, self.now() + 1_000_000_000),
-                on_receipt_published=publish_w1_receipt)
+            if getattr(self, '_r01a_smoke', False):
+                result = await r01a_standstill_freeze_zero(self,
+                    deadline_ns=min(deadline, self.now() + 1_000_000_000),
+                    on_receipt_published=publish_w1_receipt)
+            else:
+                result = await self.freeze_zero(
+                    deadline_ns=min(deadline, self.now() + 1_000_000_000),
+                    on_receipt_published=publish_w1_receipt)
             self.emit('RESET_W1', {'publish_sequence': result.final_publish_sequence,
                 'safe_stop_sequence': result.source_sequence, 'steady_ns': self.now()})
             return result
@@ -11004,6 +11043,8 @@ class TrainingWorkerIO:
             stop_deadline=min(deadline, started+5_000_000_000)/1e9,
             braking_start_stamp_ns=w0.applied_sim_stamp_ns)
         finally:
+            if getattr(self, '_r01a_smoke', False):
+                self._r01a_standstill_receipt_yield = False
             if not early_pause_task.done():
                 early_pause_task.cancel()
                 await asyncio.gather(early_pause_task, return_exceptions=True)
