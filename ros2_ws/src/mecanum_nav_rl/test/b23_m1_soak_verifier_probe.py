@@ -131,3 +131,21 @@ def test_soak_verifier_four_books(tmp_path, mutation):
                 r['facts']['transition_id'] for r in issued}
         if mutation == 'wrong_b1_receipt':
             assert commits[-1]['facts']['receipt_key'] == commits[-2]['facts']['receipt_key']
+
+
+def test_synthetic_b1_shape_matches_production_policy_fixture(tmp_path, monkeypatch):
+    """Đối chiếu shape với B1 thật; transport, physics và cleanup vẫn giả."""
+    synthetic_root = tmp_path / 'synthetic'
+    synthetic_root.mkdir()
+    _issued, _published, _applied, commits = build_synthetic_books(synthetic_root)
+    policy_root = tmp_path / 'policy-fixture'
+    policy_root.mkdir()
+    chain_spec = importlib.util.spec_from_file_location(
+        'm1_soak_shape_chain', Path(__file__).with_name('test_b23_m1_policy_chain.py'))
+    chain = importlib.util.module_from_spec(chain_spec)
+    chain_spec.loader.exec_module(chain)
+    chain.test_m1_real_policy_step_one_virtual_schedule(policy_root, monkeypatch, 'native_gate_normal')
+    actual = read_rows(policy_root / 'b1_transition_committed.jsonl')[0]['facts']
+    sample = commits[0]['facts']
+    assert set(sample) == set(actual)
+    assert all(type(sample[key]) is type(actual[key]) for key in actual)
