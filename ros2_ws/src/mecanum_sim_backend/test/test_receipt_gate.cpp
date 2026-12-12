@@ -787,3 +787,43 @@ TEST(ReceiptResetFence, ReceiptBeyondPinnedWatermarkFaultsWithoutApply)
   EXPECT_EQ(gate.FaultReason(), "receipt_beyond_reset_fence");
   EXPECT_EQ(gate.Watermark(), 100u);
 }
+
+TEST(ReceiptGateM1, SafetySourceMustContinueAfterTwoObservationZeroReceipts)
+{
+  ReceiptGate gate(Binding());
+  AcceptAnchor(gate);
+  auto second = Anchor();
+  second.key.publish_sequence = 101;
+  second.sequence = 2;
+  second.stamp_ns = 1'100;
+  ASSERT_TRUE(gate.Enqueue(second, 2'100));
+  ASSERT_EQ(gate.ConsumeNext(1'100, 2'100).disposition, GateDisposition::Applied);
+  auto third = second;
+  third.key.publish_sequence = 102;
+  third.sequence = 3;
+  third.stamp_ns = 1'200;
+  ASSERT_TRUE(gate.Enqueue(third, 2'200));
+  EXPECT_EQ(gate.ConsumeNext(1'200, 2'200).disposition, GateDisposition::Applied);
+  EXPECT_EQ(gate.Watermark(), 102u);
+}
+
+TEST(ReceiptGateM1, ResetSafetySourceAfterObservationZeroFailsClosed)
+{
+  ReceiptGate gate(Binding());
+  AcceptAnchor(gate);
+  auto second = Anchor();
+  second.key.publish_sequence = 101;
+  second.sequence = 2;
+  second.stamp_ns = 1'100;
+  ASSERT_TRUE(gate.Enqueue(second, 2'100));
+  ASSERT_EQ(gate.ConsumeNext(1'100, 2'100).disposition, GateDisposition::Applied);
+  auto reset_source = second;
+  reset_source.key.publish_sequence = 102;
+  reset_source.sequence = 1;
+  reset_source.stamp_ns = 1'200;
+  ASSERT_TRUE(gate.Enqueue(reset_source, 2'200));
+  const auto result = gate.ConsumeNext(1'200, 2'200);
+  EXPECT_EQ(result.disposition, GateDisposition::Faulted);
+  EXPECT_EQ(result.reason, "safe_stop_source_sequence_gap");
+  EXPECT_EQ(gate.Watermark(), 101u);
+}

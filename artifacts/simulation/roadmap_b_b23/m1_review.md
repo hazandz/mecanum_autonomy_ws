@@ -147,6 +147,8 @@ Từ base `ea6c4ff43e4bb97a7e658ddaccccd43b22f916fe`, ba đối chứng dừng p
 
 ### Lifecycle heartbeat trong model split
 
+**SUPERSEDED:** fixture trong mục này đặt lại Safety source sequence sau hai receipt observation0 dựng sẵn; xem correction continuity ở mục cuối.
+
 Từ base `422abcd57647b5e6a7125e3ad1c213d481e68ad8`, sửa riêng model split: tạo heartbeat lifecycle mỗi 200 ms ROS tới `LocalTrainingIngress.bind_lifecycle` và Safety adapter; `safety_lifecycle_node.py:32` dùng timer 0,2 s. Model trước không refresh lifecycle ingress và gửi lifecycle Safety ở mỗi physics tick. Test phase90/native0 so 9 lịch: model cũ không commit do timeout trong 3 lịch; chỉ thêm heartbeat ingress nhưng giữ cadence Safety cũ cho 3 commit/6 timeout, cùng mapping với model heartbeat 200 ms cho cả ingress/Safety. Đó là đối chứng fixture, không khẳng định nhân quả cho mọi lịch hay ROS runtime. Một expectation phase90 được đặt trước lần portable rerun: `mx_90_0_-10_-10` phải commit và đã thấy heartbeat; test riêng PASS, XML SHA `7bf9024ef8e534537780d837d54e969aaf6384ae3316b735e597c96a8821c81b`.
 
 Chính probe portable ordering split chạy đủ 270: **30 commit/240 timeout** (120 SAFE_STOP application, 120 native bind window), **272 passed** gồm boundary và aggregate; fake teardown journal 217 invalidated / 188 rejected. JUnit SHA `741b2af4d11f12c2cc57ae59c7176da890d0e1d3dfe5cb420efc1dc2671c35ae`, log SHA `0a94abefe209001cbb7677e9a0c8c1d30ee02e66b0a6c42cdbdee6a5024e364a`. Đây là invariant fixture, fake ACK/gate/teardown, hai directed expectation được hình thành từ trace khảo sát; 268 lịch còn lại chưa có oracle độc lập và tính khả thi ROS/DDS/native UNKNOWN. Không suy 30/240 là tỷ lệ thực và không đóng M1. Model default không tách giữ nguyên; full gần nhất vẫn FAIL như mục boundary, không chạy lại toàn bộ default trong lượt này. Lệnh split như mục trước, với basetemp `_b23/m1/policy-pytest-hb-portable-full` và JUnit `_b23/m1/policy-hb-portable-full.xml`.
@@ -168,3 +170,11 @@ _b23/m1/receipt-gate-offline --gtest_output=xml:_b23/m1/receipt-gate.xml
 ```
 
 Đây kiểm ReceiptGate C++ thực bằng unit test độc lập; chưa nối gate C++ vào 270 lịch/policy_step Python, không xác minh plugin/Gazebo, RPC hay cleanup native. Không dùng 37 PASS để đóng M1 hoặc chấp nhận runtime.
+
+### Correction sequence của observation0 fixture
+
+Tại base `b14ffe3ad291aa9a13546fc3d3e1b8ccb39f09ce`, phát hiện hai fixture đã dựng observation0 từ SAFE_STOP source sequence 1, 2 rồi khởi tạo Safety adapter về 0: zero kế tiếp có source sequence 1 dù cùng source instance. ReceiptGate C++ không chấp nhận chuỗi đó. Đã sửa fixture để Safety tiếp tục từ sequence lớn nhất của hai receipt, và assert mỗi SAFE_STOP publication sau đó tăng đúng một. Đây là state được dựng của observation0, không chứng minh hai receipt ban đầu đã do Safety/Final thật phát.
+
+Hai regression ReceiptGate C++ mới kiểm 1,2,3 được nhận và 1,2,1 fault `safe_stop_source_sequence_gap`; build trực tiếp như lệnh C++ ở trên, **39/39 PASS**, XML SHA `9924292538a022444f7f5c9f592bc2ea9d5a082ad3a2002fb8f480f2fb7d8560`. Suite Python policy + replay **598 PASS**, XML SHA `9cbd73a1e52b11b4f366d4e060a812ca8cc8f513e98af4cf4847bd70eafafbcd`. Quét lại 270 split + heartbeat: **30 commit, 240 timeout native bind window**, 272 PASS invariant, XML SHA `26fc03ff38e169d05f3a5af91eb2cad91e15e86dcd9ab3bf1fc0d3f6a88651a5`; fake teardown journal ghi 245 invalidate/198 reject. Bảng model 30/240 cũ ở mục trước bị supersede dù cùng số tổng: phân loại lỗi cũ không còn áp dụng. Default ordering full trước cũng dùng sequence sai, chưa chạy lại.
+
+Native ReceiptGate chưa được nối vào `policy_step` hoặc matrix: regression C++ là độc lập; fake transport, ACK, backend application/gate và cleanup vẫn là model. Hai directed expectation dựa trace, 268 lịch còn thiếu oracle độc lập và feasibility thực UNKNOWN. Không suy `272 passed` là M1 PASS hoặc Gazebo PASS; tiếp tục nối gate thật và các đối chứng còn thiếu, không sửa production hay chạy runtime.

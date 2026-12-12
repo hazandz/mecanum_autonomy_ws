@@ -202,6 +202,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     s.clock.ros, s.clock.steady = f.clock.ros, f.clock.steady
     adapter = LocalTrainingSafetyAdapter(s.node, s.adapter.context,
         now_steady_ns=lambda:s.clock.steady, emit=worker_emit)
+    # Observation0 dựng sẵn đã phát hai zero từ cùng Safety source.
+    adapter.safe_stop_sequence = max(selected.receipt.source_sequence,
+                                     selected.adjacent_receipt.source_sequence)
     f.life.header.stamp = ing.stamp(f.clock.ros)
     adapter.on_lifecycle(f.life)
     adapter.set_policy_hold(True)
@@ -272,7 +275,11 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             native_row('B23_SAFETY_INPUT_OBSERVED', {'session':'b23-test',
                 'backend':'22','ingress':'11','sample':str(msg.sample_sequence)})
     f.ingress.publish = safety_input
+    last_safe_source_sequence = [adapter.safe_stop_sequence]
     def receipt_pub(receipt):
+        if receipt.source == receipt.SOURCE_SAFE_STOP:
+            assert receipt.sequence == last_safe_source_sequence[0] + 1
+            last_safe_source_sequence[0] = receipt.sequence
         published_receipts.append(copy.deepcopy(receipt))
         receipt_times[receipt.final_publish_sequence] = f.clock.steady
         delivered = copy.deepcopy(receipt)
