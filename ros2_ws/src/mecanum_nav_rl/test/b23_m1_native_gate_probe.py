@@ -17,7 +17,7 @@ spec.loader.exec_module(chain)
 @pytest.mark.parametrize('scenario', ['native_gate_normal', 'native_gate_early', 'native_gate_bad_token', 'native_gate_missing_application', 'native_gate_duplicate', 'native_gate_conflict', 'native_gate_wrong_source_sequence', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded', 'native_gate_r08_step', 'native_gate_r09a_step', 'native_gate_r09a_multi', 'native_gate_wrong_session',
                                       'native_gate_wrong_lifecycle', 'native_gate_wrong_publisher',
                                       'native_gate_wrong_config', 'native_gate_wrong_transition',
-                                      'native_gate_wrong_source_instance'])
+                                      'native_gate_wrong_source_instance', 'native_gate_lost_receipt'])
 def test_native_gate_policy_chain(tmp_path, monkeypatch, scenario):
     chain.test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenario)
 

@@ -248,6 +248,7 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
     io.final = FinalPublicationView(55)
     io.final.ingress = f.ingress
     pending_receipts, published_receipts, request_times = [], [], []
+    dropped_native_receipts = []
     deferred_delivery = []
     next_scan = [(f.clock.ros // 100_000_000 + 1) * 100_000_000]
     next_lifecycle = [f.clock.ros + 200_000_000]
@@ -309,8 +310,12 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
                             and receipt.source == receipt.SOURCE_POLICY else 'b23-test')
             gate_config = ('b' * 64 if scenario == 'native_gate_wrong_config'
                            and receipt.source == receipt.SOURCE_POLICY else 'a' * 64)
-            assert native_gate.enqueue(gate_receipt, f.clock.steady,
-                                       session=gate_session, config=gate_config), native_gate.reason()
+            if (scenario == 'native_gate_lost_receipt' and receipt.source == receipt.SOURCE_POLICY
+                    and not dropped_native_receipts):
+                dropped_native_receipts.append(receipt.final_publish_sequence)
+            else:
+                assert native_gate.enqueue(gate_receipt, f.clock.steady,
+                                           session=gate_session, config=gate_config), native_gate.reason()
             if (scenario in ('native_gate_duplicate', 'native_gate_conflict') and receipt.source == receipt.SOURCE_POLICY
                     and not any(row[0] == 'duplicate_injected' for row in native_gate.trace)):
                 duplicate = copy.deepcopy(receipt)
@@ -635,7 +640,9 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
             with pytest.raises((RuntimeError, TimeoutError, ValueError)) as raised:
                 asyncio.run(exercise())
             print('fixture failure', scenario, type(raised.value).__name__, str(raised.value))
-            if scenario in ('native_gate_wrong_session', 'native_gate_wrong_lifecycle',
+            if scenario == 'native_gate_lost_receipt':
+                assert str(raised.value) == 'C++ ReceiptGate fault: final_publication_sequence_gap'
+            elif scenario in ('native_gate_wrong_session', 'native_gate_wrong_lifecycle',
                             'native_gate_wrong_publisher', 'native_gate_wrong_config',
                             'native_gate_wrong_transition', 'native_gate_wrong_source_instance'):
                 reasons = {'native_gate_wrong_session': 'session_or_config_mismatch',
@@ -779,6 +786,13 @@ def test_m1_real_policy_step_one_virtual_schedule(tmp_path, monkeypatch, scenari
         assert any(row[0] == 'bind' and row[3] for row in native_gate.trace)
         assert any(row[0] == 'inhibit' and row[2:] == (1, 1, 1) for row in native_gate.trace)
         assert not any(row[0] == 'admit' and row[4] for row in native_gate.trace)
+    if scenario == 'native_gate_lost_receipt':
+        assert len(dropped_native_receipts) == 1
+        lost = dropped_native_receipts[0]
+        assert lost in receipt_times
+        assert not any(row[0] == 'enqueue' and row[2] == lost for row in native_gate.trace)
+        assert any(row[0] == 'enqueue' and row[2] > lost for row in native_gate.trace)
+        assert any(row[0] == 'consume' and row[2] == 6 for row in native_gate.trace)
     if scenario in ('native_gate_wrong_session', 'native_gate_wrong_lifecycle',
                     'native_gate_wrong_publisher', 'native_gate_wrong_config',
                     'native_gate_wrong_transition', 'native_gate_wrong_source_instance'):

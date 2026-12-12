@@ -317,3 +317,7 @@ g++ -std=c++17 -O2 -shared -fPIC -I ros2_ws/src/mecanum_sim_backend/include \
 ### Sai config, transition và source instance POLICY tại gate
 
 Từ base `ca40f97ebbd361a6ba0586c511b7ab04f4860e8e`, ba policy fixture độc lập sửa một field ở đường bridge tới C++ gate: config sai gây `session_or_config_mismatch`; transition ID sai và policy source instance sai đều gây `policy_issuance_binding_mismatch`. Ba lịch không B1 commit, cleanup vẫn là fixture; không suy hệ thống DDS hay plugin thật. Native probe cùng suite policy/replay **630 PASS**, XML SHA256 `f6f48b83da5494c24ffbc41231f2431a74f66c39764e49f04870804b72cf731d`.
+
+### Mất receipt POLICY trên đường fixture tới gate
+
+Từ base `63ff7019897c77d2cb0d39c02008e6c584b9e5ce`, bỏ receipt POLICY đầu khỏi đường giả tới gate C++ trong khi Python ingress vẫn nhận; khi receipt key kế tiếp đến gate, `ConsumeNext` fault `final_publication_sequence_gap` và không B1 commit. Test kiểm key bị bỏ thực sự không được Enqueue, key sau đã Enqueue và gate fault. Đây là fault injection của transport fixture, không chứng minh mất DDS hoặc hành vi plugin runtime. Native probe cùng suite policy/replay **631 PASS**, XML SHA256 `a02b98fb8fcb3a1328563d38cbdfd9223bd1addd4680b85cf3bfb08c08a020cc`.
