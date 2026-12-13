@@ -94,8 +94,12 @@ class TestClose(unittest.TestCase):
         for other in (replace(ack, revision=3), replace(ack, result='QUEUED'),
                       replace(ack, request=replace(ack.request, session='old')),
                       replace(ack, request=replace(ack.request, backend=11))):
-            self.assertFalse(worker.accept(other))
+            self.assertFalse(worker.accept(other, generation=worker.generation,
+                                           arrived=2, processed=2))
             self.assertFalse(worker.confirmed)
+        self.assertTrue(worker.accept(ack, generation=worker.generation,
+                                      arrived=2, processed=2))
+        self.assertTrue(worker.confirmed)
 
 
 class TestFakeQueue(unittest.TestCase):
@@ -129,3 +133,112 @@ class TestFakeQueue(unittest.TestCase):
         server.submit(Request(1, 'OPEN', 0))
         self.assertEqual(server.submit(Request(1, 'INHIBIT', 0)).result, 'CONFLICT')
         self.assertFalse(server.queue or server.opened)
+
+
+class TestTransactionBoundaries(unittest.TestCase):
+    def test_unsent_reservation_cannot_escape_after_cancel(self):
+        s = FakeServer()
+        w = FakeWorker(s)
+        ticket = w.reserve(1, 10)
+        self.assertEqual(w.state, 'RESERVED')
+        w.cancel('CANCEL')
+        self.assertEqual(w.generation, ticket[0] + 1)
+        with self.assertRaises(ValueError):
+            w.submit_open(ticket, 2)
+        self.assertEqual(w.close(2, 10), 'CLOSE_CONFIRMED')
+        self.assertEqual(s.received, [Request(1, 'INHIBIT', 0)])
+
+    def test_ambiguous_delivery_freezes_number(self):
+        for why, confirmed in [('THROW_BEFORE_DELIVERY', False),
+                               ('THROW_AFTER_DELIVERY', True)]:
+            with self.subTest(why=why):
+                s = FakeServer()
+                w = FakeWorker(s)
+                w.begin(why)
+                self.assertEqual(w.state, 'MAY_HAVE_SENT')
+                self.assertEqual(w.inflight, Request(1, 'OPEN', 0))
+                self.assertEqual(w.errors, [why])
+                w.close(1, 10)
+                self.assertEqual(s.received[-1], Request(2, 'INHIBIT', 0))
+                self.assertEqual(w.confirmed, confirmed)
+                self.assertFalse(w.armed or s.opened)
+                if confirmed:
+                    self.assertEqual(s.cache[1].result, 'CANCELLED')
+                else:
+                    self.assertEqual(s.fault, 'GAP')
+
+    def test_queued_then_cancel_between_dispatch_and_ack(self):
+        s = FakeServer()
+        w = FakeWorker(s)
+        ticket = w.reserve(1, 10)
+        ack = w.submit_open(ticket, 2)
+        self.assertEqual(w.state, 'QUEUED')
+        self.assertFalse(w.accept(ack, generation=99, arrived=3, processed=4))
+        w.cancel('ABORT')
+        self.assertFalse(w.accept(ack, generation=ticket[0], arrived=3, processed=4))
+        self.assertFalse(w.armed)
+        self.assertEqual(w.close(5, 10), 'CLOSE_CONFIRMED')
+        self.assertEqual(s.revision, 2)
+        self.assertFalse(s.opened)
+
+    def test_open_ack_clock(self):
+        for arrived, done, valid in [(9, 9, True), (9, 10, False), (10, 10, False),
+                                     (11, 11, False), (8, 7, False), (1, 3, False)]:
+            with self.subTest(arrived=arrived, done=done):
+                w = FakeWorker(FakeServer())
+                ticket = w.reserve(1, 10)
+                reply = w.submit_open(ticket, 2)
+                self.assertEqual(w.accept(reply, generation=ticket[0], arrived=arrived,
+                                          processed=done), valid)
+                self.assertEqual(w.armed, valid)
+                if not valid:
+                    self.assertTrue(w.aborted)
+                    self.assertEqual(w.errors[0], 'ACK_TIME')
+
+    def test_close_ack_clock_and_absolute_deadline(self):
+        for arrived, processed, ok in [(9, 9, True), (9, 10, False),
+                                       (10, 10, False), (11, 11, False), (6, 5, False)]:
+            with self.subTest(arrived=arrived, processed=processed):
+                s = FakeServer()
+                w = FakeWorker(s)
+                w.begin()
+                self.assertEqual(w.close(1, 10, lose_ack=True), 'WAITING')
+                self.assertFalse(w.accept(s.cache[2], generation=0, arrived=2, processed=2))
+                w.close(3, 100, arrived=arrived, processed=processed)
+                self.assertEqual(w.confirmed, ok)
+                self.assertEqual(w.deadline, 10)
+                self.assertEqual(w.ack_times[-1], (1, arrived, processed, 10))
+                self.assertEqual(s.revision, 2)
+                self.assertFalse(w.armed or s.opened)
+
+    def test_reserve_one_slot_without_evicting_queries(self):
+        s = FakeServer(reserve_close=True)
+        queries = [Request(n, 'QUERY', 0) for n in range(1, 9)]
+        for q in queries[:7]:
+            self.assertEqual(s.submit(q).result, 'QUEUED')
+        self.assertEqual(s.submit(queries[-1]).result, 'BUSY')
+        self.assertEqual(s.submit(queries[-1]).result, 'BUSY')
+        self.assertEqual(s.submit(Request(9, 'INHIBIT', 0)).result, 'QUEUED')
+        self.assertEqual(len(s.queue), 8)
+        self.assertEqual(s.dispatch().request.op, 'INHIBIT')
+        self.assertEqual(s.queue, queries[:7])
+        self.assertEqual(s.next_number, 10)
+
+    def test_outcomes_are_independent(self):
+        for faults, resource, evidence in [
+                ((), 'DRAINED', 'COMPLETE'),
+                (('DRAIN',), 'NOT_DRAINED', 'COMPLETE'),
+                (('ENOSPC',), 'DRAINED', 'FAILED'),
+                (('DRAIN', 'ENOSPC', 'WRITER_STALLED'), 'NOT_DRAINED', 'FAILED')]:
+            with self.subTest(faults=faults):
+                w = FakeWorker(FakeServer(), faults)
+                w.begin()
+                w.close(1, 10)
+                self.assertEqual(w.outcome(), dict(control='CONFIRMED', resources=resource,
+                                                   evidence=evidence))
+                if faults:
+                    self.assertEqual(w.errors[0], faults[0])
+        w = FakeWorker(FakeServer())
+        w.begin('LOST_REQUEST')
+        w.close(1, 10)
+        self.assertEqual(w.outcome()['control'], 'UNCONFIRMED')

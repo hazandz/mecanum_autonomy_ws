@@ -264,6 +264,8 @@ class Audit:
         check(c['scan'] == c['noisy'] == cutoff, 'SENSOR_SKEW')
         last_slot = step == self.schedule[self.episodes[life][0]]
         check(type(c['terminated']) is bool and type(c['truncated']) is bool, 'TERMINAL_TYPE')
+        # ACR B1, quy tắc 7. sự kiện nhiệm vụ ưu tiên khi trùng hạn.
+        check(not (c['terminated'] and c['truncated']), 'TERMINAL_CONFLICT')
         ended = c['terminated'] or c['truncated']
         check(not ended or last_slot, 'EARLY_TERMINAL')
         check(c['collection_cutoff'] is (last_slot and not ended), 'COLLECTION_CUTOFF')

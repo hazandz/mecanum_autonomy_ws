@@ -18,6 +18,23 @@ def audit(packet, reseal=True):
 
 
 class TestVerifier(unittest.TestCase):
+    def test_terminal_truth_table(self):
+        from itertools import product
+        for index, allowed in [(0, {(False, False, False)}),
+                               (1, {(True, False, False), (False, True, False),
+                                    (False, False, True)})]:
+            for flags in product((False, True), repeat=3):
+                with self.subTest(index=index, flags=flags):
+                    p = sample()
+                    c = p['streams'][COMMIT][index]
+                    c['terminated'], c['truncated'], c['collection_cutoff'] = flags
+                    result = audit(p)
+                    self.assertEqual(result['verdict'],
+                                     'FIXTURE_OK' if flags in allowed else 'FAIL')
+                    if flags[0] and flags[1]:
+                        self.assertEqual(result['reason'], 'TERMINAL_CONFLICT')
+                    self.assertFalse(result['campaign_pass'])
+
     def test_policy_and_stop_are_both_legal(self):
         for stop in (False, True):
             result = audit(sample(selected_stop=stop))
@@ -163,6 +180,14 @@ class TestSoak(unittest.TestCase):
         x, y = packet['streams'][COMMIT][500:502]
         x['uuid'], y['uuid'] = y['uuid'], x['uuid']
         self.assertEqual(audit(packet)['reason'], 'UUID_STEP')
+
+    def test_conflicting_flags_at_episode_boundary(self):
+        packet = copy.deepcopy(self.data)
+        packet['streams'][COMMIT][33].update(
+            terminated=True, truncated=True, collection_cutoff=False)
+        result = audit(packet)
+        self.assertEqual(result['reason'], 'TERMINAL_CONFLICT')
+        self.assertFalse(result['campaign_pass'])
 
     def test_tick_mutations(self):
         for field, value, reason in [

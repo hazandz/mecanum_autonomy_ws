@@ -22,7 +22,9 @@ class Ack:
 class FakeServer:
     """Ghim yêu cầu chờ trong cache. Một thao tác step mở cho mỗi phiên giả."""
 
-    def __init__(self):
+    def __init__(self, *, reserve_close=False):
+        # So sánh hai chính sách trong mô hình. Tổng số chỗ luôn là 8.
+        self.reserve_close = reserve_close
         self.next_number = 1
         self.revision = 0
         self.cache = OrderedDict()
@@ -73,6 +75,9 @@ class FakeServer:
         elif req.op == 'OPEN' and (self.fault or any(
                 r.op in ('OPEN', 'INHIBIT') for r in self.queue)):
             ack = Ack(req, 'BUSY', self.revision)
+        elif self.reserve_close and req.op != 'INHIBIT' and len(self.queue) >= 7:
+            # N đã tiêu thụ. QUERY thứ tám không được âm thầm loại khỏi queue.
+            ack = Ack(req, 'BUSY', self.revision)
         elif len(self.queue) >= 8:
             ack = self.fail(req, 'QUEUE_FULL')
         else:
@@ -110,31 +115,52 @@ class FakeWorker:
         self.trace = []
         self.deadline = None
         self.finished = False
+        self.generation = 0
+        self.state = 'IDLE'
+        self.reservation = None
+        self.sent_at = None
+        self.open_deadline = None
+        self.ack_times = []
+        self.evidence_errors = []
 
-    def cancel(self, reason):
+    def outcome(self):
+        return dict(control='CONFIRMED' if self.confirmed else 'UNCONFIRMED',
+                    resources='DRAINED' if self.drained else 'NOT_DRAINED',
+                    evidence=('FAILED' if self.evidence_errors else
+                              'COMPLETE' if self.finished else 'PENDING'))
+
+    def revoke(self):
+        if not self.aborted:
+            self.generation += 1
         self.aborted = True
         self.armed = False
+        self.reservation = None
+        if self.state == 'RESERVED':
+            self.state = 'CANCELLED'
+
+    def cancel(self, reason):
+        self.revoke()
         self.errors.append(reason)
 
     def observe(self, event):
         self.trace.append(event)
         # Lỗi đầu vào là các sự kiện quan sát được. Không chờ writer trong model.
-        if event == 'CONTROL_REQUEST' and 'QUEUE_FULL' in self.failures:
-            self.cancel('QUEUE_FULL')
-            return False
-        if event == 'FSYNC' and 'WRITER_STALLED' in self.failures:
-            self.cancel('WRITER_TIMEOUT')
-            return False
-        if event == 'MARKER' and 'ENOSPC' in self.failures:
-            self.cancel('ENOSPC')
-            return False
-        if event in self.failures:
-            self.cancel(event)
-            return False
-        return True
+        mapped = {'CONTROL_REQUEST': 'QUEUE_FULL', 'FSYNC': 'WRITER_STALLED',
+                  'MARKER': 'ENOSPC'}.get(event)
+        failure = mapped if mapped in self.failures else event
+        if failure not in self.failures:
+            return True
+        reason = 'WRITER_TIMEOUT' if failure == 'WRITER_STALLED' else failure
+        if event != 'DRAIN':
+            self.evidence_errors.append(reason)
+        self.cancel(reason)
+        return False
 
-    def accept(self, ack):
-        if self.finished or ack.result != 'APPLIED' or ack.request != self.inflight:
+    def accept(self, ack, *, generation=None, arrived=None, processed=None):
+        """Các mốc dùng cùng đồng hồ giả, đơn vị ns, hạn loại trừ."""
+        if (self.finished or self.inflight is None or ack.result != 'APPLIED'
+                or ack.request != self.inflight or type(generation) is not int
+                or generation != self.generation):
             return False
         req = ack.request
         if req.op == 'OPEN' and self.aborted:
@@ -144,62 +170,110 @@ class FakeWorker:
             valid.add(req.revision + 2)
         if ack.revision not in valid:
             return False
+        limit = self.open_deadline if req.op == 'OPEN' else self.deadline
+        self.ack_times.append((generation, arrived, processed, limit))
+        if (type(arrived) is not int or type(processed) is not int
+                or not self.sent_at <= arrived <= processed < limit):
+            self.cancel('ACK_TIME')
+            return False
         self.revision = ack.revision
         self.inflight = None
         self.unknown = False
+        self.state = 'APPLIED'
         self.armed = req.op == 'OPEN'
         self.confirmed = req.op == 'INHIBIT'
         self.observe('CONTROL_RESPONSE')
         self.observe('ACK_OBSERVED')
         return True
 
-    def begin(self, fault=None):
-        if self.aborted or self.inflight or self.armed:
+    def reserve(self, now=0, deadline=1_000_000_000):
+        if self.aborted or self.inflight or self.armed or self.reservation:
             raise ValueError('Bước không thể mở')
-        req = Request(self.number, 'OPEN', self.revision)
+        if type(now) is not int or type(deadline) is not int or not 0 <= now < deadline:
+            raise ValueError('Hạn mở không hợp lệ')
+        self.open_deadline = deadline
+        self.reserved_at = now
+        self.state = 'RESERVED'
+        self.reservation = (self.generation, Request(self.number, 'OPEN', self.revision))
+        return self.reservation
+
+    def submit_open(self, ticket, now, fault=None):
+        if self.aborted or self.state != 'RESERVED' or self.reservation != ticket:
+            raise ValueError('Yêu cầu cũ hoặc đã hủy')
+        if type(now) is not int or not self.reserved_at <= now < self.open_deadline:
+            self.cancel('OPEN_TIME')
+            return None
         if not self.observe('CONTROL_REQUEST'):
-            return
+            return None
+        _, req = ticket
+        self.reservation = None
         self.inflight = req
+        self.sent_at = now
         self.number += 1
         self.unknown = True
-        if fault == 'LOST_REQUEST':
+        self.state = 'MAY_HAVE_SENT'
+        self.trace.append(self.state)
+        if fault in ('LOST_REQUEST', 'THROW_BEFORE_DELIVERY'):
             self.cancel(fault)
-            return
+            return None
         ack = self.server.submit(req)
+        if fault == 'THROW_AFTER_DELIVERY':
+            self.cancel(fault)
+            return None
         if ack.result != 'QUEUED':
             self.cancel(ack.result)
-            return
-        self.unknown = False
+            return None
+        # Biết N đã được nhận, vẫn chưa biết mutation đã đổi revision chưa.
+        self.state = 'QUEUED'
         if fault == 'CANCEL_QUEUED':
             self.cancel(fault)
-            return
+            return None
         reply = self.server.dispatch()
         if fault == 'LOST_ACK':
             self.unknown = True
             self.cancel(fault)
-            return reply
-        if not self.accept(reply):
-            self.cancel('BAD_ACK')
         return reply
 
-    def close(self, now, deadline, *, lose_ack=False):
+    def begin(self, fault=None, *, now=0, deadline=1_000_000_000):
+        ticket = self.reserve(now, deadline)
+        reply = self.submit_open(ticket, now, fault)
+        if reply is not None and not self.aborted:
+            if not self.accept(reply, generation=ticket[0], arrived=now, processed=now):
+                self.cancel('BAD_ACK')
+        return reply
+
+    def close(self, now, deadline, *, lose_ack=False, arrived=None, processed=None):
         if self.finished:
             return 'CLOSE_CONFIRMED' if self.confirmed else 'CLOSE_UNCONFIRMED'
-        self.aborted = True
-        self.armed = False
+        if (type(now) is not int or type(deadline) is not int or now < 0
+                or now < getattr(self, 'last_close', 0)
+                or (self.sent_at is not None and now < self.sent_at)):
+            raise ValueError('Đồng hồ đóng không hợp lệ')
+        self.last_close = now
+        self.revoke()
         if self.deadline is None:
             self.deadline = deadline
         if not self.confirmed and now < self.deadline:
             if self.close_request is None:
                 self.close_request = Request(self.number, 'INHIBIT', self.revision)
                 self.number += 1
+                self.sent_at = now
             self.inflight = self.close_request
             self.trace.append('SUBMIT_INHIBIT')
             reply = self.server.submit(self.close_request)
             if reply.result == 'QUEUED':
                 reply = self.server.dispatch()
-            if not lose_ack and not self.accept(reply):
-                self.cancel(reply.result)
+            if not lose_ack:
+                arrival = now if arrived is None else arrived
+                done = arrival if processed is None else processed
+                if reply.result != 'APPLIED':
+                    self.cancel(reply.result)
+                elif type(done) is not int or done < now:
+                    self.cancel('ACK_TIME')
+                elif not self.accept(reply, generation=self.generation,
+                                     arrived=arrival, processed=done):
+                    if not self.errors or self.errors[-1] != 'ACK_TIME':
+                        self.cancel('BAD_ACK')
         if not self.confirmed and now < self.deadline and lose_ack:
             return 'WAITING'
         self.finished = True
