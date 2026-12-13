@@ -1,3 +1,208 @@
+# B2.3 M1 — Final corrective, kết luận hiện hành
+
+**INCOMPLETE — bàn giao vòng corrective cuối cho Workspace.** Production giữ nguyên tại `3e9486b8da94e3f2e0fd5329d785d6e2edb4f36f`. Mốc audit và source của lượt kiểm mới là `f05eca809dcdc4aafd9c1bd3f53d0c89ff95f83f`. Worktree duy nhất `/home/hazan/roadmap-b-b23-local-training-integration`, branch `roadmap-b-b23-local-training-integration`. Bốn đầu việc FINAL-01..04 được xử lý dưới đây, có giới hạn được chỉ rõ. Không tự đóng M1, B2.3 hoặc chuyển sang triển khai M2.
+
+Replay đã gọi `policy_step`, BIND/ACK, admission, Safety, Final publisher, ingress, application và B1 qua ReceiptGate C++ thật trong fixture. Ma trận causal 270 có bảng v2 dự báo trước phiên, 30 commit và 240 alignment timeout trước BIND. Model được xây sau quan sát lịch cũ và kiểm thêm holdout, không gọi oracle độc lập lịch sử. Runtime 505/A/B/019 còn thiếu timestamp hoặc scheduler để xác định duy nhất nguyên nhân. Hai finding M2 cần thiết kế riêng là evidence sink lỗi có thể ngăn submit INHIBIT, và seam R08 chưa đối chiếu đủ UUID/key B1 giữa bốn sổ. Các dữ kiện này không phải runtime acceptance.
+
+## Tiêu chí và kết quả corrective
+
+| Tiêu chí | Bằng chứng hiện hành | Giới hạn / disposition |
+|---|---|---|
+| FINAL-01 nhánh R01a/R08/R09a | Bảng branch dưới đây; cùng input/state/schedule cho 6 policy call, route × holder on/off, facts ledger giống nhau | Chỉ phần giao nhau `policy_step`; reset W0/W1 và full oracle diagnostics chưa được chạy trong test mới |
+| FINAL-02 timing/cause | Bảng nhãn source/fixture/runtime riêng; dùng lại plan v2 và raw cũ | Nguyên nhân runtime duy nhất UNKNOWN; không chạy ma trận mới |
+| FINAL-03 đầu vào M2 | Bảng interfaces, lỗi sink/cleanup, ledger completeness/consistency/selection và thứ tự M2/M3 | Thiết kế đề xuất, không tự phê duyệt hay sửa production |
+| FINAL-04 tái tạo | Hướng dẫn thống nhất, 66 test focused mới đạt, metadata hash/log | Không cộng với 383 hay 91 trước vì test trùng; probe FAIL riêng giữ nguyên |
+| Một lịch xuyên suốt | Normal và early bind qua gate C++/B1/four books đã có; cross-route hiện hành commit | Transport, service ACK, physics và observation0 vẫn mô phỏng |
+| Clock chung | Shared steady trong policy fixture, ROS độc lập; các biến thể clock có log riêng | Queue writer và OS thread scheduling không phải đo realtime |
+| A–G | Bảng lịch sử và mục tổng hợp A–G giữ nguyên phía sau | D cho lỗi evidence có cleanup không đạt là kết quả phải giữ, không đổi verdict |
+| 270 lịch | Plan v2 SHA `bba31a1cd72e23f861f60af633b55fb808447df487fac49e3a726a075a05519e`; 270 dòng duy nhất | 30 COMMIT, 240 alignment TimeoutError theo scheduler; fixture assumptions, không tỉ lệ runtime |
+| Production/Git | Lượt này chỉ sửa test/report; giữ AGENTS/build/install/log Owner | Push FF sau Audit, remote readback cần ghi checkpoint |
+
+## Đối chứng A–G hiện hành và phân loại finding
+
+| Đối chứng | Kết quả đã kiểm | Lỗi / cleanup và giới hạn |
+|---|---|---|
+| A thiếu application | Gate C++ Applied, status fixture bỏ application; không B1 | Timeout missing facts/freshness; fake INHIBIT và gate Invalidate, không chứng minh mất DDS |
+| B ACK muộn sau hủy | Hủy sau bind, fake INHIBIT trước future APPLIED; không POLICY/B1 | Ingress giữ inhibited, pending ACK rỗng; gate faulted/empty có thể pending=true, RPC model |
+| C zero thay | Tick chen trước fence làm retry trước BIND | Retry sau đó có thể bind rồi timeout freshness, không gán timeout cho stale đầu; cleanup fixture |
+| D writer chậm/đầy/lỗi | 0/5/25/100ms với producer tiếp tục vẫn commit cùng key trong fixture | Full/error không B1 nhưng INHIBIT không submit và gate queue còn dữ liệu; cleanup không đạt trong fixture |
+| E trễ một tick | ACK/admission/native receipt theo các lịch riêng qua gate/full selection | Callback receipt Python trễ không B1; ACK/physics/transport và cleanup vẫn model |
+| F sai identity/token/sequence | C++ gate từ chối mutation config/session/lifecycle/publisher/source/UUID/token/sequence; duplicate đúng được phân loại | Giữ fault đầu và không commit khi sai; không phải plugin/DDS |
+| G ledger sai | Checker test-only bác UUID/key/CDR/missing, selection từ full stream bắt key cũ | Seam soak synthetic vẫn nhận B1 UUID/key swapped; không tự xem checker mới là acceptance verifier |
+
+| Loại | Finding cụ thể | Mức chứng minh / việc tiếp |
+|---|---|---|
+| Production issue | Emit CONTROL_REQUEST trước submit có thể ngăn INHIBIT khi sink lỗi | PROVEN_BY_SOURCE và PROVEN_IN_OFFLINE_FIXTURE tại session/stop; trạng thái backend plugin thật UNKNOWN; đầu vào M2 |
+| Production issue | Seam _run_b2_soak trả outcome với UUID/key B1 sai trong synthetic ledger | PROVEN_IN_OFFLINE_FIXTURE và audit downstream source; verifier ngoài runner UNKNOWN; đầu vào M2 |
+| Fixture limitation | Observation0 dựng sẵn; W0/W1/reset reuse chưa chạy cross-case | Chưa thực hiện trong bounded corrective này, không phải thiếu quyền offline; không tuyên bố reset equivalence |
+| Fixture limitation | RPC/physics/transport, callback ordering và fake process/context cleanup | Các kết quả model có điều kiện; không runtime acceptance |
+| Evidence limitation | Bốn POLICY ledger không chứa đủ SAFE_STOP adjacent và toàn receive stream | Cần full Final CDR, ingress received time, evaluation clocks và binding/barrier |
+| Evidence limitation | Runtime thiếu ready/take/lock holder/scheduler cùng identity và queue insertion marker | UNKNOWN; không suy native receive từ file writer hoặc thêm field mới trước thiết kế |
+
+## FINAL-01 — Audit các đường chạy
+
+Các đường `runner` dưới đây là `ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/runtime_simulation/b23_runner.py` tại production baseline và `f05eca8` (bytes production giống nhau). `ingress` là `runtime_simulation/local_training_ingress.py`. Tất cả vị trí là line source, không phải line artifact.
+
+| File / dòng | Điều kiện | Thay đổi hành vi | Quyết định hay quan sát | Ca / evidence |
+|---|---|---|---|---|
+| runner 16399–16400 | packet.case R01a | `_r01a_smoke`, `_r01a_reset_pair_window_enabled` | Chọn đường scheduling/snapshot | R01a; PROVEN_BY_SOURCE; cross-case bật đúng cả hai flag |
+| runner 4713,7006–7030 | R01a và tập event cho phép | Evidence qua sink trực tiếp tránh emit lock, một số event không thêm self.events | Quan sát nhưng failure/backpressure có thể tác động control | R01a vs khác; PROVEN_BY_SOURCE; test `_emit` hiện có, không proof equivalence mọi event |
+| runner 7473–7482 | R01a standstill, đúng receipt object/TID, deferred dispatch | `on_receipt(...nonblocking=True)` để giữ FIFO khi lock bận | Scheduling/delivery | Reset/W1 R01a; source; cross-case step không tới callback executor này |
+| runner 7487–7490 | R01a Safety callback thực | CDR snapshot ngoài hot lock | Snapshot/ingress | R01a; source; UNKNOWN executor path trong corrective |
+| runner 10264 | R01a read native | bounded pread thay reader thường | Observation latency/watermark | W1/native; source, existing reader tests |
+| runner 10425–10448 | R01a standstill receipt yield | Pause publication, track revision và equivalent lifecycle, yield | Admission fence W1 | R01a; source; reset fixture không chạy lại |
+| runner 10546,10574 | R01a quiesce/callback | Yield và callback sau publication | Order/scheduling | W0/W1/step freeze; source + policy fixture intersection |
+| runner 10814 | R01a cleanup | Bổ sung counter vào cleanup | Quan sát | R01a; source; stop lỗi sink đã có đối chứng |
+| runner 11315–11354; ingress 1094–1105,1281–1304 | R01a reuse flag + token/window hợp lệ | Geometry cache; try snapshot; reuse committed pair bằng token bất biến, tối đa16 refs | Reset snapshot chọn mẫu | R01a reset; source, historical unit tests; corrective không full reset |
+| runner 11420,11479,11503,11532 | R01a measurements/reset | Profile, yield batch2 thay1, recheck/snapshot reuse | Scheduling và chọn observation0 | R01a reset; source; UNKNOWN full W0→obs0 trong corrective |
+| runner 12487–12501 | R01a early window + current output + direct native | Kiểm direct native ngay sau forced Safety tick với age/headroom | Chọn zero | Source; native early fixture, 20ms ±1ns qua closure |
+| runner 13879 | R01a early-bind aborted latch | Callback APPLIED sau abort không mở admission | Quyết định | R01a; cancel/late ACK native fixture |
+| runner 14123–14186 | R01a callback BIND | Check deadline; eager coroutine submit; check task errors; own tasks | Quyết định và scheduling | R01a early; same-input comparison chạy được |
+| runner 14217,14250,14320,14394 | R01a early-bind tiếp nối | Theo dõi receipt/ACK tasks, recheck/cancel/fault trong handoff | Quyết định/delivery | R01a; same-input, superseded, cancel tests; không mọi ordering |
+| runner 13842–146xx | Normal policy step, case packet đủ điều kiện | Chọn zero, fence producer, bind, ACK validation, token admission, receipt/application, cutoff/B1 | Control | Shared all cases; fixture gọi production, gate C++ thật |
+| runner 16356–16383,17535,17643–17670 | oracle_lock_attribution/clock/GIL opt-in | Tạo probes, đổi timing/evidence route, export và validation exclusivity | Quan sát có chi phí và failure | Full diagnostics cần constructor rclpy Context/Node/SingleThreadedExecutor, subscriptions/DDS/executor thread tại6605–6898; không được launch trong lượt này nên UNKNOWN end-to-end |
+| runner 6696,6810,6898,7547,7743,10997,11248 | lock attribution thực | Bracket lock/dispatch/wake, producer timing; giữ bounded/drop metadata | Quan sát/timing | Source; không giả chỉ bật flag; holder subprobe được chạy thật riêng |
+| runner 10604–10829 | stop/close_context | Hold/inhibit, cancel/join, close context, emit cleanup | Control + evidence | Cả ba route; queue failure đối chứng giữ lỗi inhibit và snapshot gate |
+| ingress bind_lifecycle354; join1107–1115 | lifecycle/backend/oracle | Identity/epoch/freshness và exact stamp/iteration; bind pending token | Control | Chung, source và native policy fixture; case fault injection đã có |
+
+Các nhánh clock/GIL riêng và các thuộc tính `_r01a_smoke` được kiểm bằng tìm kiếm toàn source, không chỉ một callsite. Phần `training_child` chọn artifact/seeds/outcome khác nhau theo case; whole R09a contract yêu cầu B2_GOAL_SETTLE và R08 yêu cầu30 seeds, do đó không thể dùng ba scenario khác nhau để tuyên bố tương đương.
+
+**Đối chứng cùng input.** `b23_m1_holder_probe_pair.py::test_final_cross_case_shared_policy_input` gọi cùng fixture với B2_SOAK_V1, action `(0,.4,0)`, cùng observation0, lifecycle, seed/state, clock và lịch service/physics. Thay duy nhất route R01a/R08/R09a (packet case thật của fixture, `_r01a_smoke` và ingress pair flag theo training_child), cùng `native_gate_probe_off/on`. Sáu call đều qua BIND/ACK/admission/gate/B1. Facts bốn ledger, bỏ raw CDR padding, giống nhau trong cả sáu; CDR được decode và kiểm các field mà chain dùng, không khẳng định mọi decoded field tương đương. Holder on tạo probe record thực, 0 drop/metadata_error; off không có probe report. Đây là giao nhau của policy_step hợp lệ với B2_SOAK, không phải whole R09a artifact/task equivalence. Không có W0/W1/reset lại trong test này.
+
+Full `oracle_lock_attribution` không được giả bằng boolean. Nó được constructor cài probe và executor, dùng callback thật; vì thiếu ROS graph/backend service/clock/DDS producer và không có quyền launch ROS, corrective chỉ source-audit các nhánh đó. Dependency không thể giải bằng dựng một biến cùng tên. Đây là giới hạn FINAL-01 để Workspace quyết định chấp nhận offline.
+
+## FINAL-02 — Timing và nguyên nhân
+
+| Kết luận | Nhãn | Nguồn / giới hạn |
+|---|---|---|
+| Cửa sổ 25–35ms trước scan100ms; receipt lựa chọn phải đúng output, identity, tuổi và proof | PROVEN_BY_SOURCE | runner2681–2750,12164–125xx; reset freshness200ms và watchdog100ms giữ nguyên |
+| ROS fixture bước10ms, Safety20ms, Final callback delay0/10/20ms, native0/10/20ms; cùng hạn xử lý theo quy ước rồi yield | PROVEN_IN_OFFLINE_FIXTURE | matrix causal scheduler, không lịch DDS; Safety−10/+10 tương đương modulo20 |
+| Tập phase0,10..90 chỉ có stamp residue70 trong cửa sổ65–75; thêm10ms có thể đưa current thành80, ngoài cửa sổ | PROVEN_IN_OFFLINE_FIXTURE | arithmetic model + forced holdout; cần current-output không bị supersede, geometry chưa đủ |
+| 240 lịch delay dương không tới callback/BIND và hết deadline alignment; 30 zero-delay commit đúng plan v2 | PROVEN_IN_OFFLINE_FIXTURE | fixed-plan v2 và full-selection270; model dựng sau quan sát, kiểm holdout; không xác suất runtime |
+| Chỉ một physics tick có thể làm mất witness trước khi coroutine kiểm tiếp | PROVEN_IN_OFFLINE_FIXTURE | causal timeout trace seq12 ROS1.170→1.180; source không hứa executor sẽ chạy giữa hai bước |
+| Current Safety output thay đúng lúc native receipt cũ tới làm một phase không có witness dù hình học còn cửa sổ | PROVEN_IN_OFFLINE_FIXTURE | edge-current phase15 snapshot, phase5/25 đối chứng; không suy mọi timeout |
+| 505 reset1 hoàn tất rồi timeout POLICY alignment; A/B flags4;019 completed2reset1step ở SHA688bea4 và attribution bật | REPORTED_FROM_PRIOR_RUNTIME | packet/manifest/worker/evidence-audit.json đã có ở M1; không ghép run hoặc đổi SHA |
+| Khóa emit/ingress, GIL/CPU/DDS/scheduler tạo trễ runtime duy nhất của 505/A/B | UNKNOWN | Thiếu timestamp actual take/ready/runtime lock owner/scheduler cùng mẫu; superseded counters chỉ khoanh vùng |
+| Diagnostic bật đã làm019 thành công | HYPOTHESIS | Có khác cấu hình/đường evidence, một lần thành công không là đối chứng nhân quả same input/load |
+| Writer chậm thuần và writer lỗi khác nhau | PROVEN_IN_OFFLINE_FIXTURE | Queue production chậm với producer tiếp tục vẫn commit 0/5/25/100, virtual hold0/20/30/100; lỗi/full chặn emit→INHIBIT submit |
+| Producer delay có thể mất phase, khác queue writer chạy nền | PROVEN_BY_SOURCE | record vẫn deepcopy/acquire/put tại producer; emit_sync giữ lock có thể chặn; bounded queue không xóa chi phí producer |
+| ROS đứng/steady tiến, steady đứng/ROS tiến, ROS lùi đã có negative fixture | PROVEN_IN_OFFLINE_FIXTURE | clock scenarios giữ first error, producer dừng theo thiết kế; chưa có model slow ROS liên tục/tải thật |
+| ROS chậm liên tục với producer độc lập và diagnostic executor on/off | UNKNOWN | Chưa có test causal cho biến thể đó; không tự mở runtime trong corrective |
+
+Không cộng khoảng lồng nhau. Timestamps backend receive, Enqueue, consume/application, status delivery và writer collected/file-write là các mốc khác. Native row causal sửa chỉ ghi sau gate Enqueue, không lấy writer arrival làm receive. Cần thêm runtime timestamp same identity cho enqueue/ready/take/selected producer/bind revision/application để phân biệt runtime chờ CPU, khóa hay I/O. Không dùng tỷ lệ30/270 dự báo runtime.
+
+## FINAL-03 — Đầu vào thiết kế M2
+
+### A. Backend confirmation bằng giao diện hiện có
+
+| Nguồn hiện hành | Dữ liệu có | Dữ liệu thiếu / truy xuất |
+|---|---|---|
+| FinalIssuedCommandReceipt.msg:8–21 | lifecycle, step/UUID, source instance/seq, final publisher/seq, publish header ROS, command6axis | Không session/config/token/native receive/enqueue/application. Session/config lấy binding; full CDR ở final-events |
+| SimulationContactState.msg:14–40 | session/config/backend, status seq, lifecycle, physics iteration, health/masks, fault/inhibit, applied valid/publisher/key/iteration/stamp | Không native receive/enqueue/gate disposition/token/binding revision. Applied evidence là một status, pending application được reset sau publish; cần giữ status CDR/history |
+| LocalTrainingBackendControl.srv | request identity/seq/op, expected revision/backend, pending step/UUID/barrier; response QUEUED/APPLIED/reason/revision/iteration/stamp/token | ACK service không tự chứng minh POLICY receipt applied. Pin request/response CDR và times trong control logs |
+| ReceiptGate C++ | Enqueue receive steady, ConsumeNext decision, exact key, admission token/bind time, watchdog, fault reason/watermark, Invalidate | Internal state chưa thành public message. Offline bridge đọc thật; runtime native logs cung cấp một phần, queue insertion marker riêng không có trên mọi đường; thời điểm insertion thực và sai số clock giữa log/transport là UNKNOWN khi thiếu record |
+| native-events.jsonl | backend_system.cpp3981/4074 receive key/seq/stamp/steady,4327 admission,4386 gate result, application log/status | Stdout→file đọc lại trễ và flush có thể chặn; native timestamp không phải writer timestamp. Queue insertion exact và callback take/scheduling thường UNKNOWN |
+| final-events.jsonl | Full FINAL_PUBLISHED CDR, publisher key, output/publish provenance | Không native receive/apply; stream completeness cần manifest và ingress đối chiếu |
+| Worker ingress | receipt received steady/CDR, lifecycle bind/barrier, backend status/CDR/exact join, retained proof, application/cutoff/commit | Snapshot không giữ vô hạn; không thay native arrival bằng callback arrival. Native watermark/read offset là trạng thái quan sát |
+
+Ưu tiên tái sử dụng receipt key + status application + control revision/token + full stream và index sau run. Chỉ cân thêm interface nếu chứng minh không truy xuất được binding/application authority bằng dữ liệu hiện có; thay public schema/topic cần Owner duyệt riêng. Chẩn đoán queue insertion có thể dùng native record nhỏ có identity/steady và bounded policy thay vì lập service mới.
+
+### B. Evidence failure và cleanup
+
+| Điểm lỗi | Hành vi source / kết quả | Hệ quả cần giữ |
+|---|---|---|
+| Trước request submit | coordinator212 emit CONTROL_REQUEST trước port.submit; queue156xx latch full/sink error | INHIBIT có thể không tới backend; source + native fixture xác nhận, không có ACK |
+| Sau submit trước ACK | ControlSession giữ owned future, poll/callback với deadline; sink lỗi ở record khác có thể abort | Backend có thể đã nhận/apply; cancel client không hủy chắc native RPC; cần INHIBIT/reconcile |
+| Sau ACK/on_applied | coordinator callback có thể đã arm token; revision được update trước emit ACK_OBSERVED319 | Emit lỗi không rollback backend; uncertain/fault bookkeeping cần bảo toàn, không replay mutation mù |
+| Queue full | record put_nowait raise, latch _error, subsequent emit fail | Không giảm bằng chứng bắt buộc, không tính PASS, giữ lỗi đầu và cleanup error riêng |
+| Writer exception | _sink_error, producer/close raise | close/WORKER_CLEANUP cuối có thể không ghi được, phải có fallback audit record ngoài sink lỗi |
+| Timeout / ACK muộn / sai identity | validation fail, fault/uncertain, pending calls; abort latch chặn rearm sau hủy R01a | Late ACK giữ bằng chứng, đúng invocation/request/backend/schema; không giả ACK |
+| stop/close_context | runner10604–10829 hold/inhibit/cancel/join/context và emit cleanup | Tests có fake context/worker join; không khẳng định process reaped từ stub |
+| backend INHIBIT / gate Invalidate | backend2926..2933 đóng policy/emergency zero; gate433..444 fault+queue clear | Pending có thể còn, không phải quyền POLICY còn hiệu lực |
+
+`Invalidate` không xóa `pending_policy_`; `SetExpectedPolicyStep` và `RecordPolicyAdmission` từ chối khi faulted, `ConsumeNext` giữ fault. ACR §5.8 yêu cầu INHIBIT/reset/fault hủy pending operations có thể mở admission (operation mutation/service queue), còn BIND_RESET_CONTEXT mới clear current/pending step. Điều đó khác việc field internal pending_policy_ phải false sau invalidate. Các đoạn đã rà không quy định clear record đó, trong khi faulted gate bác bind/admission. Vì vậy pending=true là record tồn tại của phiên faulted, không tự kết luận vi phạm Safety hay phiên còn mở. Nếu muốn invariant clear-pending mới cần contract decision; M1 không sửa semantics.
+
+**M2 tối thiểu đề xuất.** Tách nghĩa vụ gửi/check ACK INHIBIT cleanup khỏi khả năng ghi vào sink đã lỗi, dành riêng closing operation, giữ exact pin/request/deadline/identity và lỗi evidence gốc. Ghi audit lỗi/ACK vào kênh nhỏ bền vững được duyệt, không chuyển run thành PASS khi mất evidence. Không bỏ validation, không mở POLICY, không retry mutation không idempotent bằng suy đoán. Trước chọn patch cần test fail trước submit, sau submit, sau ACK, queue full/sink exception, ACK timeout/late/wrong, double-error và cancellation; giữ zero/inhibit và gate state. Đây là đề xuất cần Workspace/Owner chốt, chưa triển khai.
+
+### C. Kiểm bốn ledger sau chạy
+
+| Thành phần | Giới hạn đã chứng minh |
+|---|---|
+| `_soak_ledger_counts`16021 | Đếm record và UUID duy nhất, không chứng minh tập ID bằng nhau |
+| `_r08_motion_coverage`16032 | Join issue/final/applied + Physics cho motion, không đọc B1; CDR key là nguồn chính ở application |
+| `_run_b2_soak`16282 | Count+motion, synthetic B1 UUID/key swapped vẫn trả outcome; downstream17588/18514/19087 checks exit/cleanup/binding/hash, chưa thấy join4 trong R08 |
+| Verifier ngoài runner | UNKNOWN. Search local test/validator không tìm bước canonical khác được pin bởi campaign; Workspace có thể có independent audit bên ngoài repo |
+| Checker M1 | Join consistency + reconstruction source selector khi có full Final/ingress; test-only, không verifier acceptance |
+
+Thuật toán M2 đề xuất theo ba tầng. Completeness kiểm file/manifest/invocation, required run/reset/episode counts và record missing, không dùng số dòng Final thay issuance. Consistency dựng map bằng `(session,lifecycle,step,UUID)`, mapping final `(publisher,final_seq,source_instance,source_seq)`, decode CDR và so metadata, backend application exact key/iteration/stamp/config/backend, B1 cutoff/key/UUID; duplicate identical phân loại rõ, conflicting hoặc swapped reject với file/line/key đầu. Selection cần full FINAL_PUBLISHED bao gồm SAFE_STOP, ingress receive steady và evaluation ROS/steady, bind/reset barrier và đúng publisher context. Gọi core selector hoặc implementation hậu kiểm được audit để chọn greatest final sequence có stamp≤cutoff, adjacent sequence với cutoff<stamp≤evaluation; proof applied không sau cutoff, freshness hai clock. Bốn POLICY ledger riêng không chứng minh r_plus SAFE_STOP. Kiểm missing selected/adjacent, same stamp ordering, duplicate conflict, CDR field đổi, key cũ cùng UUID, application sau cutoff và rollback.
+
+### D. Thứ tự M2/M3 đề xuất
+
+1. Workspace chốt semantics evidence/closing cleanup và nguồn proof authoritative. Không cần đổi interface trước khi đánh giá log/status hiện có.
+2. M2 sửa hẹp evidence failure→INHIBIT và bổ sung hậu kiểm ledger/selection, mỗi finding một regression đúng seam. Rollback bằng revert commit riêng; không trộn với đổi scheduler hoặc threshold.
+3. M2 kiểm offline nguồn/binding rồi smoke mặc định trong quyền packet riêng; fault cases/cleanup liên quan sau gate smoke. Không dùng model30/240 làm acceptance runtime.
+4. M3 chỉ nghiên cứu orchestration/reset-step transaction hoặc lockstep nếu Owner chọn thiết kế sau M2; public interface/pause semantics/cutoff/threshold changes cần phê duyệt. Rủi ro queue reorder, snapshot lifetime, delayed ACK rearm, evidence loss và status application transient phải có counterexample.
+
+Thao tác nội bộ test fixture, index, serializer/log pure có thể làm trong phạm vi sau này nếu đã được giao; đổi contract/architecture/schema, runtime packet, training hoặc merge cần quyền tương ứng. Vòng corrective này dừng sau bàn giao, không tự thực thi các bước trên.
+
+## FINAL-04 — Hướng dẫn offline thống nhất
+
+Mọi lệnh chạy từ repo root. Dùng venv hiện có Python3.12 `/home/hazan/.venvs/b23-local-training-pydantic-2.10.6-py312/bin/python`, ROS Jazzy interfaces2.8.0, pydantic2.10.6. Source origin được pin bằng PYTHONPATH repo; bridge build từ receipt_gate.cpp source và C ABI test. `_b23/m1` đã trong git/info/exclude, bytecode/cache/temp/log/JUnit chỉ ở đó.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source _b23/m1/install/setup.bash
+export PYTHONPATH="$PWD/ros2_ws/src/mecanum_nav_rl:$PWD/ros2_ws/src/mecanum_nav_bringup:$PYTHONPATH"
+export PYTHONDONTWRITEBYTECODE=1
+export TMPDIR="$PWD/_b23/m1/tmp"
+mkdir -p "$TMPDIR"
+export M1_GATE_LIBRARY="$PWD/_b23/m1/receipt-gate-identity-v2.so"
+g++ -std=c++17 -O2 -shared -fPIC -I ros2_ws/src/mecanum_sim_backend/include \
+  ros2_ws/src/mecanum_sim_backend/src/receipt_gate.cpp \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_receipt_gate_bridge.cpp -o "$M1_GATE_LIBRARY"
+PY=/home/hazan/.venvs/b23-local-training-pydantic-2.10.6-py312/bin/python
+"$PY" -c 'import sys,pydantic,mecanum_nav_rl; from mecanum_nav_rl_interfaces.msg import FinalIssuedCommandReceipt; print(sys.version,pydantic.__version__,mecanum_nav_rl.__file__,FinalIssuedCommandReceipt.__module__)'
+# Plan v2; không đưa plan artifact vào Git.
+"$PY" ros2_ws/src/mecanum_nav_rl/test/b23_m1_fixed_plan_probe.py --emit-plan _b23/m1/final-plan.json
+sha256sum _b23/m1/final-plan.json
+# Focused corrective gồm cross-route 6 calls + holder pair + gate + ledger/full selector.
+"$PY" -m pytest -q -p no:cacheprovider \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_holder_probe_pair.py \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_native_gate_probe.py \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_four_ledger_checker_probe.py \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_full_stream_selection_probe.py \
+  --basetemp=_b23/m1/final-corrective-focused --junitxml=_b23/m1/final-corrective-focused.xml
+# 270 chỉ khi cần, không chạy lại trong corrective vì chỉ thêm route param fixture.
+M1_BACKEND_SPLIT=1 M1_NATIVE_GATE=1 M1_PLAN_FILE="$PWD/_b23/m1/final-plan.json" \
+  "$PY" -m pytest -q -p no:cacheprovider \
+  ros2_ws/src/mecanum_nav_rl/test/b23_m1_fixed_plan_probe.py \
+  --basetemp=_b23/m1/final-plan-rerun --junitxml=_b23/m1/final-plan-rerun.xml
+```
+
+Chọn basetemp mới khi tái chạy để bảo toàn log trước. Xác minh plan bằng SHA chuẩn v2 ở trên. `M1_BACKEND_SPLIT=1` chọn interleaving mô hình tách backend; `M1_NATIVE_GATE=1` gọi gate C++; `M1_GATE_LIBRARY` chọn ABI2. Trace opt-in `M1_TRACE_TIMEOUT`, `M1_TRACE_DIRECT`, `M1_TRACE_HISTORY` chỉ để chẩn đoán bounded. `M1_ACK_DELAY_TICKS=2` là đối chứng ACK trễ; không dùng mặc định cho plan đã pin. Các entrypoint explicit nằm trong `test/b23_m1_*probe.py` và pair.py, không được mặc định pytest thu giống `test_*.py`.
+
+**Probe FAIL có chủ đích giữ nguyên.** `b23_m1_selector_oracle_probe.py` pilot phase75 model sai cutoff (2PASS/1FAIL); `b23_m1_geometry_edge_probe.py` geometry không đủ ở phase15 (2PASS/1FAIL); default matrix unsplit có aggregate FAIL vì không commit, giữ lệnh/metadata tại lịch sử. Không đưa chúng vào focused suite, không xfail, không sửa expected theo observed. Các XML setup lỗi được lưu `_b23/m1` và đánh lịch sử, không cộng test counts.
+
+**Lượt kiểm corrective mới.** Source `f05eca8` + diff test hiện hành, focused command ở trên exit0, **66 PASS**, 20.11s; XML SHA256 `f1207c978d9f253242aa264b6dfcd75311e869100294a9deb8adda89c5f64111`, log SHA256 `05147de0621c2f81aee66c9f6476e234082347c3abb05e1a00251788c59a0840`. Cross-case projection SHA `9f4adafcc1a03db18ccce3dda3e75044c29751c1b24e51505dfbf6cc7ce7ee0e`. Không cộng 66 với 383/91/270 cũ vì có test trùng. Không thay scheduler, oracle, gate, selection hoặc assertion matrix trong lượt này nên dùng lại v2/full-selection270 có SHA trong lịch sử; test mới tham số route chỉ dùng khi được truyền riêng.
+
+## Điểm chưa đạt và quyết định cần Workspace/Owner
+
+| Điểm | Evidence có / thiếu | Vì sao không giải trong vòng offline cuối | Quyết định |
+|---|---|---|---|
+| Full reset cross-case W0/W1/reuse | Source table đầy đủ, unit/historical raw; chưa cùng schedule từ reset start | Fixture hiện seed observation0; chưa thực hiện thêm reset/executor/physics lifecycle trong bounded corrective này; đây là giới hạn thực hiện, không phải thiếu quyền offline | Chấp nhận giới hạn FINAL01 hay giao work package fixture reset riêng |
+| Full oracle diagnostic on/off | Holder subprobe thật so được, full flags/source mapping | Constructor cần Context/nodes/DDS/executor và runtime producers; không launch ROS theo scope | Workspace chốt phạm vi offline đủ hay kế hoạch runtime riêng |
+| Oracle độc lập lịch sử | Fixed-plan trước phiên, model có holdout và phản ví dụ | Không thể biến lịch đã quan sát thành chưa quan sát; báo đúng nguồn model | Audit chất lượng/giả định model, không yêu cầu hồi tố independence |
+| Queue failure cleanup | Production session/stop/close_context + gate C++ counterexample | Production giữ nguyên theo M1; sửa là M2 | Chốt thiết kế closing evidence failure tại M2 |
+| Full campaign verifier | Source/soak synthetic và checker/full stream M1 | Không tự thay verifier hoặc tiêu chí acceptance | Chốt checker authoritative, dữ liệu bắt buộc và integration M2 |
+
+**Đề nghị trạng thái INCOMPLETE cho M1 do giới hạn FINAL01 reset/full diagnostics còn rõ ràng**, đồng thời gói corrective đủ để Workspace final audit và chọn M2. Đây là một vòng cuối theo disposition, không tự mở nghiên cứu tiếp. PLAN_UPDATE_PROPOSAL giữ work package B2.3/M1, candidate corrective, IMPLEMENTED_OFFLINE_ONLY/PENDING WORKSPACE FINAL AUDIT; không sửa ledger chính thức.
+
+---
+
+# Lịch sử M1 trước vòng FINAL corrective
+
+Các mục dưới là lịch sử theo từng source SHA. Những kết luận/counters bị supersede được giữ để truy xuất. Trạng thái và bảng phía trên có thẩm quyền mô tả công việc corrective hiện tại.
+
 > **Correction causal matrix:** native ingress row của matrix cũ được ghi trước C++ gate Enqueue; các kết quả cũ giữ làm lịch sử. Matrix causal đã được chạy lại sau sửa; xem bảng v2 và kết quả tổng ở cuối report. Các probe policy riêng không dùng matrix giữ phạm vi đã ghi.
 
 # B2.3 M1 — replay offline và giới hạn bằng chứng

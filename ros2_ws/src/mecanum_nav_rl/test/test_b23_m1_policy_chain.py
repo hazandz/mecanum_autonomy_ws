@@ -87,7 +87,7 @@ def _check_fixture_books(books, *, run_id, invocation, expected_receipt_key):
                                       'receipt_delay_one_tick', 'writer_5ms', 'writer_25ms', 'writer_100ms'])
 def test_m1_real_policy_step_one_virtual_schedule(
         tmp_path, monkeypatch, scenario, bind_age_ns=None, bind_lock_delay_ns=0,
-        bind_age_observations=None):
+        bind_age_observations=None, case_route=None):
     """Producer giả chỉ vận chuyển fact; Safety, ingress, B1 và joins chạy thật."""
     ing = _load('m1_policy_ingress_fixture', 'test_local_training_ingress.py')
     safety = _load('m1_policy_safety_fixture', 'test_local_training_safety.py')
@@ -107,6 +107,9 @@ def test_m1_real_policy_step_one_virtual_schedule(
         f.gt = settled_gt
     s = safety.local_adapter.__wrapped__()
     run_id = 'B23_M1_FIXTURE' if (scenario.startswith('early_bind_') or scenario in ('native_gate_early', 'native_gate_cancel_late_ack', 'native_gate_zero_superseded', 'native_gate_direct_fence')) else 'M1-FIXTURE'
+    if case_route is not None:
+        assert case_route in ('R01a', 'R08', 'R09a')
+        run_id = 'B23_M1_FIXTURE'
     invocation = 'fixture-1'
     worker_evidence = RunEvidence(tmp_path, 'worker', run_id=run_id, invocation_id=invocation)
     final_evidence = RunEvidence(tmp_path, 'final', run_id=run_id, invocation_id=invocation)
@@ -256,6 +259,10 @@ def test_m1_real_policy_step_one_virtual_schedule(
         packet_path = tmp_path/'fixture-packet.json'
         packet_path.write_text(json.dumps({'run_id': run_id, 'case': 'R01a'}))
         io.descriptor['packet_path'] = str(packet_path)
+    if case_route is not None:
+        packet_path = tmp_path / 'fixture-packet.json'
+        packet_path.write_text(json.dumps({'run_id': run_id, 'case': case_route}))
+        io.descriptor['packet_path'] = str(packet_path)
     io.document = {'training':{'local_training':{'max_vx_mps':.25,
         'max_vy_mps':.2, 'max_wz_radps':.8}}}
     io.policy_source_id, io.safe_stop_source_id = 33, 44
@@ -264,6 +271,9 @@ def test_m1_real_policy_step_one_virtual_schedule(
     io._native_offset, io._native_partial, io._native_input_watermark = 0, b'', 0
     io._accepted_policy_event_keys = set()
     io._r01a_smoke = scenario not in ('native_gate_r08_step', 'native_gate_r09a_step', 'native_gate_r09a_multi')
+    if case_route is not None:
+        io._r01a_smoke = case_route == 'R01a'
+        io.ingress._r01a_reset_pair_window_enabled = io._r01a_smoke
     io._event_sink, io._emit_lock, io.events = worker_emit, threading.RLock(), []
     io.emit = io._emit
     io.final = FinalPublicationView(55)

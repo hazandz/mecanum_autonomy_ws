@@ -61,3 +61,33 @@ def test_holder_probe_pair(tmp_path, monkeypatch):
     with pytest.raises(AssertionError):
         chain._check_fixture_books(books, run_id='M1-FIXTURE', invocation='fixture-1',
                                    expected_receipt_key=key)
+
+
+def test_final_cross_case_shared_policy_input(tmp_path, monkeypatch):
+    """Cùng B2_SOAK/action/state/schedule; chỉ route và holder thay đổi."""
+    projections = []
+    for case_route in ('R01a', 'R08', 'R09a'):
+        for mode in ('off', 'on'):
+            root = tmp_path / (case_route + '-' + mode)
+            root.mkdir()
+            chain.test_m1_real_policy_step_one_virtual_schedule(
+                root, monkeypatch, 'native_gate_probe_' + mode, case_route=case_route)
+            projection = {}
+            for name in ('policy_adapter_issued', 'policy_final_published',
+                         'policy_backend_applied', 'b1_transition_committed'):
+                rows = [json.loads(line) for line in (root / (name + '.jsonl')).read_text().splitlines()]
+                projection[name] = [row['facts'] for row in rows]
+            # CDR có padding serialization. Nội dung decoded đã kiểm trong chain.
+            for rows in projection.values():
+                for facts in rows:
+                    for key in list(facts):
+                        if key.endswith('_cdr_hex'):
+                            facts.pop(key)
+            projections.append(projection)
+            if mode == 'on':
+                report = json.loads((root / 'holder-probe.json').read_text())
+                assert report['records'] and report['dropped'] == report['metadata_errors'] == 0
+            else:
+                assert not (root / 'holder-probe.json').exists()
+    assert all(projection == projections[0] for projection in projections)
+    (tmp_path / 'cross-case-decision.json').write_text(json.dumps(projections[0], indent=2))
