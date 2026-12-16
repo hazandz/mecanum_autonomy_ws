@@ -1044,3 +1044,9 @@ workstream routing and grants no implementation, runtime, training, Gate,
 integration, HIL, or hardware authority. Historical source provenance is
 reported as workspace-supplied, not as a source directly read or hashed by
 Codex.
+
+## Roadmap B · B2.3 · Ngoại lệ L2 S2a–G1 v1.1.1
+
+Điểm tra cứu ngoại lệ trong Roadmap B là [ACR Roadmap B, §19](../architecture/ACR_ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2.md), mã cha `ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2`.
+
+Roadmap B · B2.3 · `ROADMAP_B_S2A_NORMAL_MOTION_ENVELOPE_L2` được tra cứu trong ACR `ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2`, mục S2a–G1 v1.1.1. Quyết định nội dung của Owner ngày 16/12/2026 chỉ áp dụng cho normal POLICY đúng profile sim_train/LOCAL_TRAINING. Bản trên nhánh công việc là ứng viên tài liệu. Sau kiểm toán tập trung, Owner phê duyệt đúng commit, tích hợp fast-forward và xác minh ref từ xa, mục này chỉ xác lập nghĩa hợp đồng. Không thay phân loại evidence, trạng thái WP, quyền runtime hoặc profile khác. Lịch sử WP-06 và hợp đồng cũ vẫn được bảo toàn ngoài ngoại lệ.

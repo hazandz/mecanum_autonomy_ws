@@ -827,3 +827,128 @@ Codex tự review kỹ thuật và tiếp tục trong phạm vi này. Không har
 training, B2.3, integration hoặc Gate. Workspace audit độc lập ở bàn giao;
 Owner quyết định milestone/integration riêng. Mục này ghi authority và
 contract, không tự tuyên bố test/build/runtime hoặc CAPABILITY_VERIFIED.
+
+## 19. B2.3 · Ngoại lệ L2 S2a–G1 v1.1.1 cho chuyển động thông thường
+
+Mã cha `ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2`. Mã quyết định con `ROADMAP_B_S2A_NORMAL_MOTION_ENVELOPE_L2`. Owner duyệt nội dung ngày 16/12/2026, DP-S2A-01 đến 05. Hiệu lực trong repository phụ thuộc quy trình tích hợp theo PEP-001.
+
+Ngoại lệ này chỉ áp dụng cho lệnh POLICY thông thường của B2.3, đồng thời đúng sim_train, LOCAL_TRAINING và profile S2a–G1 được định danh hợp lệ. Trong phạm vi đó, điều chỉnh duy nhất yêu cầu dùng chung giới hạn chuyển động theo Architecture §31 và cách giới hạn ở §32 bước 15, bổ sung nghĩa cho ACR §5.1–5.2. Ngoại lệ cho phép profile này khác profile cũ về hard normal jerk và xác định điểm bảo đảm gia tốc bình thường. Không thay thứ tự ưu tiên, đường dừng và các bước kiểm tra còn lại.
+
+SafetySupervisor vẫn là bên duy nhất lựa chọn và giới hạn lệnh. Vận tốc và gia tốc lệnh thông thường là giới hạn cứng tại mẫu S theo thời điểm quyết định monotonic steady và điều kiện ghi nhận thành công. Độ giật thông thường là chỉ số chất lượng theo các mốc đã duyệt. Bắt buộc áp dụng trọn AMEND-01, AMEND-02, AMEND-03 và các nghĩa vụ §3–§5 v1.1.1 kèm theo. Không diễn giải thay đổi này thành quyền làm mềm giới hạn phanh, sửa lệnh sai thành hợp lệ hoặc trì hoãn dừng khẩn cấp.
+
+FinalTwistPublisher tiếp tục độc quyền phát /cmd_vel. Final và backend bảo toàn tải lệnh hợp lệ, kiểm vận tốc, danh tính, thẩm quyền, thời hạn, thứ tự và cơ chế giám sát tương ứng. Không cam kết gia tốc cứng từ mốc phát Final, mốc áp dụng backend hay chuyển động đo. Giữ B1, receipt-v2, cutoff, current/pending, reset, observation 81D, action 3D, Reward-v3, §34, §47, §50 và các tiêu chí nghiệm thu. Giữ điều kiện dừng 0,92 m và đóng POLICY nếu chưa đủ chứng cứ.
+
+Giữ hành vi cấu hình cũ. Cấm kích hoạt ngầm, ghép chéo định danh hoặc dùng profile này cho teleop, DWB, Hybrid, deploy_sim, deploy_real hoặc firmware. Vẫn phải chứng minh công bằng trước benchmark. Việc ghi nhận không cấp quyền chọn cách triển khai, sửa mã, chạy thử, huấn luyện, thử phần cứng hoặc đóng mốc.
+
+**Phạm vi hiệu lực.** Trên nhánh công việc, đây là ứng viên tài liệu. Việc ghi nhận chính thức yêu cầu kiểm toán tập trung, Owner phê duyệt riêng đúng commit, tích hợp fast-forward và kiểm tra lại ref từ xa. Không có quyền triển khai hoặc chạy thử phát sinh từ việc tích hợp tài liệu.
+
+### 19.1. Năm nội dung Owner đã phê duyệt ngày 16/12/2026
+
+| ID | Nội dung được duyệt | Giới hạn và chi phí |
+|---|---|---|
+| DP-S2A-01 | Hard V/A, jerk bình thường thành metric | Tránh giao V/A/J rỗng. Phải theo dõi dao động và giữ jerk phanh. |
+| DP-S2A-02 | G1 với AMEND-01/02/03 | Cam kết tại S theo timestamp quyết định. P/B/M cần bằng chứng riêng. |
+| DP-S2A-03 | Chỉ áp dụng phạm vi §3 và định hướng local v2 | Tránh đổi legacy. Tốn công xác minh consumer và công bằng trước benchmark. |
+| DP-S2A-04 | Giữ giả thiết phanh §5.2 và Dstop 0,92 m | Chưa xác nhận năng lực phanh. Không đủ bằng chứng thì giữ POLICY đóng. |
+| DP-S2A-05 | Tách quyết định contract khỏi triển khai và runtime | Chưa chọn numeric implementation. Không cấp quyền sửa, chạy hay đóng mốc. |
+
+### 19.2. Hợp đồng S2a–G1 v1.1.1, các mục 3 đến 5
+
+Trong bảng §19.1, các dẫn chiếu §3 và §5.2 trỏ đến hợp đồng S2a. Các mục có nhãn S2a dưới đây giữ số mục nội bộ của văn bản v1.1.1 đã được kiểm toán. Trong phần này, §3–§5 và các tiểu mục không kèm tên tài liệu trỏ tới hợp đồng S2a. Các tham chiếu ghi ACR hoặc Architecture giữ nghĩa theo tài liệu tương ứng. Cách gọi “dự thảo” hoặc “trình duyệt” trong văn bản gốc phản ánh thời điểm soạn. Nội dung hợp đồng được duyệt theo phạm vi ở §19.1. Các ví dụ số học, nhận xét về mã nguồn và lựa chọn kỹ thuật còn đề xuất không tạo thêm quyền. Định hướng ở S2a §5.3 không kích hoạt cấu hình hoặc chọn numeric ID. Khi chưa có đúng profile v2 thì không sử dụng S2a.
+
+Mốc tham chiếu mã B2.3 trong các liên kết bên dưới là `e9e1cc0244e0026d36d6957ee98b175b567da573`. Các dẫn chiếu này chỉ mô tả bằng chứng tại mốc đó. Các phương án số học A, B, C lần lượt là binary64 nghiêm ngặt, lưới 2⁻⁴⁰ và lưới 2⁻³².
+
+#### S2a 3. Điều khoản hợp nhất trình duyệt
+
+**Phạm vi hiệu lực đề xuất.** Chỉ normal POLICY của B2.3 trong `sim_train/LOCAL_TRAINING` có profile S2a–G1 được định danh, sau quyết định L2 rõ ràng của Owner. Ngoại lệ tại Architecture §31 và §32 bước 15 chỉ thay yêu cầu hard normal jerk của profile này và xác định nơi bảo đảm gia tốc. Cho phép profile training này khác profile legacy trong phạm vi B2.3. Bổ sung nghĩa tương ứng vào ACR §5.1–5.2 nếu được phê duyệt. Không thay §34, §47, §50, B1, ACR §5.3/§5.8, nguyên tắc so sánh công bằng, hoặc quyền điều khiển. Không tự áp dụng cho DWB, Hybrid, teleop, MANUAL_SLAM, deploy_sim, deploy_real, firmware.
+
+| Trục | Vận tốc cứng V | Gia tốc cứng A tại S | Jerk thông thường dùng để đánh giá |
+|---|---:|---:|---:|
+| x | 0,25 m/s | 0,50 m/s² | 2 m/s³ |
+| y | 0,20 m/s | 0,50 m/s² | 2 m/s³ |
+| yaw | 0,80 rad/s | 1,00 rad/s² | 4 rad/s³ |
+
+Giữ planar 0,32015621187164245 m/s. Normal jerk vượt tham chiếu chỉ tạo số liệu chất lượng trong S2a. Giữ mọi tiêu chí đánh giá jerk hiện hành, braking jerk, dừng khẩn cấp và các ngưỡng thời gian.
+
+##### S2a 3.1 AMEND-01 · Từ action đến target hợp lệ
+
+1. Emergency, critical fault, reset, revoke, SAFE_STOP và watchdog giữ quyền ưu tiên trước mọi xử lý normal. Không trì hoãn zero khẩn cấp để thỏa gia tốc normal.
+2. Adapter phải kiểm đúng chế độ, profile, quyền, action 3D theo V3, thứ tự x/y/yaw, hữu hạn và từng phần tử thuộc [−1,1] trước khi nhân scale. Action sai bị từ chối, không cắt về biên. Giữ nguyên raw action để truy xuất.
+3. Đối với action hợp lệ, target vật lý lý tưởng được xác định từ giá trị biểu diễn của action nhân scale thập phân chính xác. Ánh xạ sang mã truyền gần nhất **trong** miền vật lý trước khi tạo CommandEnvelope, hòa thì ưu tiên trị tuyệt đối nhỏ hơn. Không làm tròn ra ngoài rồi cho Safety sửa. Đây là quy tắc biểu diễn trong adapter S2a, không sửa B1, không tạo limiter vận tốc thứ hai.
+4. Safety kiểm độc lập nguồn, mode, session/binding, lifecycle, generation, epoch, instance, barrier, sequence, frame base_link, tuổi gốc, health, admission, thành phần ngoài mặt phẳng, hữu hạn, giới hạn trục và planar. Dùng dữ liệu liên kết để kiểm các trường không có trong message. Command sai hoặc thiếu căn cứ phải bị loại, không tạo S bình thường, không gia hạn quyền từ mẫu sai. Xử lý zero, fault, duplicate và replay đúng authority hiện hành. Không cho một lệnh tới muộn tự mở lại đoạn đã đóng.
+5. Chỉ target hợp lệ mới được đưa vào phép chiếu §3.3. Command x = 0,40 m/s phải bị bác trước khi chiếu. Action y = +1 hoặc yaw = −1 hợp lệ phải ánh xạ được vào biên phía trong dù binary64 gần nhất của 0,20 hoặc 0,80 lớn hơn giới hạn thập phân. Phân biệt đích lý tưởng, payload gửi, đích có thể biểu diễn tại S và output. Nếu có hai lần lượng tử hóa, khóa thứ tự và chứng minh sai lệch tổng ở gate C.
+
+**Căn cứ.** [ACR decoder](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/docs/architecture/ACR_ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2.md#L131), [decoder V3](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/actions/ppo_decoder.py#L147), hai đường tạo envelope [early bind](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/runtime_simulation/b23_runner.py#L14214) và [thông thường](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/runtime_simulation/b23_runner.py#L14686), [Safety nhận lệnh](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/runtime_safety/safety_supervisor_node.py#L1155). Cả hai đường runner đều có phép nhân trực tiếp. Kiểm finite và identity trong callback chưa đủ chứng minh mọi giới hạn biên. Phải kiểm hai đường cùng semantics trước activation, không kết luận runtime đã phát sai lệnh.
+
+##### S2a 3.2 AMEND-02 · Mốc thời gian và trạng thái S
+
+**S** là mẫu quyết định bình thường do Safety sở hữu, được ghi nhận khi lời gọi phát accepted envelope tương ứng hoàn tất thành công cục bộ. Trong vùng xử lý tuần tự, lấy thời điểm quyết định t bằng monotonic steady nguyên ns. Tính n = t − t_trước từ **mẫu S đã ghi nhận gần nhất cùng đoạn**, h = n/10⁹ giây. Yêu cầu n dương, không dùng 20 ms danh định làm giá trị thay thế hay cận dưới. Không dùng thời điểm trả về của publish, thời điểm Final nhận hoặc ROS stamp để tính h.
+
+- Sau zero barrier, thiết lập anchor mới với vận tốc zero và mốc steady hợp lệ có bằng chứng. Nếu chưa có anchor thì giữ zero. Không suy đã dừng cơ khí từ anchor này.
+- Khi quyết định còn tạm thời, chưa thay S. Chỉ ghi đồng thời vận tốc thực đã xuất, timestamp quyết định và định danh đoạn sau thành công. Không để tick khác dùng trạng thái đang chờ. Nếu quyền bị thu hồi trong lúc phát, lưu sự kiện đúng thực tế nhưng không dùng nó để tiếp tục đoạn đã đóng.
+- Nếu lỗi hoặc không biết publish có thành công hay không, bảo toàn bằng chứng, đóng đoạn và xử lý an toàn. Không dùng mẫu này làm anchor, không khẳng định downstream chưa nhận. Không tự gửi lại nonzero. Hoãn trước quyết định không tạo mẫu mới.
+- Gián đoạn lịch trong đoạn còn quyền dùng elapsed thật. Không tích lũy qua pause, reset, SAFE_STOP, revoke, expiry, đổi nguồn, handover, fault hoặc thời gian bất hợp lệ. Chuyển action cùng nguồn, cùng quyền liên tục không mặc nhiên xóa S. Không lấy retry để làm mới tuổi gốc.
+- Final hoãn hoặc bỏ publication không hoàn tác S. Ví dụ hai thời điểm quyết định cách 20 ms, hai lần hoàn tất phát cách 16 ms. Với Δv = 0,01 m/s, hai thương sai phân là 0,50 và 0,625 m/s². G1 chỉ cam kết giá trị thứ nhất.
+
+[Hiện trạng Safety](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/runtime_safety/safety_supervisor_node.py#L1583) ghi memory trước lời gọi publish ở dòng 1615. Đây là khác biệt cần giải quyết khi được phép triển khai. Trạng thái S không phải xác nhận DDS đã giao, Final đã phát hay Backend đã áp dụng.
+
+##### S2a 3.3 AMEND-03 · Chọn vận tốc khả thi gần đích nhất
+
+Với từng trục, v là giá trị S đã ghi nhận hoặc anchor hợp lệ, d là target đã qua §3.1. V, A là hằng số dương theo bảng. Trên số thực đặt L = max(−V, v−Ah), U = min(V, v+Ah). Giá trị tham chiếu là phép chiếu d lên [L,U]. Do L ≤ v ≤ U, miền luôn có nghiệm khi trạng thái hợp lệ. Điều này cho bất biến nhiều bước về V và A, không cần biết action tương lai.
+
+**Quy tắc máy bắt buộc trong bản dự thảo.** Mỗi numeric ID xác định tập mã vận tốc hữu hạn Q, chứa zero, có thứ tự và khôi phục chính xác. Dùng đúng giá trị biểu diễn của payload. Chọn d* là mã gần d nhất trong Q ∩ [−V,V], hòa thì chọn trị tuyệt đối nhỏ hơn. Quy ước zero duy nhất. Từ các mã thuộc Q ∩ [L,U] và nằm giữa v và d* kể cả hai đầu, chọn mã y có khoảng cách tới d* nhỏ nhất. Đây là bước lớn nhất về đúng phía đích không vượt đích. Không cho phép tùy ý đứng yên hoặc chỉ tiến một mã nếu còn mã tốt hơn. Không cho phép phương án xấp xỉ chưa chứng minh tương đương.
+
+**Hậu điều kiện** trên chính giá trị xuất đã biểu diễn, kể cả sau round-trip của payload.
+
+- |y| ≤ V và |y−v| × 10⁹ ≤ A × n. Dùng so sánh chính xác hoặc phép toán đã chứng minh bảo toàn bất đẳng thức. Không thêm epsilon.
+- Với x, y, kiểm chuẩn planar. Góc hộp cho √0,1025 ≈ 0,320156211871642434 m/s nằm trong giới hạn. Không thay đổi từng thành phần tại Final hoặc Backend để bù lỗi.
+- Trạng thái tiếp theo lưu đúng y và mốc §3.2. Gia tốc, jerk đã làm tròn chỉ dùng chẩn đoán. Không dùng bản rút gọn hiển thị để khôi phục. Không tự đổi lưới hoặc tái dùng trạng thái từ session đã mất quyền. Không chứng minh được version, đoạn, thời gian, tính toàn vẹn và authority thì fail-safe, khởi tạo lại theo barrier hợp lệ.
+- Trạng thái v hợp lệ luôn là một mã khả thi. Nếu không có bước tiến khả thi ở một mẫu, chỉ giữ v khi quyền còn hiệu lực và ghi rõ nguyên nhân. Numeric ID phải chứng minh điều kiện tiến triển trên miền thời gian cho phép, không được dựa vào việc kéo dài deadline.
+
+**Chứng minh tiến triển.** Với target cố định trên số thực, sai số sau N bước là max(0, e₀−AΣh). Chỉ hội tụ hữu hạn khi tổng thời gian đạt ngưỡng ở một bước hữu hạn. Với lưới đều q và thời gian nᵢ ns, ngân sách Mᵢ = floor(A nᵢ/(10⁹q)). Nếu D là khoảng cách theo số mã thì bước thực đi min(Mᵢ,D) mã, do đó D_N = max(0,D₀−ΣMᵢ). Bước có thể tới đích lần đầu khi tổng Mᵢ đạt D₀. Với q = 2⁻⁴⁰ hoặc 2⁻³² và A ≥ 0,5, ngay 1 ns có ít nhất một mã. Với Q không đều phải chứng minh tương tự theo khoảng cách giữa mã kề nhau. Đổi target từng mẫu vẫn giữ V/A nhưng không hứa bắt kịp mọi quỹ đạo. Đảo chiều bình thường không tự tạo SAFE_STOP.
+
+**Trước khi duyệt implementation**, khóa numeric ID, miền mã, độ rộng biến và tích trung gian, ánh xạ hai dấu tại biên và hòa, kiểm thời gian, quy tắc serialize/restore, hậu kiểm cùng phép chiếu tham chiếu. Không để numeric ID trống, lạ hoặc ngầm chọn mặc định khi kích hoạt. Chưa chọn A/B/C thay Owner hoặc nhóm thực thi.
+
+#### S2a 4. Trách nhiệm xuyên tầng và điều kiện giữ nguyên
+
+| Tầng | Quy tắc và giới hạn chứng cứ |
+|---|---|
+| S · Safety | Chủ sở hữu duy nhất của giới hạn chuyển động thường. G1 giữ hard V/A theo §3.2. Giữ emergency latch, fault và manual reset. |
+| P · Final | Publisher duy nhất của /cmd_vel. Kiểm V, quyền, thứ tự và freshness. Không thay payload normal hợp lệ. Chỉ tăng sequence khi phát Twist thành công, lấy ROS stamp sau publish. Hoãn hoặc bỏ trước phát không tạo P. Retry cần kiểm lại thứ tự, lease và cutoff. |
+| Receipt-v2 | Evidence của P, đồng thời là carrier chấp hành của LOCAL_TRAINING. Nếu P thành công nhưng receipt lỗi, giữ P và sequence, ghi lỗi, không tự phát lại nonzero, không tạo receipt giả, không suy B hoặc commit B1 thiếu chứng cứ. |
+| B · Backend | Kiểm V, identity, ordering, TTL, admission và watchdog. NEW có application key và physics iteration. HELD có nguồn gốc còn hiệu lực, không tăng số application. Local zero override không tạo receipt. |
+| M · Chuyển động đo | Dùng pose/twist sau physics và simulation time. Không suy kết quả từ command. G1 không cam kết hard A ở P/B/M. |
+
+**Cutoff.** B1 chọn receipt có sequence lớn nhất trong tập hợp lệ với stamp ≤ tC. Receipt liền sau có stamp > tC và ≤ ROS now chỉ làm chứng biên. Giữ previous Final, observation 81D, action 3D, Reward-v3, identity B1, một issuance mỗi bước, current/pending, reset và điều kiện observation0. Không dùng S, B hoặc M thay P. Giữ counters riêng thuộc chủ sở hữu hiện hành.
+
+**Thời gian.** Chu kỳ Safety danh định 20 ms, POLICY TTL 200 ms, Final timeout và watchdog actuator độc lập mỗi bên 100 ms steady. Tuổi receipt B1 tối đa 500 ms theo từng clock như ACR. Không đổi deadline, timer, hoặc dùng timeout của tầng này thay tầng khác. Với Δv = 0,01 m/s, P cách 19 ms cho 0,5263 m/s². Hai NEW cách 10 ms cho 1 m/s². Không thêm limiter thứ hai. G2 chỉ loại mẫu có thể gây mất publication suốt pha tăng tốc nếu delay giảm từ 2 xuống 1 ms.
+
+**Đánh giá độ mượt.** Đề xuất dùng aᵢ = Δvᵢ/hᵢ và jᵢ = 2(aᵢ−aᵢ₋₁)/(hᵢ+hᵢ₋₁) theo trung điểm. Báo riêng S, P, B theo NEW, B theo tick và M. Tách normal, reset, emergency. Không nối đạo hàm xuyên đoạn. Với trọng số thời gian wᵢ = (hᵢ+hᵢ₋₁)/2, báo RMS = √(Σwᵢjᵢ²/Σwᵢ), P95/P99 theo phân phối thời gian tích lũy, max |j|, tỷ lệ thời gian vượt tham chiếu, độ phủ và khoảng thiếu. Không đủ mẫu thì ghi thiếu. Không thay acceptance.
+
+#### S2a 5. Số học, phanh và tương thích
+
+##### S2a 5.1 Đối chiếu các phản ví dụ
+
+| Finding | Kết luận và hệ quả |
+|---|---|
+| NUM-01 | q = 2⁻⁴⁰, n = 23.259.951 ns, A = 0,5 cho ngân sách chính xác 12.787.293.292,999999488. Floor hợp lệ là 12.787.293.292. Số thực máy gần nhất có thể làm dư một mã. |
+| NUM-02 | 20.000.000 × 2³⁹ vượt signed int64. Rút gọn ngân sách trục x/y thành floor(n·2³⁰/1.953.125), yaw dùng 2³¹. Vẫn cần chứng minh miền n và mọi phép tính. |
+| NUM-03, NUM-05 | Nếu đích gần nhất tương ứng 0,1 m/s, từ zero, 20 ms, A = 0,5, sau 10 bước q = 2⁻⁴⁰ thiếu 8 mã và q = 2⁻³² thiếu 10 mã. Cần cập nhật thứ 11. Không thay deadline. |
+| NUM-04 | q = 2⁻³² có mã yaw tối đa 3.435.973.836, chênh hai đầu 6.871.947.672, vượt signed int32. Tích trực tiếp n·2³² chỉ vừa signed int64 khi n ≤ 2.147.483.647 ns. |
+| NUM-06 | Ví dụ chỉ đi một mã 2⁻³² mỗi 20 ms cần khoảng 248,55 ngày để đạt 0,25 m/s. Điều khoản §3.3 loại hành vi này. |
+
+Với A, binary64 cần chứng minh chọn mã và hậu kiểm nghiêm ngặt. B và C đều có thể xét. C có lợi thế về độ rộng một số phép tính, chưa chứng minh tối ưu ở mọi lịch. Khi Ah ≥ 2V, miền tốc độ theo trục đã phủ hết hộp. Có thể dùng nhận xét này cho chứng minh tránh overflow sau khi kiểm thời gian, TTL và quyền, không cắt timestamp thật. Không suy PASS từ 370 ca cũ hoặc từ phân tích trên giấy.
+
+##### S2a 5.2 STOP-01/02
+
+Giữ [ACR §5.2](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/docs/architecture/ACR_ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2.md#L187). V = 0,32015621187164245 m/s. Tr = 0,50 + 0,10 × 2 + 0,01 + 0,01 = 0,72 s ROS. A₊ = √0,5 m/s². Tcancel = A₊/2. Tbrake = V/0,50 + 0,50/2. Dtotal = 0,35 + 0,05 + 0,02 + V(Tr + Tcancel + Tbrake/2) = 0,9062243132582557 m. Dstop giữ 0,92 m. Dư khoảng 13,776 mm, tương đương khoảng 43 ms ROS ở tốc độ V nếu mọi giả thiết khác giữ nguyên. Đây không phải ngân sách trễ mới.
+
+Thêm 50 ms ROS làm Dtotal khoảng 0,922232 m. Nếu không có cận tốc độ độc lập trong pha triệt gia tốc, a₀ = √0,5 cùng hướng và jerk −2 có thể làm tăng thêm a₀³/(3×2²) ≈ 29,46 mm chỉ trong pha này. Đây là phản ví dụ cho suy luận thiếu giả thiết. Không khẳng định quỹ đạo đó đã xảy ra. Cận trên của |jerk| không chứng minh tốc độ phanh tối thiểu.
+
+Giữ riêng braking jerk 2 m/s³ và giảm tốc đề xuất 0,50 m/s². Cần chứng minh vận tốc, trễ, tỉ lệ ROS/steady, phép chuyển scan về base_link, profile phanh hoặc tổng quãng đường đo và bất định trước mở chuyển động tương ứng. Không đạt hoặc chưa chứng minh thì POLICY tiếp tục đóng. Đo simulator cần quyền riêng. Phần cứng cần xác nhận riêng theo hướng, tải, pin, sàn, nguồn, UART/MCU, watchdog và E-stop. Không dùng quãng đường lệnh để ký xác nhận quãng đường đo.
+
+##### S2a 5.3 CFG-01
+
+Giữ root 3.0 và 3.1 cũ, giữ hash và API v1. Đề xuất v2 ở training.local_training.schema_id = `mecanum.local_training/v2` ghép duy nhất với `B2_LOCAL_TRAINING_S2A_G1_V1` tại command_safety.safety_policy_id, guarantee point Safety accepted theo §3.2, numeric ID xác định, normal jerk reference và braking descriptor tách biệt. Giữ SHA-256/JCS và phép chiếu bỏ riêng provenance.config_hash. Gắn đúng version ngoại lệ vào nội dung có hash, không sửa digest DOCX lịch sử.
+
+Cấm ghép chéo v1/v2, profile lạ, thiếu trường, policy ID hoặc numeric ID không hỗ trợ. Consumer cũ không được kích hoạt v2 dựa trên khóa cũ. Kiểm cả [model](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/config/v3_models.py#L595), [validator](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/config/v3_validators.py#L86), [compiler](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/config/v3_compiler.py#L251), [Safety](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/runtime_safety/safety_supervisor_node.py#L1010), [worker JSON trực tiếp](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/runtime_simulation/b23_runner.py#L16365) và launch. Chỉ xem xét root 3.2 khi có bằng chứng giải pháp nhỏ hơn không thể từ chối an toàn. Không sinh config mới trong vòng này.
