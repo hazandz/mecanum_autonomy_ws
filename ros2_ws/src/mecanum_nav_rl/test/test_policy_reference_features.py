@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 
 from mecanum_nav_rl.observations.policy_reference_features import (
-    PathIdentity, ReferenceBinding, ReferencePoint, encode_reference,
+    PathIdentity, ReferenceBinding, ReferencePoint, encode_reference, verify_reference_features,
 )
 from mecanum_nav_rl.observations.v3_snapshot_types import (
     ActiveLifecycleConfigContext, LIFECYCLE_BARRIER_CONTRACT_ID,
@@ -120,3 +120,53 @@ class ReferenceTests(unittest.TestCase):
         for value in (.5, .1, .05):
             with self.assertRaises(ValueError):
                 encode_reference((value, 0., 1.), expected=self.local, **self.clock)
+
+    def test_r1_exact_string_types(self):
+        class Disguised(str):
+            def __ne__(self, other):
+                return False
+
+        for key, text in (("frame", "map"), ("unit", "normalized"),
+                          ("frame", "base_link"), ("unit", "m")):
+            with self.subTest(field=key, value=text), self.assertRaises(ValueError):
+                self.encode(**{key: Disguised(text)})
+
+    def test_r1_rotated_frame(self):
+        # Robot tại (2, 3), quay +90°. Điểm (5, 7) trên bản đồ thành (4, −3).
+        dx, dy = 5. - 2., 7. - 3.
+        body = np.array([[0., 1.], [-1., 0.]]) @ (dx, dy)
+        actual = self.encode(x=float(body[0]), y=float(body[1]))
+        np.testing.assert_array_equal(actual, np.array([.5, -.6, .8], dtype=np.float32))
+
+    def test_r1_age_future_and_skew_isolated(self):
+        def pair(stamp, odom):
+            return encode_reference(replace(self.point, stamp_ns=stamp), expected=self.local,
+                                    **dict(self.clock, odom_stamp_ns=odom))
+
+        for stamps in ((100, 100), (110, 110), (100, 105), (105, 110)):
+            self.assertEqual(pair(*stamps), self.encode())
+        # Hai lượt đầu không lệch nhau. Bốn lượt sau chỉ một nguồn ngoài hạn.
+        for stamps in ((99, 99), (111, 111), (99, 100), (100, 99), (111, 110), (110, 111),
+                       (100, 106), (106, 100)):
+            with self.subTest(stamps=stamps), self.assertRaises(ValueError):
+                pair(*stamps)
+        for field in self.clock:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                encode_reference(self.point, expected=self.local, **dict(self.clock, **{field: True}))
+
+    def test_r1_wrong_scale_with_typed_input(self):
+        # Cùng một điểm 0,5 m. Cả ba bộ số đều hợp lệ về kiểu và miền giá trị.
+        for scale, correct in ((10., .05), (5., .1)):
+            binding = replace(self.local, scale_m=scale)
+            point = replace(self.point, binding=binding)
+            verify_reference_features((np.float32(correct), np.float32(0), np.float32(1)),
+                                      point, expected=binding, **self.clock)
+            for value in (.5, .1, .05):
+                if value == correct:
+                    continue
+                triple = tuple(map(np.float32, (value, 0., 1.)))
+                with self.subTest(scale=scale, value=value), self.assertRaisesRegex(ValueError, "thang"):
+                    verify_reference_features(triple, point, expected=binding, **self.clock)
+            other = replace(binding, scale_m=5. if scale == 10. else 10.)
+            with self.assertRaises(ValueError):
+                encode_reference(point, expected=other, **self.clock)

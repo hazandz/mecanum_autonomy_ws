@@ -73,7 +73,9 @@ def encode_reference(point: ReferencePoint, *, expected: ReferenceBinding,
     """Trả ba phần tử 72–74 hoặc từ chối cả điểm. Không sửa dữ liệu cũ."""
     if (type(point) is not ReferencePoint or type(expected) is not ReferenceBinding
             or type(point.binding) is not ReferenceBinding or point.binding != expected
-            or point.source_verified is not True or point.frame != "base_link" or point.unit != "m"):
+            or point.source_verified is not True
+            or type(point.frame) is not str or point.frame != "base_link"
+            or type(point.unit) is not str or point.unit != "m"):
         raise ValueError("Sai nguồn, phiên, khung, thang hoặc đơn vị")
     clocks = (point.stamp_ns, odom_stamp_ns, ros_now_ns, max_skew_ns, max_age_ns,
               point.received_steady_ns, point.expiry_steady_ns, steady_now_ns)
@@ -92,3 +94,14 @@ def encode_reference(point: ReferencePoint, *, expected: ReferenceBinding,
     angle = 0.0 if distance == 0.0 else atan2(point.y, point.x)
     value = 1.0 if distance >= expected.scale_m else distance / expected.scale_m
     return np.float32(value), np.float32(sin(angle)), np.float32(cos(angle))
+
+
+def verify_reference_features(features: tuple[np.float32, ...], point: ReferencePoint,
+                              *, expected: ReferenceBinding, **clocks) -> None:
+    """Đối soát ngoại tuyến với điểm gốc theo mét, trước khi ghép 81D."""
+    if (type(features) is not tuple or len(features) != 3
+            or any(type(x) is not np.float32 for x in features)):
+        raise ValueError("Sai kiểu bộ ba tham chiếu")
+    encoded = encode_reference(point, expected=expected, **clocks)
+    if np.asarray(features).tobytes() != np.asarray(encoded).tobytes():
+        raise ValueError("Bộ ba không khớp điểm và thang đã chốt")
