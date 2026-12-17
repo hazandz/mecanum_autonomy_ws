@@ -219,3 +219,115 @@ class LidarTests(unittest.TestCase):
         pin = replace(self.profile, geometry=changed, angle_rule=AngleRule.MEASURED)
         result = classify_scan(replace(self.scan, geometry=changed), pin, now_ns=100)
         self.assertEqual(result.sectors, (.5,) * 72)
+
+    @staticmethod
+    def _full_scan(geometry, raw, *, inclusive=True, tol=1e-7):
+        scan, pin = fixture(len(raw))
+        limits = HealthLimits(0., .1, 0., .7)
+        return classify_scan(replace(scan, geometry=geometry, ranges=tuple(raw)),
+                             replace(pin, geometry=geometry, inclusive=inclusive,
+                                     angle_tolerance=tol, limits=limits), now_ns=100)
+
+    def test_r2_shifted_limit_invariant(self):
+        d = math.tau / 144
+        first = -math.pi + d
+        raw = [4.] * 144
+        raw[71:74] = math.inf, math.inf, .2
+        for reverse in (False, True):
+            g = (Geometry(144, .1, 8., math.pi, first, -d) if reverse
+                 else Geometry(144, .1, 8., first, math.pi, d))
+            with self.subTest(reverse=reverse):
+                out = self._full_scan(g, raw[::-1] if reverse else raw, tol=0.)
+                self.assertEqual(out.reasons, ("sector_limit",))
+                self.assertIsNone(out.sectors)
+                self.assertEqual(out.total.no_return, 2/144)
+                self.assertEqual([r.no_return for r in out.by_sector[35:38]], [0., 1., 0.])
+                valid = raw.copy()
+                valid[71] = 4.
+                out = self._full_scan(g, valid[::-1] if reverse else valid, tol=0.)
+                self.assertEqual(out.reasons, ())
+                self.assertEqual(out.by_sector[36].no_return, .5)
+                self.assertEqual(out.sectors[35:38], (.5, .5, .025))
+
+    def test_r2_all_cyclic_phases_with_integer_oracle(self):
+        # Dùng đơn vị nửa độ nguyên, độc lập với cách làm tròn biên của hàm.
+        for n in (72, 144):
+            delta = 720 // n
+            values = tuple((i+4)/32 for i in range(n))
+            expected = tuple(values[j*n//72]/8 for j in range(72))
+            for shift in range(n):
+                for sign in (1, -1):
+                    start = shift if sign == 1 else (shift - 1) % n
+                    if sign == -1 and start == 0:
+                        start = n  # +π và −π cùng biểu diễn một tia.
+                    angles = [-360 + (start + sign*i)*delta for i in range(n)]
+                    raw = [values[((a+360) % 720)//delta] for a in angles]
+                    for inclusive in (True, False):
+                        end = angles[-1] if inclusive else angles[-1] + sign*delta
+                        g = Geometry(n, .1, 8., math.radians(angles[0]/2),
+                                     math.radians(end/2), sign*math.tau/n)
+                        out = self._full_scan(g, raw, inclusive=inclusive)
+                        self.assertEqual(out.sectors, expected, (n, shift, sign, inclusive))
+
+    def test_r2_reversed_pair_around_seam(self):
+        # Đảo chính xác hai đầu và dấu bước góc.
+        for n in (72, 144, 360, 500):
+            step = math.tau / n
+            for fraction in (0., .125, .5, .875, 1.):
+                low = -math.pi + fraction*step
+                high = math.pi - (1-fraction)*step
+                raw = [math.inf if i % 17 == 0 else .25 + i/100 for i in range(n)]
+                a = self._full_scan(Geometry(n, .1, 8., low, high, step), raw)
+                b = self._full_scan(Geometry(n, .1, 8., high, low, -step), raw[::-1])
+                self.assertEqual(a.classes, b.classes[::-1])
+                self.assertEqual(a.total, b.total)
+                self.assertEqual(a.by_sector, b.by_sector)
+                self.assertEqual(a.reasons, b.reasons)
+                self.assertEqual(a.sectors, b.sectors)
+
+    def test_r2_first_ray_on_both_sides_of_half_sector(self):
+        # Góc kề −177,5° có thể đẩy tia kế tiếp sang vùng bên cạnh.
+        mid = math.radians(-177.5)
+        step = math.tau / 144
+        for first, sector in ((math.nextafter(mid, -math.inf), 0), (mid, 1),
+                              (math.nextafter(mid, math.inf), 1)):
+            g = Geometry(144, .1, 8., first, first+143*step, step)
+            out = self._full_scan(g, [4., .25] + [4.]*142)
+            self.assertEqual(out.sectors.index(.25/8), sector)
+
+    def test_r2_repeated_endpoint(self):
+        for n in (72, 144):
+            raw = [4.] * (n + 1)
+            raw[-1] = .25
+            for sign in (1, -1):
+                g = Geometry(n+1, .1, 8., -sign*math.pi, sign*math.pi, sign*math.tau/n)
+                out = self._full_scan(g, raw if sign == 1 else raw[::-1])
+                self.assertEqual(out.sectors, (.25/8,) + (.5,)*71)
+
+    def test_r2_conflicting_inclusive_endpoints(self):
+        # Cùng một cặp mốc có thể nằm trong dung sai hình học nhưng cho hai
+        # vùng khác nhau tại +π. Không để chiều quét quyết định bên được tin.
+        d = math.tau/144
+        low = math.nextafter(-math.pi+d, -math.inf)
+        for a, b, step in ((low, math.pi, d), (math.pi, low, -d)):
+            with self.assertRaises(ValueError):
+                self._full_scan(Geometry(144, .1, 8., a, b, step), [4.]*144)
+
+    def test_r2_non_divisible_grid_with_nearest_and_ratios(self):
+        # 500 tia, 72 vùng. Tính theo microđộ nguyên, không dùng hàm chia góc.
+        n = 500
+        raw = [math.inf if i % 19 == 0 else .25 + (i % 121)/16 for i in range(n)]
+        bins = [[] for _ in range(72)]
+        for i, distance in enumerate(raw):
+            angle = -180_000_000 + i*720_000
+            bins[(angle + 180_000_000)//5_000_000].append(distance)
+        expected = tuple(min(group)/8 for group in bins)
+        ratios = [group.count(math.inf)/len(group) for group in bins]
+        for reverse in (False, True):
+            d = math.tau / n
+            first, last = -math.pi, math.radians(179.28)
+            g = (Geometry(n, .1, 8., last, first, -d) if reverse
+                 else Geometry(n, .1, 8., first, last, d))
+            out = self._full_scan(g, raw[::-1] if reverse else raw)
+            self.assertEqual(out.sectors, expected)
+            self.assertEqual([r.no_return for r in out.by_sector], ratios)

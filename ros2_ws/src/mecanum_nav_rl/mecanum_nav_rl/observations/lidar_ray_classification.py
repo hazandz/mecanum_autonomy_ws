@@ -3,7 +3,6 @@
 from bisect import bisect_right
 from dataclasses import dataclass
 from enum import Enum
-from fractions import Fraction
 import math
 
 
@@ -172,25 +171,45 @@ def _sector(angle):
     return bisect_right(_EDGES, -math.pi if a == math.pi else a)
 
 
-def _scan_sectors(g, rule):
-    if rule is AngleRule.MEASURED:
+def _phase_tick(angle, ticks):
+    """Tìm khoảng [trái, phải) chứa góc gốc, tính từ −π theo đơn vị 1/ticks vòng."""
+    # So trực tiếp với biên biểu diễn bằng binary64, kể cả hai float kề.
+    # Không cộng π vào góc đo vì có thể làm mất phần lệch rất nhỏ gần 0.
+    lo, hi = 0, ticks + 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        boundary = math.radians((360 * mid - 180 * ticks) / ticks)
+        if angle < boundary:
+            hi = mid
+        else:
+            lo = mid
+    return lo
+
+
+def _scan_sectors(g, profile):
+    if profile.angle_rule is AngleRule.MEASURED:
         for i in range(g.count):
             yield _sector(g.first + i * g.increment)
         return
 
-    # Đơn vị là vòng tính từ −π. Khôi phục bước góc đã kiểm tra, không
-    # tính lại từng góc bằng phép cộng float và không dịch biên theo ε.
+    # Lưới chung nhỏ nhất để cả bước tia và bề rộng vùng là số nguyên.
+    # Phần lẻ sau khi lấy sàn pha gốc không thể vượt biên ở bước tiếp theo.
     n = g.count if abs(g.increment) == math.tau / g.count else g.count - 1
-    step = Fraction(1 if g.increment > 0 else -1, n)
-    if g.increment < 0 and g.first == -math.pi + (g.count - 1) * -g.increment:
-        origin = -(g.count - 1) * step
-    else:
-        # Giữ dấu phần lệch dù góc đầu chỉ cách biên một số float kề.
-        degrees = 5 * round(math.degrees(g.first) / 5)
-        offset = Fraction(g.first) - Fraction(math.radians(degrees))
-        origin = Fraction(degrees + 180, 360) + offset / Fraction(math.tau)
+    ticks = math.lcm(n, 72)
+    step = (1 if g.increment > 0 else -1) * (ticks // n)
+    width = ticks // 72
+
+    # Với hai tâm tia trong miền chuẩn, kiểm cả hai chiều theo cùng profile.
+    # Dung sai hình học không được dùng để chọn tùy ý hai pha khác nhau.
+    # Biên mở không phải tâm tia. Không dùng nó để định vị tia cuối.
+    pin = profile.geometry
+    origin = _phase_tick(pin.first, ticks)
+    if profile.inclusive and -math.pi <= pin.last <= math.pi:
+        end = _phase_tick(pin.last, ticks)
+        if end - origin != (g.count - 1) * step:
+            raise ValueError("Hai đầu lưới danh định không thống nhất pha góc")
     for i in range(g.count):
-        yield math.floor(72 * ((origin + i * step) % 1))
+        yield ((origin + i * step) % ticks) // width
 
 
 def _ratios(classes):
@@ -207,7 +226,7 @@ def classify_scan(scan: Scan, profile: ScanProfile, *, now_ns: int) -> ScanResul
     bins = [[] for _ in range(72)]
     minima = [g.maximum] * 72
     above_max = False
-    for sector, value in zip(_scan_sectors(g, profile.angle_rule), scan.ranges, strict=True):
+    for sector, value in zip(_scan_sectors(g, profile), scan.ranges, strict=True):
         kind, distance = classify_ray(value, g.minimum, g.maximum)
         bins[sector].append(kind)
         minima[sector] = min(minima[sector], distance)
