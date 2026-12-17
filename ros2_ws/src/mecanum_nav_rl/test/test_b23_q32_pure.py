@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import FrozenInstanceError, replace
 from hashlib import sha256
 import math
@@ -35,18 +36,35 @@ AXES = ("x", "y", "yaw")
 _STATS = ContextVar("q32_test_counts")
 
 
+def _emit(capsys, record, *, primary=None, write=print):
+    """Lỗi ghi độc lập phải làm trượt. Nếu đã có lỗi thì giữ lỗi đầu."""
+    try:
+        with capsys.disabled():
+            write(record, flush=True)
+    except Exception as failure:
+        if primary is None:
+            raise AssertionError("INCOMPLETE", dict(record, status="INCOMPLETE")) from failure
+        primary.q32_output_error = type(failure).__name__
+        if hasattr(primary, "add_note"):
+            primary.add_note(f"INCOMPLETE: {primary.q32_output_error} {record!r}")
+
+
 @pytest.fixture(autouse=True)
 def _report(request, capsys):
-    """Chỉ đếm trong một test. Kết luận đạt/trượt thuộc pytest."""
+    """Pytest ghi lỗi teardown riêng với lỗi trong thân test."""
     stats = Counter()
     token = _STATS.set(stats)
+    primary = None
     try:
         yield
+    except BaseException as exc:
+        primary = exc
+        raise
     finally:
         _STATS.reset(token)
         if stats:
-            with capsys.disabled():
-                print(request.node.name, dict(stats))
+            _emit(capsys, dict(test=request.node.name, counts=dict(stats)),
+                  primary=primary)
 
 
 def _reject(reason, function, *args):
@@ -54,6 +72,18 @@ def _reject(reason, function, *args):
         function(*args)
     assert exc.value.reason == reason
     _STATS.get()["rejected_" + reason] += 1
+
+
+def _missing(ctx):
+    """Phân biệt trường không áp dụng với giá trị chưa lấy được."""
+    reasons = {"seed": "không dùng bộ sinh", "index": "ca đơn",
+               "action": "chiếu mã", "c": "mã hóa action", "d": "mã hóa action",
+               "n": "mã hóa action", "neighbor": "không có mã kề áp dụng"}
+    if ctx.get("action") is not None:
+        reasons.update(codes="mã hóa trực tiếp", payload_bits="không qua payload")
+    stage = ctx.get("stage", "generate")
+    return {k: reasons.get(k, f"chưa có khi dừng tại {stage}")
+            for k, value in ctx.items() if value is None}
 
 
 class _Failure(AssertionError):
@@ -65,6 +95,7 @@ class _Failure(AssertionError):
             if type(z[i]) is int and z[i] != d[i]:
                 near = z[i] + (1 if d[i] > z[i] else -1)
         self.info = dict(context, reason=reason, axis=axis, neighbor=near, **details)
+        self.info["missing"] = _missing(self.info)
         super().__init__(self.info)
 
 
@@ -124,13 +155,15 @@ def _compare(ctx, inputs, counts, compare):
 
 
 def _evaluate(inputs, case, *, encode, source, reference, compare=oracle.compare,
-              counts=None, seed=None, index=None):
+              counts=None, seed=None, index=None, progress=None):
     if counts is None:
         counts = _STATS.get()
     c, d, n = (None, None, None) if encode else inputs
     ctx = dict(case=case, seed=seed, index=index, c=c, d=d, n=n,
                action=inputs if encode else None, expected=None, codes=None,
                actual=None, payload_bits=None, stage="oracle")
+    if progress is not None:
+        progress["current"] = ctx
     try:
         if encode:
             ctx["action_bits"] = struct.pack(">ddd", *inputs).hex()
@@ -269,6 +302,61 @@ def test_q03_valid_bit_change():
     _STATS.get()["valid_bit_change"] += 1
 
 
+def _checked_proposal(previous, at, target, case, *, index=None,
+                      propose=q.propose_sample, counts=None):
+    """Kiểm chính Projection trả về. Không tính lại bằng project_codes."""
+    start, elapsed = previous.codes, at - previous.decision_ns
+    sequence = previous.sequence + 1
+    proposal = propose(previous, KEY, at, target)
+    assert type(proposal) is q.Proposal and proposal.identity == KEY
+    assert type(proposal.sequence) is int and proposal.sequence == sequence
+    assert type(proposal.decision_ns) is int and proposal.decision_ns == at
+    projection = proposal.projection
+    assert type(projection) is q.Projection
+    checked = _check(start, target, elapsed, case, index=index, counts=counts,
+                     source=lambda c, d, n: projection)
+    assert checked is projection
+    return proposal
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("budget", "BUDGET"), ("time", "ELAPSED_NS"), ("both", "ELAPSED_NS"),
+])
+@pytest.mark.parametrize("n", [1, 2])
+def test_q04_proposal_metadata(n, fault, reason):
+    if n == 1:
+        previous, at = q.Sample(KEY, 1, MAX_NS - 1, ZERO), MAX_NS
+        expected = q.Projection((2, 2, 4), (2, 2, 4), 1)
+    else:
+        previous, at = _restore_fixture()[0], DT + 2
+        expected = q.Projection((5, 2, 11), (4, 4, 8), 2)
+    control = _checked_proposal(previous, at, LIMIT, "Q04-proposal-control")
+    assert control.projection == expected
+
+    def faulty(sample, identity, timestamp, target):
+        original = q.propose_sample(sample, identity, timestamp, target)
+        p = original.projection
+        if fault in ("budget", "both"):
+            p = replace(p, budget=ZERO)
+        if fault in ("time", "both"):
+            p = replace(p, elapsed_ns=0)
+        return replace(original, projection=p)
+
+    counts = Counter()
+    source = Mock(wraps=faulty)
+    with pytest.raises(_Failure) as err:
+        _checked_proposal(previous, at, LIMIT, "Q04-proposal-fault",
+                          propose=source, counts=counts)
+    source.assert_called_once_with(previous, KEY, at, LIMIT)
+    info = err.value.info
+    assert (info["stage"], info["reason"], info["n"]) == ("postcheck", reason, n)
+    assert info["actual"] == info["expected"] == expected.codes
+    axis, want = ("x", expected.budget[0]) if fault == "budget" else ("vector", n)
+    assert (info["axis"], info["want"], info["got"]) == (axis, want, 0)
+    assert counts == Counter(valid=1, comparison_attempted=1, matched=1, postcheck_failed=1)
+    _STATS.get()["caught_" + fault] += 1
+
+
 def test_q04_ns_and_width():
     for bad in (-1, 0, MAX_NS + 1):
         _reject("TIME", q.project_codes, ZERO, LIMIT, bad)
@@ -284,11 +372,12 @@ def test_q04_ns_and_width():
         for n in (center - 1, center, center + 1):
             _check(tuple(-k for k in LIMIT), LIMIT, n, "Q04")
     prev = q.Sample(KEY, 1, MAX_NS - 1, ZERO)
-    assert q.propose_sample(prev, KEY, MAX_NS, LIMIT).projection.codes == (2, 2, 4)
+    proposal = _checked_proposal(prev, MAX_NS, LIMIT, "Q04")
+    assert proposal.projection == q.Projection((2, 2, 4), (2, 2, 4), 1)
     for t in (-1, MAX_NS - 2, MAX_NS - 1, MAX_NS + 1):
-        _reject("TIME", q.propose_sample, prev, KEY, t, LIMIT)
-    _reject("TYPE", q.propose_sample, prev, KEY, True, LIMIT)
-    _reject("TIME", q.propose_sample, replace(prev, decision_ns=-1), KEY, 2, LIMIT)
+        _reject_state("TIME", q.propose_sample, prev, KEY, t, LIMIT)
+    _reject_state("TYPE", q.propose_sample, prev, KEY, True, LIMIT)
+    _reject_state("TIME", q.propose_sample, replace(prev, decision_ns=-1), KEY, 2, LIMIT)
 
 
 @pytest.mark.parametrize("axis", range(3))
@@ -329,10 +418,9 @@ def test_q06_decision_series():
     assert target == (429_496_730, 0, 0)
     sample = q.Sample(KEY, 0, 0, ZERO)
     for idx in range(1, 12):
-        proposal = q.propose_sample(sample, KEY, idx * DT, target)
-        assert proposal.sequence == idx
-        assert proposal.decision_ns == idx * DT
-        assert proposal.projection == _check(sample.codes, target, DT, idx)
+        proposal = _checked_proposal(sample, idx * DT, target, "Q06", index=idx-1)
+        assert proposal.sequence == idx and proposal.decision_ns == idx * DT
+        assert proposal.projection == _check(sample.codes, target, DT, "Q06-direct", index=idx-1)
         if idx == 10:
             assert proposal.projection.codes == (429_496_720, 0, 0)
         # Mẫu kế được dựng tường minh, không có thao tác phát hay cấp quyền.
@@ -370,32 +458,77 @@ def _restore_fixture():
     return q.Sample(KEY, 9, DT, (1, -2, 3)), digest, evidence
 
 
+def _reject_state(reason, function, *args):
+    """Mỗi ca dùng bản riêng, kể cả Segment lồng trong sample và evidence."""
+    isolated = deepcopy(args)
+    before = deepcopy(isolated)
+    with pytest.raises(q.Rejected) as exc:
+        function(*isolated)
+    # So cả biểu diễn để không cho True/1 và False/0 bằng nhau.
+    if isolated != before or repr(isolated) != repr(before):
+        raise AssertionError("INPUT_CHANGED", function.__name__, before, isolated)
+    assert exc.value.reason == reason
+    _STATS.get()["rejected_" + reason] += 1
+
+
+def _restored(sample, digest, evidence):
+    inputs = deepcopy((sample, digest, evidence))
+    restored = q.validate_restore(*inputs)
+    assert inputs == (sample, digest, evidence) and restored == sample
+    assert repr(inputs) == repr((sample, digest, evidence)) and repr(restored) == repr(sample)
+    return restored
+
+
+@pytest.mark.parametrize("field", ["sample", "evidence", "identity"])
+def test_q07_rejection_isolation(field):
+    sample, digest, evidence = _restore_fixture()
+
+    def mutate(record, checksum, proof):
+        # Chỉ làm hỏng bản sao của ca âm, không thay đổi M hoặc O.
+        if field == "sample":
+            object.__setattr__(record, "sequence", 8)
+        elif field == "evidence":
+            object.__setattr__(proof, "pending", 0)
+        else:
+            object.__setattr__(proof.identity, "generation", 4)
+        raise q.Rejected("INTEGRITY")
+
+    with pytest.raises(AssertionError, match="INPUT_CHANGED"):
+        _reject_state("INTEGRITY", mutate, sample, digest, evidence)
+    assert sample.sequence == 9 and evidence.pending is False
+    assert sample.identity.generation == evidence.identity.generation == KEY.generation == 3
+    assert (sample, digest, evidence) == _restore_fixture()
+    _STATS.get()["caught_change_" + field] += 1
+
+
 def test_q07_restore():
     sample, digest, evidence = _restore_fixture()
     assert q.sample_digest(sample) == digest
-    restored = q.validate_restore(sample, digest, evidence)
+    restored = _restored(sample, digest, evidence)
     assert restored == sample
     with pytest.raises(FrozenInstanceError):
         restored.sequence = 11
-    proposal = q.propose_sample(restored, KEY, DT + 2, LIMIT)
-    assert proposal == q.propose_sample(sample, KEY, DT + 2, LIMIT)
+    proposal = _checked_proposal(restored, DT + 2, LIMIT, "Q07-restored")
+    direct = _checked_proposal(sample, DT + 2, LIMIT, "Q07-direct")
+    assert proposal == direct
+    assert proposal.projection == q.Projection((5, 2, 11), (4, 4, 8), 2)
     assert proposal.projection.codes == oracle.project((1, -2, 3), LIMIT, 2) == (5, 2, 11)
     _STATS.get()["restore_continuation"] += 1
     for now in (DT, MAX_NS):
-        assert q.validate_restore(sample, digest, replace(evidence, now_ns=now)) == sample
+        assert _restored(sample, digest, replace(evidence, now_ns=now)) == sample
         _STATS.get()["restore_time"] += 1
     wrong = "0" * 64
     assert wrong != digest
-    _reject("INTEGRITY", q.validate_restore, sample, wrong,
-            replace(evidence, expected_digest=wrong))
+    _reject_state("INTEGRITY", q.validate_restore, sample, wrong,
+                  replace(evidence, expected_digest=wrong))
     flipped = replace(sample, codes=_flipped_codes())
     assert flipped.codes == (-1, -2, 3)
-    _reject("INTEGRITY", q.validate_restore, flipped, digest,
-            replace(evidence, last_codes=flipped.codes))
-    _reject("RECORD", q.propose_sample, proposal, KEY, DT+3, ZERO)
-    _reject("ANCHOR", q.propose_sample, replace(sample, sequence=0), KEY, DT+3, ZERO)
-    _reject("COUNTER", q.propose_sample, replace(sample, sequence=2**64-1), KEY, DT+3, ZERO)
-    _reject("EVIDENCE", q.validate_restore, sample, digest, None)
+    _reject_state("INTEGRITY", q.validate_restore, flipped, digest,
+                  replace(evidence, last_codes=flipped.codes))
+    _reject_state("RECORD", q.propose_sample, proposal, KEY, DT+3, ZERO)
+    _reject_state("ANCHOR", q.propose_sample, replace(sample, sequence=0), KEY, DT+3, ZERO)
+    _reject_state("COUNTER", q.propose_sample, replace(sample, sequence=2**64-1), KEY, DT+3, ZERO)
+    _reject_state("EVIDENCE", q.validate_restore, sample, digest, None)
     for field, value in (
         ("schema", "v1"), ("numeric_id", "other"), ("profile", "other"),
         ("config_hash", "b"*64), ("instance", 8), ("session", "session-B"),
@@ -403,10 +536,10 @@ def test_q07_restore():
         ("generation", 4),
     ):
         key = replace(KEY, **{field: value})
-        _reject("IDENTITY", q.validate_restore, sample, digest, replace(evidence, identity=key))
-        _reject("IDENTITY", q.propose_sample, sample, key, DT+3, ZERO)
+        _reject_state("IDENTITY", q.validate_restore, sample, digest, replace(evidence, identity=key))
+        _reject_state("IDENTITY", q.propose_sample, sample, key, DT+3, ZERO)
     for field in ("pending", "closed", "revoked", "reset", "restarted"):
-        _reject("INACTIVE", q.validate_restore, sample, digest, replace(evidence, **{field: True}))
+        _reject_state("INACTIVE", q.validate_restore, sample, digest, replace(evidence, **{field: True}))
     for field, value, reason in (
         ("watermark", None, "TYPE"), ("watermark", True, "TYPE"),
         ("watermark", 10, "WATERMARK"), ("last_ns", DT-1, "TIME"),
@@ -414,14 +547,14 @@ def test_q07_restore():
         ("now_ns", DT-1, "TIME"), ("last_codes", (2, -2, 3), "INTEGRITY"),
         ("expected_digest", "0"*64, "INTEGRITY"), ("pending", 0, "INACTIVE"),
     ):
-        _reject(reason, q.validate_restore, sample, digest, replace(evidence, **{field: value}))
-    _reject("INTEGRITY", q.validate_restore, sample, "0"*64, evidence)
+        _reject_state(reason, q.validate_restore, sample, digest, replace(evidence, **{field: value}))
+    _reject_state("INTEGRITY", q.validate_restore, sample, "0"*64, evidence)
     # Một mã mới vẫn hợp lệ trên lưới nhưng không phải mã đã chốt.
     changed = replace(sample, codes=(0, -2, 3))
-    _reject("INTEGRITY", q.validate_restore, changed, digest, evidence)
-    _reject("INTEGRITY", q.validate_restore, changed, digest,
-            replace(evidence, last_codes=changed.codes))
-    _reject("TYPE", q.validate_restore, replace(sample, sequence=True), digest, evidence)
+    _reject_state("INTEGRITY", q.validate_restore, changed, digest, evidence)
+    _reject_state("INTEGRITY", q.validate_restore, changed, digest,
+                  replace(evidence, last_codes=changed.codes))
+    _reject_state("TYPE", q.validate_restore, replace(sample, sequence=True), digest, evidence)
     assert sample == _restore_fixture()[0]
 
 
@@ -458,36 +591,91 @@ def _balanced(t):
             and t["unique"] == t["generated"] - t["duplicates"])
 
 
-def _series(vectors, counts, case, *, seed=None, inject=None):
+def _series(vectors, counts, case, *, seed=None, inject=None, progress=None):
     seen = set()
+    if progress is None:
+        progress = {}
     counts.update(dict.fromkeys(_TOTALS, 0))
     try:
         for i, vector in enumerate(vectors):
+            progress["current"] = dict(index=i, stage="input")
             counts["generated"] += 1
             if vector in seen:
                 counts["duplicates"] += 1
             seen.add(vector)
             options = inject.get(i, {}) if inject else {}
-            _check(*vector, case, counts=counts, seed=seed, index=i, **options)
+            _check(*vector, case, counts=counts, seed=seed, index=i,
+                   progress=progress, **options)
+            progress["current"] = dict(index=i+1, stage="generate")
     finally:
         counts["unique"] = len(seen)
 
 
-def test_q08_deterministic_vectors(capsys):
+def _run_vectors(vectors, capsys, *, total=4096, inject=None, write=print, case="Q08"):
     counts = Counter()
-    complete = False
+    progress = {"current": dict(index=0, stage="generate")}
+    primary = None
     try:
-        _series(_vectors(), counts, "Q08", seed=SEED)
+        _series(vectors, counts, case, seed=SEED, inject=inject, progress=progress)
         assert _balanced(counts)
         assert all(counts[k] == 0 for k in ("oracle_error", "rejected", "precheck_error",
                                             "mismatched", "comparison_error", "postcheck_failed"))
-        assert counts["generated"] == counts["valid"] == 4096
-        assert counts["comparison_attempted"] == counts["matched"] == counts["passed"] == 4096
-        complete = True
+        assert counts["generated"] == counts["valid"] == total
+        assert counts["comparison_attempted"] == counts["matched"] == counts["passed"] == total
+    except BaseException as exc:
+        # Bao gồm KeyboardInterrupt. Không biến ngắt thành lỗi thuật toán.
+        primary = exc
+        raise
     finally:
-        with capsys.disabled():
-            print("Q08", sys.version, "seed", SEED, dict(counts),
-                  "balanced", _balanced(counts), "complete" if complete else "INCOMPLETE")
+        record = dict(case=case, python=sys.version, seed=SEED, counts=dict(counts),
+                      balanced=_balanced(counts), status="complete" if primary is None else "INCOMPLETE")
+        if primary is not None:
+            current = progress["current"]
+            record["progress"] = dict(current, missing=_missing(current))
+            primary.q32_partial = record
+        _emit(capsys, record, primary=primary, write=write)
+
+
+def test_q08_deterministic_vectors(capsys):
+    _run_vectors(_vectors(), capsys)
+
+
+@pytest.mark.parametrize("fault", ["log", "mismatch", "interrupt", "interrupt_log"])
+def test_q08_evidence_failure(capsys, fault):
+    # Dữ liệu và lỗi dựng riêng. Không gửi tín hiệu và không đóng stdout.
+    pipe = BrokenPipeError("Q08")
+    writer = Mock(side_effect=None if fault == "interrupt" else pipe)
+    vectors = [(ZERO, LIMIT, 2), _VECTOR]
+    case = "Q08-report-unit"
+    if fault == "log":
+        with pytest.raises(AssertionError, match="INCOMPLETE") as err:
+            _run_vectors(vectors, capsys, total=2, write=writer, case=case)
+        assert err.value.__cause__ is pipe and err.value.args[1]["status"] == "INCOMPLETE"
+    else:
+        interrupt = KeyboardInterrupt("Q08")
+        mismatch = fault == "mismatch"
+        source = _alter(codes=(2, -2, 3)) if mismatch else Mock(side_effect=interrupt)
+        with pytest.raises(_Failure if mismatch else KeyboardInterrupt) as err:
+            _run_vectors(vectors, capsys, total=2, inject={1: dict(source=source)},
+                         write=writer, case=case)
+        primary = err.value
+        partial = primary.q32_partial
+        assert partial["case"] == case and partial["status"] == "INCOMPLETE"
+        assert partial["progress"]["index"] == 1 and partial["counts"]["passed"] == 1
+        assert partial["counts"]["generated"] == 2
+        if mismatch:
+            assert (primary.info["reason"], primary.info["axis"]) == ("CODE_MISMATCH", "yaw")
+            assert partial["progress"]["stage"] == "compare"
+            assert type(primary.__cause__) is AssertionError
+        else:
+            assert primary is interrupt and not partial["balanced"]
+            assert partial["progress"]["stage"] == "project"
+            assert "actual" in partial["progress"]["missing"]
+        if fault != "interrupt":
+            assert primary.q32_output_error == "BrokenPipeError"
+        assert writer.call_args.args[0] is partial
+    writer.assert_called_once()
+    _STATS.get()["caught_" + fault] += 1
 
 
 def test_q08_fixed_edges():
@@ -543,6 +731,7 @@ def test_q08_first_failure(index, options, stage, reason, axis, key):
     assert (info["stage"], info["reason"], info["axis"]) == (stage, reason, axis)
     if stage == "oracle":
         assert info["expected"] == ((2, -2) if reason == "ORACLE_SHAPE" else None)
+        assert "actual" in info["missing"] and "codes" in info["missing"]
     else:
         assert info["expected"] == _GOOD
     if key == "mismatched":
@@ -641,14 +830,14 @@ def test_q09_oracle_sensitivity(name, wrong, near):
 
 def test_q09_stale_restore():
     sample, digest, evidence = _restore_fixture()
-    assert q.validate_restore(sample, digest, evidence) == sample
+    assert _restored(sample, digest, evidence) == sample
     _STATS.get()["restore_control"] += 1
     old = replace(sample, sequence=8, decision_ns=DT-1)
-    _reject("WATERMARK", q.validate_restore, old, q.sample_digest(old), evidence)
+    _reject_state("WATERMARK", q.validate_restore, old, q.sample_digest(old), evidence)
     # Cô lập watermark. Thời điểm, mã và cả hai digest đều khớp bản số 8.
     stale = replace(sample, sequence=8)
     old_digest = _fixture_digest(8)
     assert q.sample_digest(stale) == old_digest != digest
-    _reject("WATERMARK", q.validate_restore, stale, old_digest,
-            replace(evidence, expected_digest=old_digest))
+    _reject_state("WATERMARK", q.validate_restore, stale, old_digest,
+                  replace(evidence, expected_digest=old_digest))
     assert sample == _restore_fixture()[0]
