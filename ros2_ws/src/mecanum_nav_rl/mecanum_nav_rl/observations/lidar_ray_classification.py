@@ -3,7 +3,15 @@
 from bisect import bisect_right
 from dataclasses import dataclass
 from enum import Enum
+from fractions import Fraction
 import math
+
+
+class AngleRule(Enum):
+    # Lưới đều một vòng, hoặc một vòng có lặp lại tia đầu ở cuối.
+    FULL_TURN = "full_turn_v1"
+    # Góc đo binary64, không làm tròn sang lưới danh định.
+    MEASURED = "measured_binary64_v1"
 
 
 class Ray(Enum):
@@ -46,6 +54,7 @@ class ScanProfile:
     limits: HealthLimits | None
     allow_above_max: bool
     generation: int
+    angle_rule: AngleRule
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +123,8 @@ def _validate(scan, profile, now_ns):
             or not _finite(profile.angle_tolerance) or profile.angle_tolerance < 0
             or (profile.limits is not None and type(profile.limits) is not HealthLimits)):
         raise ValueError("Profile không hợp lệ")
+    if type(profile.angle_rule) is not AngleRule:
+        raise ValueError("Thiếu quy tắc góc")
     g, pin = scan.geometry, profile.geometry
     tol = profile.angle_tolerance
     for geom in (g, pin):
@@ -132,10 +143,24 @@ def _validate(scan, profile, now_ns):
             or abs(g.first - pin.first) > tol or abs(g.last - pin.last) > tol
             or abs(g.increment - pin.increment) > tol):
         raise ValueError("Không khớp hình học đã chốt")
-    if profile.source == "B2_GENERIC_2D_V1" and (
-            (g.count, g.minimum, g.maximum) != (500, 0.10, 8.0)
-            or g.increment < 0 or profile.allow_above_max):
-        raise ValueError("Sai cấu hình B2")
+    if not -math.pi <= g.first <= math.pi or not -math.pi <= pin.first <= math.pi:
+        raise ValueError("Góc đầu ngoài miền profile")
+    periods = (g.count, g.count - 1) if profile.inclusive else (g.count,)
+    nominal = any(abs(g.increment) == math.tau / m for m in periods)
+    if profile.angle_rule is AngleRule.FULL_TURN:
+        if g.first != pin.first or g.increment != pin.increment or not nominal:
+            raise ValueError("Sai lưới góc danh định")
+    elif nominal or any(abs(pin.increment) == math.tau / m for m in periods):
+        raise ValueError("Lưới đủ vòng phải dùng quy tắc danh định")
+    if profile.source == "B2_GENERIC_2D_V1":
+        # B2 chỉ hỗ trợ lưới đủ vòng. Tâm lệch nửa bước hoặc bắt đầu tại −π.
+        if (profile.angle_rule is not AngleRule.FULL_TURN
+                or g.first not in (-math.pi, -math.pi + g.increment / 2)
+                or (g.first != -math.pi and g.increment != math.tau / g.count)):
+            raise ValueError("Sai trường nhìn B2")
+        if ((g.count, g.minimum, g.maximum) != (500, 0.10, 8.0)
+                or g.increment < 0 or profile.allow_above_max):
+            raise ValueError("Sai cấu hình B2")
 
 
 # Nửa khoảng [trái, phải), góc +π cùng sector với −π.
@@ -145,6 +170,27 @@ _EDGES = tuple(math.radians(deg) for deg in range(-175, 180, 5))
 def _sector(angle):
     a = math.remainder(angle, math.tau)
     return bisect_right(_EDGES, -math.pi if a == math.pi else a)
+
+
+def _scan_sectors(g, rule):
+    if rule is AngleRule.MEASURED:
+        for i in range(g.count):
+            yield _sector(g.first + i * g.increment)
+        return
+
+    # Đơn vị là vòng tính từ −π. Khôi phục bước góc đã kiểm tra, không
+    # tính lại từng góc bằng phép cộng float và không dịch biên theo ε.
+    n = g.count if abs(g.increment) == math.tau / g.count else g.count - 1
+    step = Fraction(1 if g.increment > 0 else -1, n)
+    if g.increment < 0 and g.first == -math.pi + (g.count - 1) * -g.increment:
+        origin = -(g.count - 1) * step
+    else:
+        # Giữ dấu phần lệch dù góc đầu chỉ cách biên một số float kề.
+        degrees = 5 * round(math.degrees(g.first) / 5)
+        offset = Fraction(g.first) - Fraction(math.radians(degrees))
+        origin = Fraction(degrees + 180, 360) + offset / Fraction(math.tau)
+    for i in range(g.count):
+        yield math.floor(72 * ((origin + i * step) % 1))
 
 
 def _ratios(classes):
@@ -161,9 +207,8 @@ def classify_scan(scan: Scan, profile: ScanProfile, *, now_ns: int) -> ScanResul
     bins = [[] for _ in range(72)]
     minima = [g.maximum] * 72
     above_max = False
-    for index, value in enumerate(scan.ranges):
+    for sector, value in zip(_scan_sectors(g, profile.angle_rule), scan.ranges, strict=True):
         kind, distance = classify_ray(value, g.minimum, g.maximum)
-        sector = _sector(g.first + index * g.increment)
         bins[sector].append(kind)
         minima[sector] = min(minima[sector], distance)
         classes.append(kind)
