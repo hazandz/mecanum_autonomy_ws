@@ -1,6 +1,7 @@
 """Q01–Q09 chỉ kiểm thư viện Q32 thuần. Không dùng đồng hồ hoặc dữ liệu ROS."""
 
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import FrozenInstanceError, replace
 from hashlib import sha256
 import math
@@ -8,6 +9,7 @@ from pathlib import Path
 import random
 import struct
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -29,45 +31,160 @@ def _axis(i, value, zero=0):
     return tuple(value if j == i else zero for j in range(3))
 
 
+AXES = ("x", "y", "yaw")
+_STATS = ContextVar("q32_test_counts")
+
+
+@pytest.fixture(autouse=True)
+def _report(request, capsys):
+    """Chỉ đếm trong một test. Kết luận đạt/trượt thuộc pytest."""
+    stats = Counter()
+    token = _STATS.set(stats)
+    try:
+        yield
+    finally:
+        _STATS.reset(token)
+        if stats:
+            with capsys.disabled():
+                print(request.node.name, dict(stats))
+
+
 def _reject(reason, function, *args):
     with pytest.raises(q.Rejected) as exc:
         function(*args)
     assert exc.value.reason == reason
+    _STATS.get()["rejected_" + reason] += 1
 
 
-def _encoded(action, case):
-    expected = oracle.encode(action)
-    actual = q.encode_action(action)
-    oracle.compare(actual, expected, case=case, inputs=action)
-    return actual
+class _Failure(AssertionError):
+    def __init__(self, context, reason, axis="vector", **details):
+        near = None
+        z, d = context.get("actual"), context.get("d")
+        if axis in AXES and d is not None and type(z) is tuple and len(z) == 3:
+            i = AXES.index(axis)
+            if type(z[i]) is int and z[i] != d[i]:
+                near = z[i] + (1 if d[i] > z[i] else -1)
+        self.info = dict(context, reason=reason, axis=axis, neighbor=near, **details)
+        super().__init__(self.info)
 
 
-def _check(c, d, n, case):
-    expected = oracle.project(c, d, n)
-    try:
-        p = q.project_codes(c, d, n)
-        payload = q.pack_codes(p.codes)
-        actual = q.unpack_payload(payload)
-    except q.Rejected as err:
-        raise AssertionError(
-            f"{case=} {c=} {d=} {n=} {expected=} actual=REJECTED "
-            f"reason={err.reason} axis=vector neighbor=None"
-        ) from err
-    oracle.compare(actual, expected, case=case, inputs=(c, d, n), target=d)
-    assert p.codes == actual and p.elapsed_ns == n
+def _postcheck(ctx, p, payload):
+    """Kiểm theo thứ tự cố định để chỉ ra lỗi đầu tiên sau so mã."""
+    c, d, n, actual = ctx["c"], ctx["d"], ctx["n"], ctx["actual"]
+    if type(p.codes) is not tuple or len(p.codes) != 3:
+        raise _Failure(ctx, "ROUND_TRIP")
+    for axis, before, after in zip(AXES, p.codes, actual):
+        if type(before) is not int or before != after:
+            raise _Failure(ctx, "ROUND_TRIP", axis, want=before, got=after)
+    if type(p.elapsed_ns) is not int or p.elapsed_ns != n:
+        raise _Failure(ctx, "ELAPSED_NS", want=n, got=p.elapsed_ns)
+    if type(p.budget) is not tuple or len(p.budget) != 3:
+        raise _Failure(ctx, "BUDGET_SHAPE", got=p.budget)
+    scaled = n * 2**32
+    # Theo ACR §19, A = 1/h. Kiểm hai biên của phép lấy phần nguyên.
+    factors = (2 * 10**9, 2 * 10**9, 10**9)
+    for axis, m, factor in zip(AXES, p.budget, factors):
+        if type(m) is not int or m < 0 or not m * factor <= scaled < (m + 1) * factor:
+            raise _Failure(ctx, "BUDGET", axis, got=m, want=scaled // factor,
+                           factor=factor, scaled=scaled)
+    for axis, value, z in zip(AXES, payload, actual):
+        want = struct.pack(">d", z / 2**32)
+        if type(value) is not float or struct.pack(">d", value) != want:
+            raise _Failure(ctx, "PAYLOAD_BITS", axis, want=want.hex(), got=value)
     for i, z in enumerate(actual):
-        assert payload[i].as_integer_ratio()[0] * (1 << 32) == (
-            z * payload[i].as_integer_ratio()[1])
-        assert min(c[i], d[i]) <= z <= max(c[i], d[i])
-        factor = (2, 2, 1)[i] * 10**9
-        assert abs(z - c[i]) * factor <= n * 2**32
+        if not min(c[i], d[i]) <= z <= max(c[i], d[i]):
+            raise _Failure(ctx, "INTERVAL", AXES[i], got=z, endpoints=(c[i], d[i]))
+    for i, z in enumerate(actual):
+        used = abs(z - c[i]) * factors[i]
+        if used > scaled:
+            raise _Failure(ctx, "ACCELERATION", AXES[i], used=used, limit=scaled)
+    for i, z in enumerate(actual):
         if z != d[i]:
             near = z + (1 if d[i] > z else -1)
-            assert abs(near - c[i]) * factor > n * 2**32
-    return p
+            needed = abs(near - c[i]) * factors[i]
+            if needed <= scaled:
+                raise _Failure(ctx, "NEIGHBOR", AXES[i], needed=needed, limit=scaled)
 
 
-def test_q01_filter_and_source():
+def _compare(ctx, inputs, counts, compare):
+    """Điểm so chung cho action và phép chiếu, kể cả dữ liệu cố ý sai."""
+    ctx["stage"] = "compare"
+    counts["comparison_attempted"] += 1
+    try:
+        compare(ctx["actual"], ctx["expected"], case=ctx["case"],
+                inputs=inputs, target=ctx["d"])
+    except AssertionError as exc:
+        reason = str(exc).partition(" ")[0]
+        if reason not in ("SHAPE", "CODE_MISMATCH"):
+            raise
+        axis = next((a for a in AXES if f"axis='{a}'" in str(exc)), "vector")
+        counts["mismatched"] += 1
+        raise _Failure(ctx, reason, axis, exception=type(exc).__name__) from exc
+    counts["matched"] += 1
+
+
+def _evaluate(inputs, case, *, encode, source, reference, compare=oracle.compare,
+              counts=None, seed=None, index=None):
+    if counts is None:
+        counts = _STATS.get()
+    c, d, n = (None, None, None) if encode else inputs
+    ctx = dict(case=case, seed=seed, index=index, c=c, d=d, n=n,
+               action=inputs if encode else None, expected=None, codes=None,
+               actual=None, payload_bits=None, stage="oracle")
+    try:
+        if encode:
+            ctx["action_bits"] = struct.pack(">ddd", *inputs).hex()
+        args = (inputs,) if encode else inputs
+        expected = ctx["expected"] = reference(*args)
+        if (type(expected) is not tuple or len(expected) != 3
+                or any(type(z) is not int for z in expected)):
+            raise ValueError("ORACLE_SHAPE")
+        counts["valid"] += 1
+        if encode:
+            ctx["stage"] = "encode"
+            result = ctx["actual"] = source(*args)
+        else:
+            ctx["stage"] = "project"
+            result = source(*args)
+            ctx["codes"] = result.codes
+            ctx["stage"] = "pack"
+            payload = q.pack_codes(result.codes)
+            ctx["payload_bits"] = struct.pack(">ddd", *payload).hex()
+            ctx["stage"] = "unpack"
+            ctx["actual"] = q.unpack_payload(payload)
+        _compare(ctx, inputs, counts, compare)
+        if not encode:
+            ctx["stage"] = "postcheck"
+            _postcheck(ctx, result, payload)
+    except _Failure:
+        if ctx["stage"] == "postcheck":
+            counts["postcheck_failed"] += 1
+        raise
+    except Exception as exc:
+        key = {"oracle": "oracle_error", "compare": "comparison_error",
+               "postcheck": "postcheck_failed"}.get(ctx["stage"])
+        if key is None:
+            key = "rejected" if isinstance(exc, q.Rejected) else "precheck_error"
+        counts[key] += 1
+        reason = exc.reason if isinstance(exc, q.Rejected) else str(exc)
+        raise _Failure(ctx, reason, exception=type(exc).__name__) from exc
+    counts["passed"] += 1
+    return result
+
+
+def _encoded(action, case, *, source=q.encode_action, **options):
+    return _evaluate(action, case, encode=True, source=source,
+                     reference=oracle.encode, **options)
+
+
+def _check(c, d, n, case, *, source=q.project_codes, reference=oracle.project, **options):
+    return _evaluate((c, d, n), case, encode=False, source=source,
+                     reference=reference, **options)
+
+
+def test_q01_filter_and_source(capsys):
+    with capsys.disabled():
+        print("Q01", sys.executable, sys.version, pytest.__version__, q.__file__, oracle.__file__)
     package = Path(__file__).resolve().parents[1]
     assert Path(q.__file__).resolve() == (
         package / "mecanum_nav_rl/safety/s2a_motion_limiter.py")
@@ -110,6 +227,7 @@ def test_q02_inward_ties():
                 ):
                     codes = _encoded(_axis(i, value, 0.0), "Q02")
                     assert codes == _axis(i, sign * magnitude)
+    assert _STATS.get()["passed"] == 36
 
 
 def test_q03_binary64_transport():
@@ -124,6 +242,7 @@ def test_q03_binary64_transport():
                 expected = _axis(i, (sign * k) / 2**32, 0.0)
                 assert struct.pack(">ddd", *payload) == struct.pack(">ddd", *expected)
                 assert q.unpack_payload(payload) == codes
+                _STATS.get()["round_trip"] += 1
             _reject("RANGE", q.pack_codes, _axis(i, sign * (bound + 1)))
             _reject("GRID", q.unpack_payload, _axis(i, sign * 2.0**-33, 0.0))
             adjacent = math.nextafter(sign * 2.0**-32, 0.0)
@@ -139,6 +258,17 @@ def test_q03_binary64_transport():
     _reject("GRID", q.unpack_payload, struct.unpack(">ddd", raw))
 
 
+def _flipped_codes():
+    raw = bytearray(struct.pack(">ddd", *q.pack_codes((1, -2, 3))))
+    raw[0] ^= 0x80
+    return q.unpack_payload(struct.unpack(">ddd", raw))
+
+
+def test_q03_valid_bit_change():
+    assert _flipped_codes() == (-1, -2, 3)
+    _STATS.get()["valid_bit_change"] += 1
+
+
 def test_q04_ns_and_width():
     for bad in (-1, 0, MAX_NS + 1):
         _reject("TIME", q.project_codes, ZERO, LIMIT, bad)
@@ -146,7 +276,9 @@ def test_q04_ns_and_width():
         _reject("TYPE", q.project_codes, ZERO, LIMIT, bad)
     assert _check(ZERO, LIMIT, 1, "Q04").budget == (2, 2, 4)
     assert _check(ZERO, LIMIT, DT, "Q04").budget == (42_949_672, 42_949_672, 85_899_345)
-    for n in (2, 23_259_951, 2**31 - 1, 2**31, MAX_NS):
+    assert _check(ZERO, LIMIT, MAX_NS, "Q04").budget == (
+        19_807_040_628_566_084_396, 19_807_040_628_566_084_396, 39_614_081_257_132_168_792)
+    for n in (2, 23_259_951, 2**31 - 1, 2**31):
         _check(ZERO, LIMIT, n, "Q04")
     for center in (DT, 1_000_000_000, 800_000_000, 1_600_000_000):
         for n in (center - 1, center, center + 1):
@@ -157,6 +289,24 @@ def test_q04_ns_and_width():
         _reject("TIME", q.propose_sample, prev, KEY, t, LIMIT)
     _reject("TYPE", q.propose_sample, prev, KEY, True, LIMIT)
     _reject("TIME", q.propose_sample, replace(prev, decision_ns=-1), KEY, 2, LIMIT)
+
+
+@pytest.mark.parametrize("axis", range(3))
+@pytest.mark.parametrize("n", (1, MAX_NS))
+def test_q04_budget_diagnostic(axis, n):
+    p = _check(ZERO, LIMIT, n, "Q04-control")
+    values = list(p.budget)
+    values[axis] = MAX_NS if n == MAX_NS else values[axis] + 1
+    counts = Counter()
+    with pytest.raises(_Failure) as err:
+        _check(ZERO, LIMIT, n, "Q04-fault", counts=counts,
+               source=_alter(budget=tuple(values)))
+    info = err.value.info
+    assert (info["stage"], info["reason"], info["axis"]) == ("postcheck", "BUDGET", AXES[axis])
+    assert info["expected"] == info["actual"] == p.codes
+    assert (info["want"], info["got"]) == (p.budget[axis], values[axis])
+    assert counts == Counter(valid=1, comparison_attempted=1, matched=1, postcheck_failed=1)
+    _STATS.get()["caught_budget"] += 1
 
 
 def test_q05_projection():
@@ -201,12 +351,19 @@ def test_q06_decision_series():
     assert split.codes != _check(ZERO, LIMIT, 7, "Q06").codes
 
 
-def _restore_fixture():
+def _fixture_digest(sequence):
     # Mốc tin cậy tính từ dữ liệu cố định độc lập với hàm sample_digest.
     raw = (b'["mecanum.local_training/v2","S2A_Q32_NEAREST_INWARD_V1",'
            b'"B2_LOCAL_TRAINING_S2A_G1_V1","' + b'a'*64 +
            b'",7,"session-A","boot-A","steady","seg-A",3,9,20000000,1,-2,3]')
-    digest = sha256(raw).hexdigest()
+    assert sequence in (8, 9)
+    if sequence == 8:
+        raw = raw.replace(b',3,9,20000000,', b',3,8,20000000,')
+    return sha256(raw).hexdigest()
+
+
+def _restore_fixture():
+    digest = _fixture_digest(9)
     evidence = q.RestoreEvidence(
         KEY, 9, DT, (1, -2, 3), digest, DT + 1,
         pending=False, closed=False, revoked=False, reset=False, restarted=False)
@@ -222,7 +379,19 @@ def test_q07_restore():
         restored.sequence = 11
     proposal = q.propose_sample(restored, KEY, DT + 2, LIMIT)
     assert proposal == q.propose_sample(sample, KEY, DT + 2, LIMIT)
-    assert proposal.projection.codes == oracle.project((1, -2, 3), LIMIT, 2)
+    assert proposal.projection.codes == oracle.project((1, -2, 3), LIMIT, 2) == (5, 2, 11)
+    _STATS.get()["restore_continuation"] += 1
+    for now in (DT, MAX_NS):
+        assert q.validate_restore(sample, digest, replace(evidence, now_ns=now)) == sample
+        _STATS.get()["restore_time"] += 1
+    wrong = "0" * 64
+    assert wrong != digest
+    _reject("INTEGRITY", q.validate_restore, sample, wrong,
+            replace(evidence, expected_digest=wrong))
+    flipped = replace(sample, codes=_flipped_codes())
+    assert flipped.codes == (-1, -2, 3)
+    _reject("INTEGRITY", q.validate_restore, flipped, digest,
+            replace(evidence, last_codes=flipped.codes))
     _reject("RECORD", q.propose_sample, proposal, KEY, DT+3, ZERO)
     _reject("ANCHOR", q.propose_sample, replace(sample, sequence=0), KEY, DT+3, ZERO)
     _reject("COUNTER", q.propose_sample, replace(sample, sequence=2**64-1), KEY, DT+3, ZERO)
@@ -241,6 +410,7 @@ def test_q07_restore():
     for field, value, reason in (
         ("watermark", None, "TYPE"), ("watermark", True, "TYPE"),
         ("watermark", 10, "WATERMARK"), ("last_ns", DT-1, "TIME"),
+        ("now_ns", -1, "TIME"), ("now_ns", MAX_NS+1, "TIME"), ("now_ns", True, "TYPE"),
         ("now_ns", DT-1, "TIME"), ("last_codes", (2, -2, 3), "INTEGRITY"),
         ("expected_digest", "0"*64, "INTEGRITY"), ("pending", 0, "INACTIVE"),
     ):
@@ -275,41 +445,210 @@ def _vectors():
         yield tuple(c), tuple(d), n
 
 
-def test_q08_deterministic_vectors(capsys):
-    counts = Counter(generated=0, valid=0, rejected=0, duplicates=0, compared=0)
+_TOTALS = ("generated", "duplicates", "valid", "oracle_error", "rejected",
+           "precheck_error", "comparison_attempted", "matched", "mismatched",
+           "comparison_error", "postcheck_failed", "passed")
+
+
+def _balanced(t):
+    return (t["generated"] == t["valid"] + t["oracle_error"]
+            and t["valid"] == t["rejected"] + t["precheck_error"] + t["comparison_attempted"]
+            and t["comparison_attempted"] == t["matched"] + t["mismatched"] + t["comparison_error"]
+            and t["matched"] == t["passed"] + t["postcheck_failed"]
+            and t["unique"] == t["generated"] - t["duplicates"])
+
+
+def _series(vectors, counts, case, *, seed=None, inject=None):
     seen = set()
+    counts.update(dict.fromkeys(_TOTALS, 0))
     try:
-        for i, vector in enumerate(_vectors()):
+        for i, vector in enumerate(vectors):
             counts["generated"] += 1
             if vector in seen:
                 counts["duplicates"] += 1
             seen.add(vector)
-            c, d, n = vector
-            counts["valid"] += 1
-            try:
-                _check(c, d, n, ("Q08", SEED, i))
-            except AssertionError as exc:
-                if isinstance(exc.__cause__, q.Rejected):
-                    counts["rejected"] += 1
-                raise
-            counts["compared"] += 1
+            options = inject.get(i, {}) if inject else {}
+            _check(*vector, case, counts=counts, seed=seed, index=i, **options)
+    finally:
+        counts["unique"] = len(seen)
+
+
+def test_q08_deterministic_vectors(capsys):
+    counts = Counter()
+    complete = False
+    try:
+        _series(_vectors(), counts, "Q08", seed=SEED)
+        assert _balanced(counts)
+        assert all(counts[k] == 0 for k in ("oracle_error", "rejected", "precheck_error",
+                                            "mismatched", "comparison_error", "postcheck_failed"))
+        assert counts["generated"] == counts["valid"] == 4096
+        assert counts["comparison_attempted"] == counts["matched"] == counts["passed"] == 4096
+        complete = True
     finally:
         with capsys.disabled():
-            print("Q08", sys.version, "seed", SEED, dict(counts))
-    assert counts["generated"] == counts["valid"] == counts["compared"] == 4096
-    assert counts["rejected"] == 0
+            print("Q08", sys.version, "seed", SEED, dict(counts),
+                  "balanced", _balanced(counts), "complete" if complete else "INCOMPLETE")
 
 
-def test_q09_oracle_sensitivity():
-    desired = (100, -70, 300)
-    good = oracle.project(ZERO, desired, 1)
-    assert good == (2, -2, 4)
-    for wrong in ((3, -2, 4), (1, -2, 4), (-2, 2, 4)):
-        with pytest.raises(AssertionError, match="CODE_MISMATCH"):
-            oracle.compare(wrong, good, case="Q09", inputs=(ZERO, desired, 1), target=desired)
-    tie = (2.0**-31, 0.0, 0.0)
-    with pytest.raises(AssertionError, match="CODE_MISMATCH"):
-        oracle.compare((1, 0, 0), oracle.encode(tie), case="Q09", inputs=tie)
-    sample, _, evidence = _restore_fixture()
+def test_q08_fixed_edges():
+    negative = tuple(-x for x in LIMIT)
+    inner = (1000, -2000, 3000)
+    pairs = ((LIMIT, negative), (negative, LIMIT), (inner, tuple(-x for x in inner)))
+    for i, (c, d) in enumerate(pairs):
+        for n in (1, 128):
+            p = _check(c, d, n, "Q08-fixed", index=2*i + int(n == 128))
+            if n == 1 and i < 2:
+                nominal = (1_073_741_822, 858_993_457, 3_435_973_832)
+                assert p.codes == tuple((1 - 2*i) * k for k in nominal)
+    assert _STATS.get()["passed"] == 6
+
+
+_DESIRED = (100, -70, 300)
+_VECTOR = (ZERO, _DESIRED, 1)
+_GOOD = (2, -2, 4)
+
+
+def _alter(**changes):
+    # Chỉ thay dữ liệu đầu ra của phép chiếu, giữ nguyên đường truyền.
+    def project(c, d, n):
+        return replace(q.project_codes(c, d, n), **changes)
+    return project
+
+
+@pytest.mark.parametrize("index,options,stage,reason,axis,key", [
+    (0, dict(source=_alter(codes=(3, -2, 4))), "compare", "CODE_MISMATCH", "x", "mismatched"),
+    (3, dict(source=_alter(codes=(2, -2, 3))), "compare", "CODE_MISMATCH", "yaw", "mismatched"),
+    (3, dict(reference=Mock(side_effect=ValueError("INPUT"))), "oracle", "INPUT",
+     "vector", "oracle_error"),
+    (3, dict(reference=Mock(return_value=(2, -2))), "oracle", "ORACLE_SHAPE",
+     "vector", "oracle_error"),
+    (3, dict(source=Mock(side_effect=q.Rejected("RANGE"))), "project", "RANGE",
+     "vector", "rejected"),
+    (3, dict(source=Mock(side_effect=RuntimeError("SOURCE"))), "project", "SOURCE",
+     "vector", "precheck_error"),
+    (3, dict(compare=Mock(side_effect=RuntimeError("COMPARE"))), "compare", "COMPARE",
+     "vector", "comparison_error"),
+    (3, dict(source=_alter(elapsed_ns=2)), "postcheck", "ELAPSED_NS",
+     "vector", "postcheck_failed"),
+])
+def test_q08_first_failure(index, options, stage, reason, axis, key):
+    counts = Counter()
+    vectors = [(ZERO, _DESIRED, n) for n in (2, 3, 4)]
+    vectors = vectors[:index] + [_VECTOR, (ZERO, LIMIT, 5)]
+    with pytest.raises(_Failure) as err:
+        _series(vectors, counts, "Q08-fault", seed=SEED, inject={index: options})
+    info = err.value.info
+    assert (info["seed"], info["index"], info["case"]) == (SEED, index, "Q08-fault")
+    assert (info["c"], info["d"], info["n"]) == _VECTOR
+    assert (info["stage"], info["reason"], info["axis"]) == (stage, reason, axis)
+    if stage == "oracle":
+        assert info["expected"] == ((2, -2) if reason == "ORACLE_SHAPE" else None)
+    else:
+        assert info["expected"] == _GOOD
+    if key == "mismatched":
+        assert info["actual"] == ((3, -2, 4) if index == 0 else (2, -2, 3))
+        assert info["neighbor"] == 4
+    elif key == "postcheck_failed":
+        assert (info["want"], info["got"], info["actual"]) == (1, 2, _GOOD)
+    else:
+        assert info["actual"] == (_GOOD if stage == "compare" else None)
+    expected = Counter(generated=index+1, unique=index+1, valid=index+(stage != "oracle"),
+                       comparison_attempted=index+(stage in ("compare", "postcheck")),
+                       matched=index+(stage == "postcheck"), passed=index)
+    expected[key] += 1
+    assert counts == expected and _balanced(counts)
+    _STATS.get()["caught_" + key] += 1
+
+
+def test_q08_duplicate_is_checked():
+    counts = _STATS.get()
+    _series([_VECTOR, (ZERO, LIMIT, 2), (LIMIT, ZERO, 1), _VECTOR], counts, "Q08-repeat")
+    assert _balanced(counts)
+    assert counts["passed"] == counts["generated"] == 4
+    assert counts["duplicates"] == 1 and counts["unique"] == 3
+
+
+@pytest.mark.parametrize("reason,x,near", [
+    ("ROUND_TRIP", 2, 3), ("PAYLOAD_BITS", 2, 3), ("INTERVAL", -1, 0),
+    ("ACCELERATION", 3, 4), ("NEIGHBOR", 1, 2),
+])
+def test_q08_postcheck_diagnostics(reason, x, near):
+    # Các vi phạm này thường bị chặn sớm hơn. Chỉ kiểm riêng hậu điều kiện.
+    actual = (x, -2, 4)
+    codes = (1, -2, 4) if reason == "ROUND_TRIP" else actual
+    payload = q.pack_codes((0, -2, 4) if reason == "PAYLOAD_BITS" else actual)
+    ctx = dict(stage="postcheck", case="Q08-unit", seed=SEED, index=0,
+               c=ZERO, d=_DESIRED, n=1, codes=codes, expected=_GOOD, actual=actual,
+               payload_bits=struct.pack(">ddd", *payload).hex())
+    with pytest.raises(_Failure) as err:
+        _postcheck(ctx, q.Projection(codes, (2, 2, 4), 1), payload)
+    info = err.value.info
+    assert ctx.items() <= info.items()
+    if reason in ("ROUND_TRIP", "PAYLOAD_BITS"):
+        assert info["want"] != info["got"]
+    assert (info["reason"], info["axis"], info["neighbor"]) == (reason, "x", near)
+    if reason == "ACCELERATION":
+        assert info["used"] > info["limit"]
+    if reason == "NEIGHBOR":
+        assert info["needed"] <= info["limit"]
+    _STATS.get()[reason] += 1
+
+
+def test_q08_shape_diagnostic():
+    counts = _STATS.get()
+    with pytest.raises(_Failure) as err:
+        _encoded((0.0,)*3, "Q08-shape", source=lambda action: (0, 0))
+    info = err.value.info
+    assert (info["stage"], info["reason"], info["axis"]) == ("compare", "SHAPE", "vector")
+    assert info["expected"] == ZERO and info["actual"] == (0, 0)
+    assert counts["mismatched"] == counts["comparison_attempted"] == 1
+    counts["caught_shape"] += 1
+
+
+@pytest.mark.parametrize("name,wrong,near", [
+    ("over", (3, -2, 4), 4), ("short", (1, -2, 4), 2),
+    ("swap", (-2, 2, 4), -1), ("tie", (1, 0, 0), None),
+])
+def test_q09_oracle_sensitivity(name, wrong, near):
+    case = "Q09-" + name
+    if name == "tie":
+        inputs = (2.0**-31, 0.0, 0.0)
+        check, args, good, target = _encoded, (inputs,), ZERO, None
+        source = Mock(return_value=wrong)
+        assert _encoded(inputs, case) == good
+    else:
+        inputs = args = _VECTOR
+        check, good, target = _check, _GOOD, _DESIRED
+        source = Mock(wraps=_alter(codes=wrong))
+        assert _check(*args, case).codes == good
+
+    # Ghi cả hai đối số thực sự đến bộ so. Chỉ O được quyền kết luận sai mã.
+    spy = Mock(wraps=oracle.compare)
+    negative = Counter()
+    with pytest.raises(_Failure) as err:
+        check(*args, case, source=source, compare=spy, counts=negative)
+    source.assert_called_once_with(*args)
+    spy.assert_called_once_with(wrong, good, case=case, inputs=inputs, target=target)
+    cause = err.value.__cause__
+    assert type(cause) is AssertionError and str(cause).startswith("CODE_MISMATCH ")
+    info = err.value.info
+    assert (info["stage"], info["reason"], info["axis"]) == ("compare", "CODE_MISMATCH", "x")
+    assert (info["actual"], info["expected"], info["neighbor"]) == (wrong, good, near)
+    assert negative == Counter(valid=1, comparison_attempted=1, mismatched=1)
+    assert _STATS.get()["passed"] == 1
+    _STATS.get()["caught_" + name] += 1
+
+
+def test_q09_stale_restore():
+    sample, digest, evidence = _restore_fixture()
+    assert q.validate_restore(sample, digest, evidence) == sample
+    _STATS.get()["restore_control"] += 1
     old = replace(sample, sequence=8, decision_ns=DT-1)
     _reject("WATERMARK", q.validate_restore, old, q.sample_digest(old), evidence)
+    # Cô lập watermark. Thời điểm, mã và cả hai digest đều khớp bản số 8.
+    stale = replace(sample, sequence=8)
+    old_digest = _fixture_digest(8)
+    assert q.sample_digest(stale) == old_digest != digest
+    _reject("WATERMARK", q.validate_restore, stale, old_digest,
+            replace(evidence, expected_digest=old_digest))
+    assert sample == _restore_fixture()[0]
