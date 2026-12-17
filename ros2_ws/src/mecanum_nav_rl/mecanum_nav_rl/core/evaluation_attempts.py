@@ -3,6 +3,8 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum
+from hashlib import sha256
+import json
 from math import isfinite, log, sqrt
 import re
 from statistics import fmean, stdev
@@ -16,6 +18,7 @@ class Controller(Enum):
 class Outcome(Enum):
     COLLISION = "collision_contact"
     GOAL = "goal_reached"
+    CONTROLLER_FAILURE = "controller_failure"
     OUT = "out_of_bounds"
     STUCK = "stuck"
     TIMEOUT = "timeout"
@@ -57,8 +60,8 @@ def check_preregistration(*, approved: Pins, observed: Pins, signature_verified:
                           approved_ns: int, first_access_ns: int, resolved: bool,
                           dwb_final: bool, hybrid_final: bool, normalizer_frozen: bool,
                           development_families: frozenset[str],
-                          evaluation_families: frozenset[str]) -> None:
-    """Kiểm dữ kiện đầu vào. Việc xác thực chữ ký và tính hash thuộc bên ngoài."""
+                          evaluation_families: frozenset[str], planned: dict) -> None:
+    """Kiểm cả nội dung kế hoạch. Xác thực chữ ký thật thuộc bên ngoài."""
     if type(approved) is not Pins or type(observed) is not Pins or approved != observed:
         raise ValueError("Hồ sơ không khớp")
     if not (_uint(approved_ns) and _uint(first_access_ns) and approved_ns < first_access_ns):
@@ -66,11 +69,26 @@ def check_preregistration(*, approved: Pins, observed: Pins, signature_verified:
     if not all(flag is True for flag in (signature_verified, resolved, dwb_final,
                                          hybrid_final, normalizer_frozen)):
         raise ValueError("Chưa đủ điều kiện đối chiếu")
+    if pairing_digest(planned, development_families, evaluation_families) != approved.pairing:
+        raise ValueError("Sai mã băm kế hoạch ghép cặp")
+
+
+def pairing_digest(planned, development_families, evaluation_families):
+    """Dạng chuẩn v1 cho hàm thuần. Không tự cấp quyền phê duyệt kế hoạch."""
+    if (type(planned) is not dict or not planned
+            or any(type(cell) is not Cell or not _hash(h) for cell, h in planned.items())):
+        raise ValueError("Thiếu kế hoạch ghép cặp")
     for group in (development_families, evaluation_families):
         if type(group) is not frozenset or not group or not all(map(_id, group)):
             raise ValueError("Thiếu họ kịch bản")
     if not development_families.isdisjoint(evaluation_families):
         raise ValueError("Rò họ kịch bản")
+    if {c.family for c in planned} != evaluation_families:
+        raise ValueError("Sai danh sách họ đánh giá")
+    rows = sorted((c.training_seed, c.family, c.scenario, c.evaluation_seed, c.replicate, h)
+                  for c, h in planned.items())
+    body = ["pairing-v1", sorted(development_families), sorted(evaluation_families), rows]
+    return sha256(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,10 +124,13 @@ class Attempt:
     intervention: bool | None
     shortest_m: float
     path_m: float | None
+    # Băm log gốc, hoặc biên nhận khởi động riêng nếu hạ tầng mất log.
+    # Không băm lại nhãn chấm điểm, ID tự gán hay vị trí trong bảng.
+    evidence_hash: str
     parent_id: str | None = None
 
     def __post_init__(self):
-        if (not _id(self.attempt_id) or type(self.cell) is not Cell
+        if (not _hash(self.evidence_hash) or not _id(self.attempt_id) or type(self.cell) is not Cell
                 or type(self.controller) is not Controller or not _uint(self.started_ns)
                 or not _hash(self.conditions_hash) or not _hash(self.config_hash)
                 or (self.parent_id is not None and not _id(self.parent_id))):
@@ -119,6 +140,9 @@ class Attempt:
                 or type(self.events) is not frozenset
                 or any(type(v) is not Outcome or v is Outcome.INFRA for v in self.events)):
             raise ValueError("Cờ sự kiện không hợp lệ")
+        if (self.result_verified and {Outcome.GOAL, Outcome.CONTROLLER_FAILURE} <= self.events
+                and Outcome.COLLISION not in self.events):
+            raise ValueError("Cần phân định đạt đích và thất bại controller")
         if self.result_verified and not self.events:
             raise ValueError("Thiếu kết quả cuối")
         if not self.result_verified and not self.infrastructure_error:
@@ -162,9 +186,13 @@ class Summary:
 
 def _index(attempts):
     records = {}
+    sources = set()
     for row in attempts:
         if type(row) is not Attempt or row.attempt_id in records:
             raise ValueError("Sai kiểu hoặc trùng ID lượt")
+        if row.evidence_hash in sources:
+            raise ValueError("Dùng lại bằng chứng gốc cho nhiều lượt")
+        sources.add(row.evidence_hash)
         records[row.attempt_id] = row
     originals = set()
     for row in records.values():
@@ -220,11 +248,20 @@ class Comparison:
     interval95: tuple[float, float]
 
 
-def paired_comparison(attempts, *, planned: dict[Cell, str], pins: Pins) -> Comparison:
-    """Chỉ ước lượng trên cặp gốc. Không quyết định ưu thế hoặc mở dữ liệu."""
-    if (type(pins) is not Pins or type(planned) is not dict or not planned
-            or any(type(cell) is not Cell or not _hash(h) for cell, h in planned.items())):
-        raise ValueError("Thiếu kế hoạch ghép cặp")
+def paired_comparison(attempts, *, planned: dict[Cell, str], pins: Pins,
+                      registration: dict) -> Comparison:
+    """Xác minh kế hoạch trước khi duyệt lượt. Chỉ ước lượng trên cặp gốc."""
+    if type(planned) is not dict or type(registration) is not dict or type(pins) is not Pins:
+        raise ValueError("Thiếu kế hoạch hoặc hồ sơ")
+    # Dùng cùng một bản chụp khi kiểm mã băm và khi đối soát, kể cả với iterator.
+    planned = planned.copy()
+    registration = registration.copy()
+    if type(registration.get("approved")) is not Pins or registration["approved"] != pins:
+        raise ValueError("Không khớp hồ sơ đã duyệt")
+    try:
+        check_preregistration(planned=planned, **registration)
+    except TypeError as exc:
+        raise ValueError("Trường đăng ký thiếu hoặc không hợp lệ") from exc
     pairs = defaultdict(dict)
     for row in _index(attempts):
         config = pins.dwb_config if row.controller is Controller.DWB else pins.hybrid_config
