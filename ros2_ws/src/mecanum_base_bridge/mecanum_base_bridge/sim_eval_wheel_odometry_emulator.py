@@ -142,7 +142,9 @@ class SimEvalWheelOdometryEmulator:
         radius_quarter = WHEEL_RADIUS_M / 4.0
         vx = radius_quarter * (fl + fr + rl + rr)
         vy = radius_quarter * (-fl + fr + rl - rr)
-        wz = WHEEL_RADIUS_M / (4.0 * (WHEELBASE_M + TRACK_M)) * (-fl + fr - rl + rr)
+        # Hai kích thước là khoảng cách toàn phần giữa các tâm bánh.
+        lever_arm = (WHEELBASE_M + TRACK_M) / 2.0
+        wz = radius_quarter / lever_arm * (-fl + fr - rl + rr)
         if not all(math.isfinite(value) for value in (vx, vy, wz)):
             return self._invalid()
 
@@ -151,7 +153,9 @@ class SimEvalWheelOdometryEmulator:
             body_dx, body_dy = vx * dt, vy * dt
         else:
             sine_over_w = math.sin(theta) / wz
-            one_minus_cos_over_w = (1.0 - math.cos(theta)) / wz
+            # Tránh mất chữ số khi cos(theta) làm tròn về 1 ở góc rất nhỏ.
+            half_sine = math.sin(theta / 2.0)
+            one_minus_cos_over_w = 2.0 * half_sine * half_sine / wz
             body_dx = sine_over_w * vx - one_minus_cos_over_w * vy
             body_dy = one_minus_cos_over_w * vx + sine_over_w * vy
         cosine, sine = math.cos(self._yaw), math.sin(self._yaw)

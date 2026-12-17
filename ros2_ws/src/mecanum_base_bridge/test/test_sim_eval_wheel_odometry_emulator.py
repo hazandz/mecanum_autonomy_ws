@@ -1,19 +1,22 @@
 from array import array
 from copy import deepcopy
 import ast
+from fractions import Fraction
+import math
 from pathlib import Path
 from types import SimpleNamespace as NS
+import unittest
 
 import pytest
 
 from mecanum_base_bridge.sim_eval_wheel_odometry_emulator import (
-    JOINT_NAMES,
     MAX_SOURCE_GAP_S,
     SimEvalWheelOdometryEmulator,
 )
 
 
-NAMES = [JOINT_NAMES[key] for key in ("FL", "FR", "RL", "RR")]
+# Cố định tên từ cấu hình sim_eval để phát hiện lỗi ánh xạ trong chính emulator.
+NAMES = ["Wheel_LF_Joint", "Wheel_RF_Joint", "Wheel_LB_Joint", "Wheel_RB_Joint"]
 
 
 def message(stamp_ns, velocities, names=None):
@@ -26,6 +29,129 @@ def new_integrator():
     core = SimEvalWheelOdometryEmulator()
     assert core.process(message(1_000_000_000, [1.0] * 4)) is None
     return core
+
+
+class TestSimEvalKinematics(unittest.TestCase):
+    """K1–K3 dùng dữ liệu tham chiếu độc lập với hằng số và phép tính trong module."""
+
+    def check_twist(self, sample, vx, vy, wz):
+        self.assertIsNotNone(sample)
+        self.assertAlmostEqual(sample.linear_x, vx, delta=1e-12)
+        self.assertAlmostEqual(sample.linear_y, vy, delta=1e-12)
+        self.assertAlmostEqual(sample.angular_z, wz, delta=1e-12)
+
+    def check_pose(self, sample, x, y, yaw):
+        self.assertIsNotNone(sample)
+        self.assertAlmostEqual(sample.x, x, delta=1e-9)
+        self.assertAlmostEqual(sample.y, y, delta=1e-9)
+        self.assertLessEqual(abs(sample.yaw), math.pi)
+        self.assertAlmostEqual(math.remainder(sample.yaw - yaw, math.tau), 0.0, delta=1e-12)
+
+    def test_k1_eleven_reference_motions(self):
+        # Vận tốc vành bánh (µm/s) chia bán kính 48 500 µm, chỉ làm tròn một lần.
+        # Mỗi hàng ghi riêng vận tốc thân và pose sau 100 ms từ gốc.
+        cases = (
+            ((100000, 100000, 100000, 100000), (0.1, 0, 0), (0.01, 0, 0)),
+            ((-100000, 100000, 100000, -100000), (0, 0.1, 0), (0, 0.01, 0)),
+            ((-87636, 87636, -87636, 87636), (0, 0, 0.4), (0, 0, 0.04)),
+            ((0, 200000, 200000, 0), (0.1, 0.1, 0), (0.01, 0.01, 0)),
+            ((200000, 0, 0, 200000), (0.1, -0.1, 0), (0.01, -0.01, 0)),
+        )
+        for wheels, twist, pose in cases:
+            for sign in (1, -1):
+                with self.subTest(wheels=wheels, sign=sign):
+                    rates = array("d", (float(Fraction(sign * u, 48500)) for u in wheels))
+                    sample = new_integrator().process(message(1_100_000_000, rates))
+                    self.check_twist(sample, *(sign * v for v in twist))
+                    self.check_pose(sample, *(sign * v for v in pose))
+
+        # Chuyển động hỗn hợp, đảo thứ tự hai bánh sau trong bản tin.
+        names = [NAMES[0], NAMES[1], NAMES[3], NAMES[2]]
+        rates = [float(Fraction(u, 48500)) for u in (-37636, 237636, 137636, 62364)]
+        sample = new_integrator().process(message(1_100_000_000, rates, names))
+        self.check_twist(sample, 0.1, 0.05, 0.4)
+        self.check_pose(sample, 0.009897346879280783, 0.005198640108084785, 0.04)
+
+    def test_k1_single_wheel_columns(self):
+        for index, (lateral, rotation) in enumerate(((-1, -1), (1, 1), (1, -1), (-1, 1))):
+            with self.subTest(joint=NAMES[index]):
+                rates = [0.0] * 4
+                rates[index] = 1.0
+                sample = new_integrator().process(message(1_100_000_000, rates))
+                self.check_twist(sample, 0.012125, lateral * 0.012125, rotation * 0.05534255328860286)
+
+    def test_k2_arcs_across_yaw_wrap_then_straight(self):
+        for sign in (1, -1):
+            with self.subTest(sign=sign):
+                core = new_integrator()
+                pair = [12364 / 48500, 187636 / 48500][::sign]
+                for step in range(1, 101):
+                    sample = core.process(message(1_000_000_000 + step * 100_000_000, pair * 2))
+                    angle = 0.04 * step
+                    self.check_twist(sample, 0.1, 0, sign * 0.4)
+                    self.check_pose(sample, 0.25 * math.sin(angle),
+                                    sign * 0.25 * (1 - math.cos(angle)), sign * angle)
+
+                sample = core.process(message(11_100_000_000, [100000 / 48500] * 4))
+                self.check_pose(sample, 0.25 * math.sin(4) + 0.01 * math.cos(4),
+                                sign * (0.25 * (1 - math.cos(4)) + 0.01 * math.sin(4)), sign * 4)
+
+    def test_k2_turn_in_place_then_advance(self):
+        core = new_integrator()
+        rotation = [-87636 / 48500, 87636 / 48500] * 2
+        turn = core.process(message(1_100_000_000, rotation))
+        self.check_pose(turn, 0, 0, 0.04)
+        advance = core.process(message(1_200_000_000, [100000 / 48500] * 4))
+        self.check_pose(advance, 0.01 * math.cos(0.04), 0.01 * math.sin(0.04), 0.04)
+
+    def test_k2_small_rates_on_both_sides_of_straight_motion_threshold(self):
+        # Đáp án độc lập tính với 65 chữ số theo cung liên tục trên tổng T=10 s.
+        # q trái, q phải (rad/s), tốc độ quay, x, y. Đảo hai phía cho chiều âm.
+        cases = (
+            (100000 / 48500, 100000 / 48500, 0.0, 1.0, 0.0),
+            (2.0618556700986206, 2.061855670107565, 0.99e-12, 1.0, 4.95e-12),
+            (2.0618556700985304, 2.061855670107655, 1.01e-12, 1.0, 5.05e-12),
+            (2.061855218371134, 2.0618561218350515, 1e-7, 0.9999999999998334, 4.999999999999584e-7),
+        )
+        for left, right, wz, x, y in cases:
+            for sign in ((1, -1) if wz else (1,)):
+                with self.subTest(wz=sign * wz):
+                    core = new_integrator()
+                    rates = [left, right][::sign] * 2
+                    for step in range(1, 101):
+                        sample = core.process(message(1_000_000_000 + step * 100_000_000, rates))
+                        self.assertIsNotNone(sample)
+                        self.assertAlmostEqual(sample.angular_z, sign * wz, delta=1e-16)
+                    self.check_pose(sample, x, sign * y, sign * wz * 10)
+
+    def test_k3_exact_gap_and_recovery_after_invalid_interval(self):
+        rates = [-87636 / 48500, 87636 / 48500] * 2
+        for stamp, names, values in (
+            (1_200_000_000, NAMES, rates),
+            (1_400_000_001, NAMES, rates),
+            (1_300_000_000, NAMES[:-1], rates[:-1]),
+            (1_300_000_000, NAMES[:-1] + [NAMES[0]], rates),
+            (1_300_000_000, NAMES, rates[:-1] + [math.nan]),
+        ):
+            with self.subTest(stamp=stamp, names=names, values=values):
+                core = new_integrator()
+                self.check_pose(core.process(message(1_200_000_000, rates)), 0, 0, 0.08)
+                pose = core.trusted_pose
+                self.assertIsNone(core.process(message(stamp, values, names)))
+                self.assertEqual(core.trusted_pose, pose)
+                self.assertIsNone(core.last_stamp_ns)
+                self.assertIsNone(core.process(message(1_500_000_000, rates)))
+                self.check_pose(core.process(message(1_600_000_000, rates)), 0, 0, 0.12)
+
+    def test_k3_rollback_precedes_bad_payload(self):
+        core = new_integrator()
+        rates = [-87636 / 48500, 87636 / 48500] * 2
+        self.check_pose(core.process(message(1_100_000_000, rates)), 0, 0, 0.04)
+        self.assertIsNone(core.process(message(900_000_000, [math.nan], NAMES[:1])))
+        self.assertEqual(core.trusted_pose, (0.0, 0.0, 0.0))
+        self.assertIsNone(core.last_stamp_ns)
+        self.assertIsNone(core.process(message(1_000_000_000, rates)))
+        self.check_pose(core.process(message(1_100_000_000, rates)), 0, 0, 0.04)
 
 
 def test_array_double_sequence_baseline_then_integration_matches_list():
