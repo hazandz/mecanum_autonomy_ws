@@ -1,0 +1,1389 @@
+{
+  "schema_version": "s2r.offline_baseline/v1",
+  "as_of_ict": "2026-12-19",
+  "base_commit": "3fbfb42acd79d0ab1a14f407b61734027e3b8077",
+  "base_tree": "10cb8ffba44fe81c9a1b8040008a77ff4b03660a",
+  "purpose": "Hồ sơ offline S2R. Không nạp vào runtime. Không cấp quyền vận hành.",
+  "current_mcu_identity": "CURRENT_MCU_IDENTITY_UNVERIFIED",
+  "active_configuration": "ACTIVE_CONFIGURATION_UNKNOWN",
+  "production_approved": false,
+  "kin2": {
+    "evidence": [
+      "S2R-EV-010",
+      "S2R-EV-014"
+    ],
+    "schema_source": {
+      "locator": "firmware_STM32/Core/Inc/pid4_lab.h",
+      "size_bytes": 3050,
+      "sha256": "2b7839f09319fdfcd7801cc2845ae7526d2defbd3b95c404aba56557637e22ed",
+      "git_ref": "kin2",
+      "blob_oid": "34240c0924dd381ae4488744ecd35135f7835bd2"
+    },
+    "layout": "<3I24f4ifI",
+    "record_bytes": 132,
+    "slots": 240,
+    "run_state": 2,
+    "max_target_cps": 1400,
+    "pwm_limit_permille": 400,
+    "wheel_order": [
+      "FL",
+      "FR",
+      "RL",
+      "RR"
+    ],
+    "method": "38 mẫu RUN cuối và toàn RUN. e = target − measured theo trục bánh. Trường error_cps của log = sign(target) × e cho các target khác 0, kiểm từng mẫu theo pid4_lab.c dòng 369–371 tại KIN2. Sai số tương đối = 100 × |mean(e)/mean(target)|, null khi mẫu số bằng 0. MAE = mean(|e|). Đếm |u_output| ≥ 400‰. Không dùng delta bị giảm mẫu thay tổng GDB.",
+    "provenance": "GDB và mốc ngoài do Owner báo cáo trong WP12. FK lý tưởng từ tổng đếm theo trục thân, không tích phân quỹ đạo thế giới. Chưa đo góc CW. Không suy CPR từ một lượt hoặc dùng encoder làm chuẩn ngoài.",
+    "runs": [
+      {
+        "id": "forward",
+        "file": "kin2_floor_forward_vx020.bin",
+        "sha256": "ec2d371e1ff887e962d4dc4930c42c858ab645f2c56e32389a8602551977c9d3",
+        "command": {
+          "vx_mps": 0.2,
+          "vy_mps": 0.0,
+          "wz_radps": 0.0
+        },
+        "size_bytes": 31680,
+        "run_count": 124,
+        "zero_slots": 116,
+        "first_ms": 13085,
+        "last_ms": 18005,
+        "span_ms": 4920,
+        "dt_ms": 20,
+        "logging_period_ms": 40,
+        "gaps": 0,
+        "nonfinite_count": 0,
+        "steady_last_38": {
+          "FL": {
+            "target_mean_cps": 615.0928344726562,
+            "measured_mean_cps": 607.8947368421053,
+            "signed_error_cps": 7.198097630550987,
+            "logged_directional_error_mean_cps": 7.198097630550987,
+            "absolute_error_of_mean_cps": 7.198097630550987,
+            "absolute_relative_error_percent": 1.1702457299347675,
+            "mae_cps": 31.081947728207236,
+            "peak_abs_pwm_permille": 190.31051635742188,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "FR": {
+            "target_mean_cps": 615.0928344726562,
+            "measured_mean_cps": 625.0,
+            "signed_error_cps": -9.90716552734375,
+            "logged_directional_error_mean_cps": -9.90716552734375,
+            "absolute_error_of_mean_cps": 9.90716552734375,
+            "absolute_relative_error_percent": 1.6106780915172845,
+            "mae_cps": 34.4834562602796,
+            "peak_abs_pwm_permille": 201.4045867919922,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RL": {
+            "target_mean_cps": 615.0928344726562,
+            "measured_mean_cps": 611.8421052631579,
+            "signed_error_cps": 3.2507292094983553,
+            "logged_directional_error_mean_cps": 3.2507292094983553,
+            "absolute_error_of_mean_cps": 3.2507292094983553,
+            "absolute_relative_error_percent": 0.5284940788304477,
+            "mae_cps": 39.49811433490954,
+            "peak_abs_pwm_permille": 207.64642333984375,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RR": {
+            "target_mean_cps": 615.0928344726562,
+            "measured_mean_cps": 617.1052631578947,
+            "signed_error_cps": -2.0124286852384867,
+            "logged_directional_error_mean_cps": -2.0124286852384867,
+            "absolute_error_of_mean_cps": 2.0124286852384867,
+            "absolute_relative_error_percent": 0.3271747893086452,
+            "mae_cps": 26.091719777960527,
+            "peak_abs_pwm_permille": 170.6111602783203,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          }
+        },
+        "all_run": {
+          "FL": {
+            "target_mean_cps": 555.5677218437195,
+            "measured_mean_cps": 553.6290322580645,
+            "signed_error_cps": 1.9386895856549662,
+            "logged_directional_error_mean_cps": 1.9386895856549662,
+            "absolute_error_of_mean_cps": 1.9386895856549662,
+            "absolute_relative_error_percent": 0.3489564835086508,
+            "mae_cps": 34.63322444115916,
+            "peak_abs_pwm_permille": 208.66127014160156,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "FR": {
+            "target_mean_cps": 555.5677218437195,
+            "measured_mean_cps": 555.241935483871,
+            "signed_error_cps": 0.3257863598485147,
+            "logged_directional_error_mean_cps": 0.3257863598485147,
+            "absolute_error_of_mean_cps": 0.3257863598485147,
+            "absolute_relative_error_percent": 0.0586402605909776,
+            "mae_cps": 35.31238963527064,
+            "peak_abs_pwm_permille": 217.951171875,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RL": {
+            "target_mean_cps": 555.5677218437195,
+            "measured_mean_cps": 554.8387096774194,
+            "signed_error_cps": 0.7290121663001276,
+            "logged_directional_error_mean_cps": 0.7290121816819713,
+            "absolute_error_of_mean_cps": 0.7290121663001276,
+            "absolute_relative_error_percent": 0.1312193163203959,
+            "mae_cps": 44.49655125218053,
+            "peak_abs_pwm_permille": 236.1917266845703,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RR": {
+            "target_mean_cps": 555.5677218437195,
+            "measured_mean_cps": 559.6774193548387,
+            "signed_error_cps": -4.1096975111192275,
+            "logged_directional_error_mean_cps": -4.1096975111192275,
+            "absolute_error_of_mean_cps": 4.1096975111192275,
+            "absolute_relative_error_percent": 0.7397293524326239,
+            "mae_cps": 34.37171236161263,
+            "peak_abs_pwm_permille": 208.3755340576172,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          }
+        },
+        "owner_gdb_counts": [
+          2765,
+          2757,
+          2776,
+          2786
+        ],
+        "ideal_body_increments": [
+          {
+            "cpr": 937.2,
+            "body_x_m": 0.9010022029240714,
+            "body_y_m": -0.0014631937615150925,
+            "yaw_rad": 0.0008008723379940298,
+            "yaw_deg": 0.045886604895832676
+          },
+          {
+            "cpr": 906,
+            "body_x_m": 0.9320300933558939,
+            "body_y_m": -0.001513581891050712,
+            "yaw_rad": 0.0008284520476468044,
+            "yaw_deg": 0.04746680585913288
+          }
+        ],
+        "owner_external_approx_m": 0.95,
+        "external_angle_rad": null
+      },
+      {
+        "id": "strafe_left",
+        "file": "kin2_floor_strafe_left_vy010.bin",
+        "sha256": "c363289aabdd98a244a3d0d0b5edef01cbb297b6175c29a314ec2a596a608199",
+        "command": {
+          "vx_mps": 0.0,
+          "vy_mps": 0.1,
+          "wz_radps": 0.0
+        },
+        "size_bytes": 31680,
+        "run_count": 124,
+        "zero_slots": 116,
+        "first_ms": 251669,
+        "last_ms": 256589,
+        "span_ms": 4920,
+        "dt_ms": 20,
+        "logging_period_ms": 40,
+        "gaps": 0,
+        "nonfinite_count": 0,
+        "steady_last_38": {
+          "FL": {
+            "target_mean_cps": -307.5464172363281,
+            "measured_mean_cps": -301.3157894736842,
+            "signed_error_cps": -6.230627762643914,
+            "logged_directional_error_mean_cps": 6.230627762643914,
+            "absolute_error_of_mean_cps": 6.230627762643914,
+            "absolute_relative_error_percent": 2.0259145980738604,
+            "mae_cps": 45.406951904296875,
+            "peak_abs_pwm_permille": 157.73486328125,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "FR": {
+            "target_mean_cps": 307.5464172363281,
+            "measured_mean_cps": 300.0,
+            "signed_error_cps": 7.546417236328125,
+            "logged_directional_error_mean_cps": 7.546417236328125,
+            "absolute_error_of_mean_cps": 7.546417236328125,
+            "absolute_relative_error_percent": 2.453749032143407,
+            "mae_cps": 40.41672395405016,
+            "peak_abs_pwm_permille": 175.91934204101562,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RL": {
+            "target_mean_cps": 307.5464172363281,
+            "measured_mean_cps": 300.0,
+            "signed_error_cps": 7.546417236328125,
+            "logged_directional_error_mean_cps": 7.546417236328125,
+            "absolute_error_of_mean_cps": 7.546417236328125,
+            "absolute_relative_error_percent": 2.453749032143407,
+            "mae_cps": 44.09116243061266,
+            "peak_abs_pwm_permille": 196.96206665039062,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RR": {
+            "target_mean_cps": -307.5464172363281,
+            "measured_mean_cps": -297.36842105263156,
+            "signed_error_cps": -10.177996183696546,
+            "logged_directional_error_mean_cps": 10.177996183696546,
+            "absolute_error_of_mean_cps": 10.177996183696546,
+            "absolute_relative_error_percent": 3.3094179002825,
+            "mae_cps": 40.01954409950658,
+            "peak_abs_pwm_permille": 176.44512939453125,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          }
+        },
+        "all_run": {
+          "FL": {
+            "target_mean_cps": -277.78386092185974,
+            "measured_mean_cps": -264.9193548387097,
+            "signed_error_cps": -12.864506083150063,
+            "logged_directional_error_mean_cps": 12.864506083150063,
+            "absolute_error_of_mean_cps": 12.864506083150063,
+            "absolute_relative_error_percent": 4.631120771544332,
+            "mae_cps": 48.59354789026322,
+            "peak_abs_pwm_permille": 171.36709594726562,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "FR": {
+            "target_mean_cps": 277.78386092185974,
+            "measured_mean_cps": 261.69354838709677,
+            "signed_error_cps": 16.090312534762965,
+            "logged_directional_error_mean_cps": 16.090312534762965,
+            "absolute_error_of_mean_cps": 16.090312534762965,
+            "absolute_relative_error_percent": 5.792385663215024,
+            "mae_cps": 46.93060608063975,
+            "peak_abs_pwm_permille": 188.54226684570312,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RL": {
+            "target_mean_cps": 277.78386092185974,
+            "measured_mean_cps": 257.258064516129,
+            "signed_error_cps": 20.52579640573071,
+            "logged_directional_error_mean_cps": 20.525796428803474,
+            "absolute_error_of_mean_cps": 20.52579640573071,
+            "absolute_relative_error_percent": 7.389124889262227,
+            "mae_cps": 63.6601862676682,
+            "peak_abs_pwm_permille": 221.44232177734375,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RR": {
+            "target_mean_cps": -277.78386092185974,
+            "measured_mean_cps": -261.2903225806452,
+            "signed_error_cps": -16.49353834121458,
+            "logged_directional_error_mean_cps": 16.49353834121458,
+            "absolute_error_of_mean_cps": 16.49353834121458,
+            "absolute_relative_error_percent": 5.937543774673862,
+            "mae_cps": 48.62660162679611,
+            "peak_abs_pwm_permille": 188.03741455078125,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          }
+        },
+        "owner_gdb_counts": [
+          -1348,
+          1316,
+          1308,
+          -1312
+        ],
+        "ideal_body_increments": [
+          {
+            "cpr": 937.2,
+            "body_x_m": -0.002926387523030185,
+            "body_y_m": 0.42952865754698605,
+            "yaw_rad": 0.017619191435868656,
+            "yaw_deg": 1.009505307708319
+          },
+          {
+            "cpr": 906,
+            "body_x_m": -0.003027163782101424,
+            "body_y_m": 0.44432037290622006,
+            "yaw_rad": 0.0182259450482297,
+            "yaw_deg": 1.0442697289009233
+          }
+        ],
+        "owner_external_approx_m": 0.43,
+        "external_angle_rad": null
+      },
+      {
+        "id": "rotate_cw",
+        "file": "kin2_floor_rotate_cw_wz050.bin",
+        "sha256": "cb79f85b05094baec151183e5c041f6ea4031e910b44d7249f60469354c32fca",
+        "command": {
+          "vx_mps": 0.0,
+          "vy_mps": 0.0,
+          "wz_radps": -0.5
+        },
+        "size_bytes": 31680,
+        "run_count": 124,
+        "zero_slots": 116,
+        "first_ms": 17925,
+        "last_ms": 22845,
+        "span_ms": 4920,
+        "dt_ms": 20,
+        "logging_period_ms": 40,
+        "gaps": 0,
+        "nonfinite_count": 0,
+        "steady_last_38": {
+          "FL": {
+            "target_mean_cps": 312.15960693359375,
+            "measured_mean_cps": 305.2631578947368,
+            "signed_error_cps": 6.8964490388569075,
+            "logged_directional_error_mean_cps": 6.8964490388569075,
+            "absolute_error_of_mean_cps": 6.8964490388569075,
+            "absolute_relative_error_percent": 2.209270157212878,
+            "mae_cps": 45.30515971936678,
+            "peak_abs_pwm_permille": 149.1068115234375,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "FR": {
+            "target_mean_cps": -312.15960693359375,
+            "measured_mean_cps": -313.1578947368421,
+            "signed_error_cps": 0.9982878032483553,
+            "logged_directional_error_mean_cps": -0.9982878032483553,
+            "absolute_error_of_mean_cps": 0.9982878032483553,
+            "absolute_relative_error_percent": 0.31980044216954784,
+            "mae_cps": 31.507285670230264,
+            "peak_abs_pwm_permille": 142.11451721191406,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RL": {
+            "target_mean_cps": 312.15960693359375,
+            "measured_mean_cps": 306.57894736842104,
+            "signed_error_cps": 5.580659565172698,
+            "logged_directional_error_mean_cps": 5.580659565172698,
+            "absolute_error_of_mean_cps": 5.580659565172698,
+            "absolute_relative_error_percent": 1.78775839064914,
+            "mae_cps": 41.28612960012335,
+            "peak_abs_pwm_permille": 161.63519287109375,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RR": {
+            "target_mean_cps": -312.15960693359375,
+            "measured_mean_cps": -317.10526315789474,
+            "signed_error_cps": 4.945656224300987,
+            "logged_directional_error_mean_cps": -4.945656224300987,
+            "absolute_error_of_mean_cps": 4.945656224300987,
+            "absolute_relative_error_percent": 1.5843357418607606,
+            "mae_cps": 26.208296926398027,
+            "peak_abs_pwm_permille": 140.4178924560547,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          }
+        },
+        "all_run": {
+          "FL": {
+            "target_mean_cps": 281.95061262961354,
+            "measured_mean_cps": 275.80645161290323,
+            "signed_error_cps": 6.144161016710343,
+            "logged_directional_error_mean_cps": 6.144161016710343,
+            "absolute_error_of_mean_cps": 6.144161016710343,
+            "absolute_relative_error_percent": 2.179162144535456,
+            "mae_cps": 50.3456890121583,
+            "peak_abs_pwm_permille": 149.1068115234375,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "FR": {
+            "target_mean_cps": -281.95061262961354,
+            "measured_mean_cps": -276.2096774193548,
+            "signed_error_cps": -5.74093521025873,
+            "logged_directional_error_mean_cps": 5.74093521025873,
+            "absolute_error_of_mean_cps": 5.74093521025873,
+            "absolute_relative_error_percent": 2.0361492236941334,
+            "mae_cps": 37.44817270002058,
+            "peak_abs_pwm_permille": 153.33323669433594,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RL": {
+            "target_mean_cps": 281.95061262961354,
+            "measured_mean_cps": 277.01612903225805,
+            "signed_error_cps": 4.934483597355504,
+            "logged_directional_error_mean_cps": 4.934483612737348,
+            "absolute_error_of_mean_cps": 4.934483597355504,
+            "absolute_relative_error_percent": 1.7501233820114888,
+            "mae_cps": 57.7941663880502,
+            "peak_abs_pwm_permille": 173.69647216796875,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          },
+          "RR": {
+            "target_mean_cps": -281.95061262961354,
+            "measured_mean_cps": -276.2096774193548,
+            "signed_error_cps": -5.74093521025873,
+            "logged_directional_error_mean_cps": 5.74093521025873,
+            "absolute_error_of_mean_cps": 5.74093521025873,
+            "absolute_relative_error_percent": 2.0361492236941334,
+            "mae_cps": 35.20649289315747,
+            "peak_abs_pwm_permille": 145.13650512695312,
+            "saturation_count": 0,
+            "nonfinite_count": 0
+          }
+        },
+        "owner_gdb_counts": [
+          1373,
+          -1384,
+          1380,
+          -1380
+        ],
+        "ideal_body_increments": [
+          {
+            "cpr": 937.2,
+            "body_x_m": -0.0008941739653703343,
+            "body_y_m": 0.0002438656269191821,
+            "yaw_rad": -2.2092063443565313,
+            "yaw_deg": -126.57819960515444
+          },
+          {
+            "cpr": 906,
+            "body_x_m": -0.0009249667111976572,
+            "body_y_m": 0.000252263648508452,
+            "yaw_rad": -2.28528497343371,
+            "yaw_deg": -130.93718396241803
+          }
+        ],
+        "owner_external_approx_m": null,
+        "external_angle_rad": null
+      }
+    ],
+    "directional_error_source": {
+      "locator": "firmware_STM32/Core/Src/pid4_lab.c",
+      "size_bytes": 21490,
+      "sha256": "6c6b5bf34d68f311e2bd495bab92b3596ccb361e8e04434ac47dee0877158cf2",
+      "git_ref": "kin2",
+      "blob_oid": "0863d6f8c69f608fc84d60d326f1b84164456d01"
+    },
+    "uncertainty": "Độ không đảm bảo của tổng đếm, khoảng cách, trượt và tải chưa biết."
+  },
+  "timing": {
+    "evidence": [
+      "S2R-EV-001",
+      "S2R-EV-002",
+      "S2R-EV-005",
+      "S2R-EV-007",
+      "S2R-EV-016"
+    ],
+    "scope": "HISTORICAL_MEASUREMENT",
+    "method": "Thời gian Unix ns. Pha theo wall_ns của batch so với [start,end) viewer. Cặp = hai snapshot last có twist, không đồng bộ từng callback. Median toàn log từ wall nhận trừ stamp dương. Hz viewer lấy từ summary. Độ dài và finite chỉ từ last. Không có mảng khoảng cách đầy đủ trong mẫu JSONL.",
+    "runs": {
+      "run23": {
+        "batch_window_wall_ns": [
+          1796926979911085163,
+          1796927255692322975
+        ],
+        "viewer_bounds_wall_ns": [
+          1796927050991121664,
+          1796927233407411200
+        ],
+        "batches": 276,
+        "missing_pair_counts": {
+          "neither": 6,
+          "filtered_only": 3,
+          "wheel_only": 0
+        },
+        "pairs": {
+          "pre": {
+            "n": 62,
+            "nonzero_wheel_twist": 0
+          },
+          "viewer": {
+            "n": 182,
+            "nonzero_wheel_twist": 5
+          },
+          "post": {
+            "n": 23,
+            "nonzero_wheel_twist": 0
+          }
+        },
+        "nonzero_jsonl_lines": [
+          270,
+          277,
+          278,
+          280,
+          285
+        ],
+        "scan_summary_viewer_hz": 11.698516661223175,
+        "all_scan_positive_stamps": 3151,
+        "nonpositive_stamps": 0,
+        "median_stamp_age_ms": 86.421637,
+        "scan_header_span_ns": [
+          1796926986140060000,
+          1796927255598488000
+        ],
+        "last_array_lengths": [
+          340
+        ],
+        "last_finite_counts": [
+          340
+        ],
+        "frames": [
+          "lidar_frame"
+        ],
+        "full_ranges": false
+      },
+      "trial17": {
+        "batch_window_wall_ns": [
+          1797007639371189232,
+          1797008033326658114
+        ],
+        "viewer_bounds_wall_ns": [
+          1797007710390546237,
+          1797008010538296040
+        ],
+        "batches": 394,
+        "missing_pair_counts": {
+          "neither": 6,
+          "filtered_only": 3,
+          "wheel_only": 0
+        },
+        "pairs": {
+          "pre": {
+            "n": 62,
+            "nonzero_wheel_twist": 0
+          },
+          "viewer": {
+            "n": 300,
+            "nonzero_wheel_twist": 55
+          },
+          "post": {
+            "n": 23,
+            "nonzero_wheel_twist": 0
+          }
+        },
+        "nonzero_jsonl_lines": [
+          7183,
+          7368,
+          7460,
+          7551,
+          7737,
+          7829,
+          8013,
+          8196,
+          8287,
+          8659,
+          8935,
+          9026,
+          9118,
+          9301,
+          9579,
+          9671,
+          9947,
+          10222,
+          10500,
+          10592,
+          10683,
+          10867,
+          10959,
+          11420,
+          11512,
+          11603,
+          11696,
+          11787,
+          11880,
+          11971,
+          12063,
+          12154,
+          12250,
+          12341,
+          12433,
+          12524,
+          12617,
+          12708,
+          12800,
+          13075,
+          13171,
+          13262,
+          13355,
+          13446,
+          13539,
+          13630,
+          13722,
+          13813,
+          13905,
+          13996,
+          14092,
+          14183,
+          14275,
+          14366,
+          14459
+        ],
+        "scan_summary_viewer_hz": 11.72863733039176,
+        "all_scan_positive_stamps": 4545,
+        "nonpositive_stamps": 0,
+        "median_stamp_age_ms": 86.273774,
+        "scan_header_span_ns": [
+          1797007645648176000,
+          1797008033185531000
+        ],
+        "last_array_lengths": [
+          340
+        ],
+        "last_finite_counts": [
+          340
+        ],
+        "frames": [
+          "lidar_frame"
+        ],
+        "full_ranges": false
+      },
+      "trial18": {
+        "batch_window_wall_ns": [
+          1797008202618589864,
+          1797008586526348824
+        ],
+        "viewer_bounds_wall_ns": [
+          1797008264157501017,
+          1797008564168528987
+        ],
+        "batches": 384,
+        "missing_pair_counts": {
+          "neither": 1,
+          "filtered_only": 0,
+          "wheel_only": 0
+        },
+        "pairs": {
+          "pre": {
+            "n": 61,
+            "nonzero_wheel_twist": 0
+          },
+          "viewer": {
+            "n": 299,
+            "nonzero_wheel_twist": 4
+          },
+          "post": {
+            "n": 23,
+            "nonzero_wheel_twist": 0
+          }
+        },
+        "nonzero_jsonl_lines": [
+          7938,
+          8029,
+          8121,
+          8212
+        ],
+        "scan_summary_viewer_hz": 11.756480413216066,
+        "all_scan_positive_stamps": 4514,
+        "nonpositive_stamps": 0,
+        "median_stamp_age_ms": 85.914058,
+        "scan_header_span_ns": [
+          1797008202512142000,
+          1797008586397545000
+        ],
+        "last_array_lengths": [
+          340
+        ],
+        "last_finite_counts": [
+          340
+        ],
+        "frames": [
+          "lidar_frame"
+        ],
+        "full_ranges": false
+      }
+    },
+    "run23": "9 batch đầu trước viewer không có wheel. 6 thiếu cả hai, 3 đã có filtered. Chưa gán lỗi. 5 cặp có twist bánh khác 0 trong viewer mâu thuẫn mô tả đứng yên, chưa suy ra chuyển động thân.",
+    "clock": [
+      {
+        "file": "clock-final.json",
+        "exchanges": 7,
+        "pi_wall_window_ns": [
+          1797008201538022821,
+          1797008201648440642
+        ],
+        "pi_minus_laptop_ms": [
+          121.797616,
+          126.15429
+        ]
+      },
+      {
+        "file": "clock-after18.json",
+        "exchanges": 7,
+        "pi_wall_window_ns": [
+          1797008579857992748,
+          1797008579908153712
+        ],
+        "pi_minus_laptop_ms": [
+          110.155708,
+          113.836864
+        ]
+      }
+    ],
+    "clock_method": "Giao [wall Pi − recv laptop, wall Pi − send laptop] trong từng đợt quanh trial18, giả thiết offset ổn định nội đợt. Không nối epoch, không quy thành drift hoặc lỗi mạng.",
+    "short_trial17": {
+      "locator": "pi-raw17.jsonl",
+      "size_bytes": 17596416,
+      "sha256": "363013a3bbddbbb4e6a524296a33d5b6eb0df09a034254037345c52cc1d97632",
+      "status": "REJECTED",
+      "json_error_lines": [
+        33395
+      ],
+      "reason": "Bản ngoài archive ngắn và lỗi JSON. Loại khỏi thống kê, giữ nguyên."
+    }
+  },
+  "dp01": [
+    {
+      "source": {
+        "locator": "ros2_ws/src/mecanum_base_bridge/mecanum_base_bridge/sim_eval_wheel_odometry_emulator.py",
+        "size_bytes": 6445,
+        "sha256": "6d7edb268e03c17dde6d0862cb6666972f895bcc35cbcfb239435ea4ee81e688",
+        "git_ref": "integration",
+        "blob_oid": "6ae7b02f5d0aa3c1f534585f637e3d2cae3955fc"
+      },
+      "test": {
+        "locator": "ros2_ws/src/mecanum_base_bridge/test/test_sim_eval_wheel_odometry_emulator.py",
+        "size_bytes": 15589,
+        "sha256": "55d8c9ae48669a26cae97645ddf6e8e835e77e178fc2edbce211243450523a9b",
+        "git_ref": "integration",
+        "blob_oid": "668858331d4e7032f0040c74b0d6c8f97f1622d0"
+      },
+      "test_definitions": 18,
+      "executed": false
+    },
+    {
+      "source": {
+        "locator": "ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/observations/lidar_ray_classification.py",
+        "size_bytes": 10569,
+        "sha256": "e7d297a49ee64a93b74f863cb19e49157f8c52f971736c0df4404ddf3fb24bd2",
+        "git_ref": "integration",
+        "blob_oid": "87f67d1add5852c486e3b54c699bf7bfc49f2eb5"
+      },
+      "test": {
+        "locator": "ros2_ws/src/mecanum_nav_rl/test/test_lidar_ray_classification.py",
+        "size_bytes": 17585,
+        "sha256": "cfa2633813cddf6dc8731155b882d9a04502cbf980bac41adbed58252bb1ff0d",
+        "git_ref": "integration",
+        "blob_oid": "e3793afe5e4c5f812cf2d2f5734d1a29ec8cf2d4"
+      },
+      "test_definitions": 23,
+      "executed": false
+    },
+    {
+      "source": {
+        "locator": "ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/observations/policy_reference_features.py",
+        "size_bytes": 5187,
+        "sha256": "6c168515f6c772bbf33b28d3d0e3e13111aabb83f665fa5f8913079ab70ff47f",
+        "git_ref": "integration",
+        "blob_oid": "e9a1c8d0236391771cc19c03202e2d26f0c7d92e"
+      },
+      "test": {
+        "locator": "ros2_ws/src/mecanum_nav_rl/test/test_policy_reference_features.py",
+        "size_bytes": 9691,
+        "sha256": "23ad9439d835b91964c27ffce80f2b899967177922f1a765a48cef4a18c816a6",
+        "git_ref": "integration",
+        "blob_oid": "e113f33648ffbaf88081e9e6c1cc5aa8202598f7"
+      },
+      "test_definitions": 11,
+      "executed": false
+    },
+    {
+      "source": {
+        "locator": "ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/core/evaluation_attempts.py",
+        "size_bytes": 13446,
+        "sha256": "7e7c688cc16e04cbe21eaac56b2e1992bb7e4db77b3b4cd5382ab582961d4ac3",
+        "git_ref": "integration",
+        "blob_oid": "44fbd561c0f7793b98543a22f433859231d62886"
+      },
+      "test": {
+        "locator": "ros2_ws/src/mecanum_nav_rl/test/test_evaluation_attempts.py",
+        "size_bytes": 14364,
+        "sha256": "4276ef1dcc9c86bfd260d969449f29c9a7a1aa4a6661e285f1dd6322a6f0d06f",
+        "git_ref": "integration",
+        "blob_oid": "7c0f8ab62bc4eeff204ec74e8b120692bbc1fa1f"
+      },
+      "test_definitions": 17,
+      "executed": false
+    }
+  ],
+  "sources": [
+    {
+      "locator": "ros2_ws/src/ROBOT_URDF_final_description/models/mecanum_b2/model.sdf",
+      "size_bytes": 6856,
+      "sha256": "c99626191563ad7e5949cc5fb8b83fcb1a65681d90ffe8b365bd5791264e8e06",
+      "git_ref": "integration",
+      "blob_oid": "9a3cf5b288cd898bb170cc9d39db8349b43cf818"
+    },
+    {
+      "locator": "ros2_ws/src/ROBOT_URDF_final_description/urdf/ROBOT_URDF_final.xacro",
+      "size_bytes": 7215,
+      "sha256": "d80f46f3b5f273257072d800b9ba0b34c763128bfeefc32959363babf106cc0d",
+      "git_ref": "integration",
+      "blob_oid": "c4e2e5f866734876555e3476cd98551cc2e21241"
+    },
+    {
+      "locator": "ros2_ws/src/ROBOT_URDF_final_description/urdf/ROBOT_URDF_final.gazebo",
+      "size_bytes": 5123,
+      "sha256": "7bbaa475578600d8e18e437fa83720483b90b4af2bf4212151257152429576a2",
+      "git_ref": "integration",
+      "blob_oid": "29dc858a906da0648f813d8669021529148724d5"
+    },
+    {
+      "locator": "ros2_ws/src/mecanum_nav_bringup/config/navigation/nav2_baseline.yaml",
+      "size_bytes": 2976,
+      "sha256": "1dabf8855ce39f74514620b1934f54c23aacc513257c8d5485f705d1aac69f91",
+      "git_ref": "integration",
+      "blob_oid": "0c462922b6fe595a89e1368602db26c6f03f2b2d"
+    },
+    {
+      "locator": "ros2_ws/src/mecanum_nav_rl/config/v3/local_training/system_contracts.yaml",
+      "size_bytes": 5469,
+      "sha256": "14b1ed96e3be6dd5b52059f74289e5df183418bbd7d892a8ff9e17b9ae52c088",
+      "git_ref": "integration",
+      "blob_oid": "791b9f4abd6097b0cd0511e214ebb5217bea762f"
+    },
+    {
+      "locator": "ros2_ws/src/mecanum_nav_bringup/mecanum_nav_bringup/sim_eval_tf_ekf_runtime_contract.py",
+      "size_bytes": 5510,
+      "sha256": "29da105b2218795c74d52fbf88418ff1df43d25ced1c575aa413b09f06f4322d",
+      "git_ref": "integration",
+      "blob_oid": "fd42f9a18a122229999f5f7e72239d33d48b07ca"
+    },
+    {
+      "locator": "artifacts/hardware/mecanum_f411_tb6612_ga25_370_rev_a/approval.yaml",
+      "size_bytes": 1884,
+      "sha256": "691e4348de02d1015f75ce54ce45992fb7b913a853d0cfaa862621684a299bd1",
+      "git_ref": "integration",
+      "blob_oid": "5dad3c96233714a001e03011ed61053d8902880c"
+    },
+    {
+      "locator": "ros2_ws/src/mecanum_base_bridge/mecanum_base_bridge/wheel_odometry.py",
+      "size_bytes": 4667,
+      "sha256": "a0e45cec73034ede1cc48d466b7d96a4b824461bdb7b1fc44430ce94fa840746",
+      "git_ref": "manual",
+      "blob_oid": "7f16433764460832467b48d2424501f9c7266241"
+    },
+    {
+      "locator": "ros2_ws/src/mecanum_base_bridge/mecanum_base_bridge/bridge_node.py",
+      "size_bytes": 13298,
+      "sha256": "3582e358167094e8c383fb59807fddc52907bda65bd8747d664725005b2ec4bd",
+      "git_ref": "manual",
+      "blob_oid": "322a7aa862eacfac769517a9321d3f1b7a62ccb2"
+    },
+    {
+      "locator": "ros2_ws/src/mecanum_base_bridge/mecanum_base_bridge/hardware_config.py",
+      "size_bytes": 12246,
+      "sha256": "d98dbaf2391f517aa3bd4de8e408326a15c8f60e49c1c4e3b82267f6cec3fa71",
+      "git_ref": "manual",
+      "blob_oid": "c117e05d169cfb3661ce2887c6df9f5913a3303f"
+    },
+    {
+      "locator": "firmware_STM32/Core/Src/mecanum_kinematics.c",
+      "size_bytes": 2985,
+      "sha256": "cc15b7428659abb329d55b70833fb5ddfda04624e52f67206bcd85c9fb167256",
+      "git_ref": "manual",
+      "blob_oid": "0058b27803fdcab21a54bb2a7a5e3522e1659d94"
+    },
+    {
+      "locator": "firmware_STM32/Core/Src/slam_manual_slam_profile.c",
+      "size_bytes": 2981,
+      "sha256": "0b39af17a9a62464365dd41c4170846df9a416e4195ca51ceb74867ae1706a37",
+      "git_ref": "manual",
+      "blob_oid": "5beb1e7155b012dd24df6b2f9431a5daa88e0794"
+    }
+  ],
+  "geometry": {
+    "scope": "DERIVED_OFFLINE",
+    "robot": {
+      "wheelbase_m": 0.216,
+      "track_m": 0.19,
+      "K_m": 0.203,
+      "diameter_m": 0.097,
+      "outer_m": [
+        0.39,
+        0.24,
+        0.23
+      ],
+      "mass_kg": 2
+    },
+    "b2": {
+      "centers_m": {
+        "Wheel_LF_1": [
+          0.108,
+          0.11109,
+          -0.0175
+        ],
+        "Wheel_RF_1": [
+          0.108,
+          -0.11109,
+          -0.0175
+        ],
+        "Wheel_RB_1": [
+          -0.108,
+          -0.11109,
+          -0.0175
+        ],
+        "Wheel_LB_1": [
+          -0.108,
+          0.11109,
+          -0.0175
+        ]
+      },
+      "wheelbase_m": 0.216,
+      "track_m": 0.22218,
+      "K_m": 0.21909,
+      "declared_mass_by_link_kg": {
+        "base_link": 2.0,
+        "Wheel_LF_1": 0.15,
+        "Wheel_RF_1": 0.15,
+        "Wheel_RB_1": 0.15,
+        "Wheel_LB_1": 0.15
+      },
+      "explicit_total_kg": 2.6,
+      "base_collision_box_m": [
+        0.4,
+        0.28,
+        0.1
+      ]
+    },
+    "xacro": {
+      "declared_mass_by_link_kg": {
+        "base_link": 2.0,
+        "Wheel_LF_1": 0.15,
+        "Wheel_RF_1": 0.15,
+        "Wheel_RB_1": 0.15,
+        "Wheel_LB_1": 0.15,
+        "IntelRealsense_D435_Multibody_1": 0.35
+      },
+      "total_kg": 2.95,
+      "lidar_xyz_m": [
+        -0.031765,
+        0.0,
+        0.14
+      ]
+    },
+    "nav2_footprint_m": [
+      0.4,
+      0.28
+    ],
+    "nav_minus_outer_full_span_m": [
+      0.010000000000000009,
+      0.040000000000000036
+    ],
+    "track_difference_m": 0.032179999999999986,
+    "track_relative_percent": 16.93684210526316,
+    "K_difference_m": 0.016089999999999993,
+    "rotation_wheel_component_change_percent": 7.926108374384233,
+    "same_wheel_yaw_change_percent": -7.3440138755762385,
+    "b2_minus_owner_kg": 0.6000000000000001,
+    "b2_relative_mass_percent": 30.000000000000004,
+    "interpretation": "B2 so với robot. K=(wheelbase+track)/2. wz=r×(−FL+FR−RL+RR)/(4K) cho vận tốc góc bánh. Hệ số 1/2 lịch sử đã sửa ở integration. Sai khác K vẫn còn. Tổng mass chỉ cộng từng model độc lập, chưa biết inertia sau nạp. Footprint là biên lập kế hoạch, khác visual và padding an toàn.",
+    "wheel_diameter_b2_m": 0.097,
+    "xacro_minus_owner_kg": 0.9500000000000002,
+    "xacro_minus_b2_kg": 0.3500000000000001
+  },
+  "encoder": {
+    "cycles_per_channel": 11,
+    "decode": 4,
+    "gear_ratio": 21.3,
+    "nominal_cpr": 937.2,
+    "approx_cpr": 906,
+    "calibrated_cpr": null,
+    "counts_per_m": [
+      {
+        "cpr": 937.2,
+        "counts_per_m": 3075.464178674728
+      },
+      {
+        "cpr": 906,
+        "counts_per_m": 2973.0799678609724
+      }
+    ],
+    "fixed_counts_change_percent_937_to_906": 3.443708609271523,
+    "fixed_distance_counts_change_percent": -3.3290653008962945,
+    "interpretation": "CPR/(πD). Với cùng delta và dt, chuyển từ 937,2 sang 906 tăng cùng tỷ lệ quãng tiến, ngang, yaw và tốc độ bánh theo m/s. counts/s gốc giữ nguyên. Chưa biết sai số từng bánh, tải và trượt."
+  },
+  "envelope": {
+    "source": "B2 local_training × CFG-01 × manual / slam_manual_slam_profile.c",
+    "scope": "DERIVED_OFFLINE",
+    "wheel_order": [
+      "FL",
+      "FR",
+      "RL",
+      "RR"
+    ],
+    "box_corners": [
+      {
+        "vx_mps": 0.25,
+        "vy_mps": 0.2,
+        "wz_radps": 0.8,
+        "target_cps": [
+          -345.6821736830395,
+          1883.4142630204037,
+          884.5034977868515,
+          653.2285915505122
+        ]
+      },
+      {
+        "vx_mps": 0.25,
+        "vy_mps": 0.2,
+        "wz_radps": -0.8,
+        "target_cps": [
+          653.2285915505122,
+          884.5034977868515,
+          1883.4142630204037,
+          -345.6821736830395
+        ]
+      },
+      {
+        "vx_mps": 0.25,
+        "vy_mps": -0.2,
+        "wz_radps": 0.8,
+        "target_cps": [
+          884.5034977868515,
+          653.2285915505122,
+          -345.6821736830395,
+          1883.4142630204037
+        ]
+      },
+      {
+        "vx_mps": 0.25,
+        "vy_mps": -0.2,
+        "wz_radps": -0.8,
+        "target_cps": [
+          1883.4142630204037,
+          -345.6821736830395,
+          653.2285915505122,
+          884.5034977868515
+        ]
+      },
+      {
+        "vx_mps": -0.25,
+        "vy_mps": 0.2,
+        "wz_radps": 0.8,
+        "target_cps": [
+          -1883.4142630204037,
+          345.6821736830395,
+          -653.2285915505122,
+          -884.5034977868515
+        ]
+      },
+      {
+        "vx_mps": -0.25,
+        "vy_mps": 0.2,
+        "wz_radps": -0.8,
+        "target_cps": [
+          -884.5034977868515,
+          -653.2285915505122,
+          345.6821736830395,
+          -1883.4142630204037
+        ]
+      },
+      {
+        "vx_mps": -0.25,
+        "vy_mps": -0.2,
+        "wz_radps": 0.8,
+        "target_cps": [
+          -653.2285915505122,
+          -884.5034977868515,
+          -1883.4142630204037,
+          345.6821736830395
+        ]
+      },
+      {
+        "vx_mps": -0.25,
+        "vy_mps": -0.2,
+        "wz_radps": -0.8,
+        "target_cps": [
+          345.6821736830395,
+          -1883.4142630204037,
+          -884.5034977868515,
+          -653.2285915505122
+        ]
+      }
+    ],
+    "ideal_peak_cps": 1883.4142630204037,
+    "manual_target_cap_cps": 2000,
+    "experimental_target_cap_cps": 1400,
+    "pwm_cap_permille": 400,
+    "feedforward": {
+      "forward": {
+        "FL": {
+          "u0_permille": 40.330665,
+          "kv_permille_per_cps": 0.217819026,
+          "estimate_permille": 450.57412532561216
+        },
+        "FR": {
+          "u0_permille": 32.415574,
+          "kv_permille_per_cps": 0.23181148,
+          "estimate_permille": 469.01262176386905
+        },
+        "RL": {
+          "u0_permille": 61.698998,
+          "kv_permille_per_cps": 0.21267958,
+          "estimate_permille": 462.26275242518903
+        },
+        "RR": {
+          "u0_permille": 37.521999,
+          "kv_permille_per_cps": 0.22398183,
+          "estimate_permille": 459.3725722794113
+        }
+      },
+      "reverse": {
+        "FL": {
+          "u0_permille": 36.253577,
+          "kv_permille_per_cps": 0.225076821,
+          "estimate_permille": 460.16647194669036
+        },
+        "FR": {
+          "u0_permille": 34.233335,
+          "kv_permille_per_cps": 0.226312521,
+          "estimate_permille": 460.4735649515046
+        },
+        "RL": {
+          "u0_permille": 54.760209,
+          "kv_permille_per_cps": 0.223609266,
+          "estimate_permille": 475.90908992792345
+        },
+        "RR": {
+          "u0_permille": 32.7072,
+          "kv_permille_per_cps": 0.229221684,
+          "estimate_permille": 464.4265890391559
+        }
+      }
+    },
+    "actual_body_envelope": null,
+    "production_limits": null,
+    "finding": "GAP-PHY-002. (|vx|+|vy|+K|wz|) × CPR/(πD). u0 + kv × peak vượt trần PWM ở cả tám cặp bánh/chiều dù dưới target cap bench. Chưa suy ra đáp ứng quá độ hoặc tốc độ đạt được. Cần miền chung đo ngoài cho PPO và DWB.",
+    "component_limits": {
+      "vx_m_s": 0.25,
+      "vy_m_s": 0.2,
+      "wz_rad_s": 0.8
+    }
+  },
+  "ekf": {
+    "sim_eval": {
+      "use_sim_time": true,
+      "frequency": 30.0,
+      "sensor_timeout": 0.2,
+      "two_d_mode": true,
+      "publish_tf": true,
+      "publish_acceleration": false,
+      "reset_on_time_jump": true,
+      "use_control": false,
+      "map_frame": "map",
+      "odom_frame": "odom",
+      "base_link_frame": "base_link",
+      "world_frame": "odom",
+      "odom0": "/wheel/odometry_raw",
+      "imu0": "/imu/data",
+      "odom0_config": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "imu0_config": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false
+      ],
+      "odom0_differential": false,
+      "odom0_relative": false,
+      "imu0_differential": false,
+      "imu0_relative": false,
+      "odom0_queue_size": 10,
+      "imu0_queue_size": 20
+    },
+    "sim_selected": {
+      "odom0": [
+        "vx",
+        "vy"
+      ],
+      "imu0": [
+        "yaw",
+        "wz"
+      ]
+    },
+    "manual_selected": {
+      "odom0": [
+        "vx",
+        "vy",
+        "wz"
+      ],
+      "imu0": [
+        "wz"
+      ]
+    },
+    "manual_source": "CFG-02",
+    "interpretation": "Sim dùng /clock và yaw IMU. Manual dùng hai wz và không chọn yaw tuyệt đối. MCU đo encoder, Pi nhận theo monotonic, dt theo chênh MCU, header odom theo ROS now lúc xử lý. Chưa đo callback EKF hoặc sai số tương quan. Không suy lỗi fusion.",
+    "queues": "Wheel 10 ở cả hai. IMU 20 ở sim, 10 ở CFG-02. Queue là tham số cấu hình, chưa đo backlog."
+  },
+  "lidar": {
+    "b2": {
+      "samples": 500,
+      "hz": 10.0,
+      "pose_m_rad": [
+        -0.031765,
+        0.0,
+        0.14,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "gazebo_xacro_sensor": {
+      "samples": 500,
+      "hz": 6.0
+    },
+    "actual_loaded_model": null,
+    "configuration": [
+      "CFG-03",
+      "CFG-04"
+    ],
+    "historical": "340 phần tử ở last, tần số đến ROS khác mức 6 Hz cấu hình. Số hữu hạn có thể gồm 0. Tuổi stamp không phải trễ toàn chuỗi.",
+    "hypotheses": [
+      "Phản chiếu do quy ước góc, trục quang, TF hoặc hiển thị. Dùng chuẩn trước, trái, phải rồi so sánh y ở raw, TF, RViz và map.",
+      "Chồng bản đồ khi quay có thể liên quan thời gian từng tia, gyro, CPR, trượt, TF hoặc matching. Cần góc ngoài và chuỗi đồng bộ trước kết luận."
+    ],
+    "verified_cause": null
+  },
+  "pid_inventory": {
+    "distribution": {
+      "bin": {
+        "PID0": 8,
+        "KIN2": 3,
+        "PID1": 9,
+        "PID2": 2,
+        "PID3": 12,
+        "PID4": 1
+      },
+      "csv": {
+        "PID0": 8,
+        "PID1": 9,
+        "PID2": 2,
+        "PID3": 1
+      },
+      "txt": {
+        "PID0": 1,
+        "PID1": 8,
+        "PID2": 2,
+        "PID3": 8,
+        "PID4": 1
+      }
+    },
+    "unique_files": 75,
+    "subset": "S2R-EV-010",
+    "use": "M01/M06 và GAP-PHY-001. Phân tích duty/tốc độ PID0, bám từng bánh PID1, coupling PID2, ramp và sàn PID3, target hỗn hợp PID4. Header lịch sử là ứng viên. Chỉ giải mã KIN2. Không cộng CSV, TXT hay bản sao thành số lần đo."
+  },
+  "safety": {
+    "refs": [
+      {
+        "locator": "firmware_STM32/Core/Src/main.c",
+        "size_bytes": 17410,
+        "sha256": "ee121e1757929287f3639512e10ed52688391b022a86d13f5772a46ae938fdd6",
+        "git_ref": "manual",
+        "blob_oid": "6a097925882e554b3682069d0cf27b9e7b7480c5"
+      },
+      {
+        "locator": "firmware_STM32/Core/Src/control_safety_runtime.c",
+        "size_bytes": 10035,
+        "sha256": "194d3fd427288bbd2c19618a48f1a243471d908a2a7b0bbf89001e2dc563da3e",
+        "git_ref": "manual",
+        "blob_oid": "24e63db899c54e87fddbbfe6c37edeee585ee44e"
+      },
+      {
+        "locator": "firmware_STM32/Core/Inc/control_safety_runtime.h",
+        "size_bytes": 1785,
+        "sha256": "25c895bd9667c0400e734c23898741153d95b8ae9d312afdc400a76e062e5909",
+        "git_ref": "manual",
+        "blob_oid": "52fc798de5775b20c78141624fcabc0eff984306"
+      },
+      {
+        "locator": "firmware_STM32/Core/Src/slam_bench_motor_runtime.c",
+        "size_bytes": 11722,
+        "sha256": "b80a4628c5f0e538b20c8cad5c8ea0124d22b4f420cc544f9f355fb5603eb23e",
+        "git_ref": "manual",
+        "blob_oid": "f9b26a934c75f00bf7688ca4a7edee47442bf84f"
+      },
+      {
+        "locator": "firmware_STM32/Core/Src/safety_io.c",
+        "size_bytes": 1893,
+        "sha256": "97ceb7ec88ac9c3b36e5d0ae622cf096aa60ca573993d091c02837f13762c608",
+        "git_ref": "manual",
+        "blob_oid": "bb8663709859c61fa8f1d0e77ee116cf18e92dc6"
+      },
+      {
+        "locator": "firmware_STM32/Core/Src/telemetry.c",
+        "size_bytes": 3325,
+        "sha256": "ee750fb8695c7f48e0c740b24734ae20eeb39fd8463ae5e115ae775fa65185bf",
+        "git_ref": "manual",
+        "blob_oid": "a880e6a085fc395c73847502a70a98418f690fa6"
+      },
+      {
+        "locator": "ros2_ws/src/mecanum_base_bridge/mecanum_base_bridge/bridge_session.py",
+        "size_bytes": 24761,
+        "sha256": "3ad197d93a0c80410ece0adc5d1166346bcb1ba13625b5155928f671507f61c7",
+        "git_ref": "manual",
+        "blob_oid": "d883778896b94787ce28b4609ea177af67605e65"
+      },
+      {
+        "locator": "docs/governance/decisions/ACR-MANUAL-SLAM-DIRECT-JOY-CMD-VEL.md",
+        "size_bytes": 10008,
+        "sha256": "8141c5c12a5f2b3ef0a5b97a807ddd81af9f296ce32342fdc69dc087d2745d3b",
+        "git_ref": "manual",
+        "blob_oid": "1c7810fb83ae67acef0c7bb2c98d0fcaa310509f"
+      },
+      {
+        "locator": "firmware_STM32/Core/Inc/main.h",
+        "size_bytes": 2846,
+        "sha256": "ddaedea22281e6e323f9f4d4e7b7ada20af3eb9a7162b77f2fa055cc4612d7d7",
+        "git_ref": "manual",
+        "blob_oid": "ebe719b56ccf020a116e4a3773a2ee3246f33b7b"
+      },
+      {
+        "locator": "ros2_ws/src/mecanum_base_bridge/mecanum_base_bridge/transport.py",
+        "size_bytes": 5392,
+        "sha256": "779c6c4f2babe68a6c024c41eb24af429bb1100ac91e187ceab4eea86c1ff5b1",
+        "git_ref": "manual",
+        "blob_oid": "49f63424758c72cc053a58474a870dcf779d55ac"
+      }
+    ],
+    "scope": "SOURCE_VERIFIED",
+    "finding": "main.c 522–525 vô hiệu expiry trong profile bench hợp lệ. Lọc tuổi candidate 200 ms vẫn còn. Pi bỏ lệnh cũ sau 100 ms, im lặng có thể giữ target nếu chưa phát hiện lỗi transport. Lỗi transport đã nhận diện có nhánh stop. Tracking 16384 có thể nonfatal, E-stop phụ UNKNOWN.",
+    "hardware": "Hai ELF Pi do AUTO-00 báo có digest cấu hình 13/11 khác CFG-01. Chưa xác minh MCU, dấu motor, CPR, gate và ngắt điện độc lập. Hai STBY chung PB10 và công tắc tổng theo Owner. Chưa xác nhận cách ly dẫn động cho cảm biến.",
+    "pb10": "main.h định nghĩa MCU_MOTOR_ENABLE trên PB10. safety_io.c ghi GPIO này. Đây là đường điều khiển MCU theo source. Không xác nhận mạch gate vật lý."
+  }
+}

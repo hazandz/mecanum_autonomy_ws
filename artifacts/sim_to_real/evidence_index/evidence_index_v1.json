@@ -1,0 +1,1553 @@
+{
+  "schema_version": "s2r.evidence_index/v1",
+  "as_of_ict": "2026-12-19",
+  "base_commit": "3fbfb42acd79d0ab1a14f407b61734027e3b8077",
+  "base_tree": "10cb8ffba44fe81c9a1b8040008a77ff4b03660a",
+  "purpose": "Hồ sơ offline S2R. Không nạp vào runtime. Không cấp quyền vận hành.",
+  "current_mcu_identity": "CURRENT_MCU_IDENTITY_UNVERIFIED",
+  "active_configuration": "ACTIVE_CONFIGURATION_UNKNOWN",
+  "production_approved": false,
+  "git_objects": {
+    "integration": {
+      "commit": "3fbfb42acd79d0ab1a14f407b61734027e3b8077",
+      "tree": "10cb8ffba44fe81c9a1b8040008a77ff4b03660a"
+    },
+    "manual": {
+      "commit": "148fe4c4d812ee05670a15e2ed89348f5d3a86e5",
+      "tree": "bad025996bedab7856b825d5ae37a5cbb8f9d415"
+    },
+    "snapshot": {
+      "commit": "cec44a66697b6370cd3b2d720f68924b9058699e",
+      "tree": "e0a0b3e0f3c55453f4beba89b20f679567c5d0c4"
+    },
+    "uart": {
+      "commit": "e5aea0fef77c6f7d12d9569a2c06da52ef4c5b46",
+      "tree": "b52a9cf18c790b621ae95406623d09b9c5673e41"
+    },
+    "closure": {
+      "commit": "0d3120daed732e9596ffb1f1029e7dc788e580ab",
+      "tree": "0000724d7580589bebbc31437c40d11f463e3a27"
+    },
+    "u6": {
+      "commit": "be2bea60fbd0e96390dfef01cfa87d6f1dd5c0fe",
+      "tree": "c2614352f609d8945bc6e3f1253ed531142839aa"
+    },
+    "wp12": {
+      "commit": "476d114697f5f3fb034dddd48c82d9297c3888b7",
+      "tree": "e531ef556594ec57429bc1887f9f7141cfbc0a88"
+    },
+    "pid4": {
+      "commit": "231010db7de8a3f49f49a715da4339e129a48755",
+      "tree": "d393fd54cd4aa570a2fac81e3a90f33b9d9eccc9"
+    },
+    "kin1": {
+      "commit": "cdfe81ed2d57cd18e94ee4b53c84a7c95679b321",
+      "tree": "810ca144712e64f1c49c45ce969d744cd3d2b481"
+    },
+    "kin2": {
+      "commit": "515e4256f39340fa0de174e9bde01018dac81449",
+      "tree": "9b2cda0bf823f50b90a38bf2560df9d2dd062baa"
+    },
+    "harness": {
+      "commit": "4ffb9cf49d3efb0309111f61e938c08d67ca1479",
+      "tree": "f0162962a38c9c3ab2d94b1d86b30ff3523fd85d"
+    }
+  },
+  "locators": {
+    "LAPTOP_E1": "slam-rviz-investigation-20261210T230545/handoff",
+    "LAPTOP_E2": "slam-recurrence-20261211T215656",
+    "LAPTOP_E5": "slam-flow-evidence-20261210T2240",
+    "PID_KIN_LAB": "mecanum_autonomy_ws_pid0_ff_lab",
+    "PI_HOME": "PI_HOME/u6-runtime-evidence và PI_HOME/maps theo AUTO-00, chưa đọc Pi trong AUTO-01",
+    "REPOSITORY_RELATIVE_PATH": "Git object theo git_objects"
+  },
+  "method": "Băm SHA-256 theo byte. expected_sha256 từ bàn giao AUTO-01. Member TAR thường được đọc theo luồng và đối chiếu bản laptop. Kiểm chọn lọc, không xác nhận toàn bộ archive. Blob OID và commit trong bảng Git khác hash byte. Không dùng mtime làm phiên bản firmware.",
+  "groups": [
+    {
+      "id": "S2R-EV-001",
+      "root": "LAPTOP_E1",
+      "kind": "TAR PI run20–23",
+      "period": "2026-12-10/11",
+      "source_ref": "manual + thay đổi lịch sử",
+      "configuration": [
+        "CFG-01",
+        "CFG-02",
+        "CFG-03",
+        "CFG-04"
+      ],
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "SHA-256 khớp mốc bàn giao. Archive có đối chiếu các member liệt kê.",
+      "status": "RAW_HASH_MATCH",
+      "files": [
+        {
+          "locator": "pi-final-evidence.tar.gz",
+          "size_bytes": 4691257,
+          "sha256": "10d1703794625366277daaad9df09bdffbe4dd123021ae4996ccdef6884077d0",
+          "expected_sha256": "10d1703794625366277daaad9df09bdffbe4dd123021ae4996ccdef6884077d0",
+          "verification": "VERIFIED_HASH",
+          "members": [
+            {
+              "locator": "raw/slam-measure-packet23-20261211.jsonl",
+              "size_bytes": 10532267,
+              "sha256": "d05f87bf6a5334a40e36da0694170fd4bd38a4267905e77dbc3149d9ab0c6286"
+            },
+            {
+              "locator": "pi-config/hardware_manifest_watchdog_bench.yaml",
+              "size_bytes": 4110,
+              "sha256": "d5dd706cb74c55a52b91f064d57edcdee83c026c1a6809a21c0cf0e263d92a3e"
+            },
+            {
+              "locator": "pi-config/config/ekf_wheel_gyro.yaml",
+              "size_bytes": 787,
+              "sha256": "837da31912b3cbdddc6c6a336842ab9cad78556d0087005e3ea0cb2285b7149d"
+            },
+            {
+              "locator": "pi-config/config/manual_slam_extrinsics.yaml",
+              "size_bytes": 349,
+              "sha256": "8e6b7b7a6c9d9bac3e6d46952f9136a8fb9e74b7e4e1b88bcb33a2fef8b650bf"
+            },
+            {
+              "locator": "pi-config/x3_real.yaml",
+              "size_bytes": 627,
+              "sha256": "ec3a91fdf903d3f86641bf042be72d99a900a03a4198786e42b9c05625cbde22"
+            },
+            {
+              "locator": "maps/diag_20261211T0059_stationary/map.pgm",
+              "size_bytes": 10894,
+              "sha256": "2f44d397d45b5ea03948b94a0dbbecae9819186bc3f76651e7d3a97b53600144"
+            },
+            {
+              "locator": "maps/diag_20261211T0059_stationary/map.yaml",
+              "size_bytes": 125,
+              "sha256": "5a9f75b48a2b29ad2b039f64b681ff5855bb1fd9487b70b549b053537139946c"
+            },
+            {
+              "locator": "maps/diag_final_20261211T0127/map.pgm",
+              "size_bytes": 6853,
+              "sha256": "08a453b9f05bc5503cd1b802f529f5bcb6a19d5b61bd2f1b19bf949f33b92cb5"
+            },
+            {
+              "locator": "maps/diag_final_20261211T0127/map.yaml",
+              "size_bytes": 125,
+              "sha256": "ee5b45edf117dd822eb41738738621374b2ea45c36ba9230f0ead240f266f453"
+            }
+          ]
+        }
+      ],
+      "size_bytes": 4691257,
+      "relationship": "Nguồn của EV-002 và EV-003",
+      "limitations": "Run23 có 5 snapshot bánh khác 0 trong viewer.",
+      "missing": "Full ranges, gyro từng mẫu, chuẩn ngoài",
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LIDAR-002",
+        "GAP-TIME-001",
+        "GAP-LOC-001",
+        "GAP-PI-001"
+      ],
+      "measurements": [
+        "M02",
+        "M04",
+        "M05",
+        "M10",
+        "M12"
+      ]
+    },
+    {
+      "id": "S2R-EV-002",
+      "root": "LAPTOP_E1",
+      "kind": "Summary run23 và lượt trước",
+      "period": "2026-12-10/11",
+      "source_ref": "manual + thay đổi lịch sử",
+      "configuration": [
+        "CFG-01",
+        "CFG-02",
+        "CFG-03",
+        "CFG-04"
+      ],
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "SHA-256 khớp mốc bàn giao. Archive có đối chiếu các member liệt kê.",
+      "status": "VERIFIED_HASH",
+      "files": [
+        {
+          "locator": "final-measurement-summary.json",
+          "size_bytes": 85805,
+          "sha256": "3d591017aa1a1227f6640840250fd3334d7801490ae2cc5fad9f3bd6544fe47a",
+          "expected_sha256": "3d591017aa1a1227f6640840250fd3334d7801490ae2cc5fad9f3bd6544fe47a",
+          "verification": "VERIFIED_HASH"
+        }
+      ],
+      "size_bytes": 85805,
+      "relationship": "Dẫn xuất từ các batch, gồm EV-001",
+      "limitations": "Tần số nhận, không suy tốc độ quay.",
+      "missing": "Full ranges, gyro từng mẫu, chuẩn ngoài",
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LIDAR-002",
+        "GAP-TIME-001",
+        "GAP-LOC-001",
+        "GAP-PI-001"
+      ],
+      "measurements": [
+        "M02",
+        "M04",
+        "M05",
+        "M10",
+        "M12"
+      ]
+    },
+    {
+      "id": "S2R-EV-003",
+      "root": "LAPTOP_E1",
+      "kind": "Báo cáo RViz",
+      "period": "2026-12-10/11",
+      "source_ref": "manual + thay đổi lịch sử",
+      "configuration": [
+        "CFG-01",
+        "CFG-02",
+        "CFG-03",
+        "CFG-04"
+      ],
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "SHA-256 khớp mốc bàn giao. Archive có đối chiếu các member liệt kê.",
+      "status": "VERIFIED_HASH",
+      "files": [
+        {
+          "locator": "BAO_CAO_DIEU_TRA.txt",
+          "size_bytes": 14341,
+          "sha256": "a1e6c89e3e60467d433883dc19e5ef655edece0fd2a6c9576515fcc03966894e",
+          "expected_sha256": "a1e6c89e3e60467d433883dc19e5ef655edece0fd2a6c9576515fcc03966894e",
+          "verification": "VERIFIED_HASH"
+        }
+      ],
+      "size_bytes": 14341,
+      "relationship": "Mô tả EV-001",
+      "limitations": "Mâu thuẫn đứng yên, không dùng làm chuẩn.",
+      "missing": "Full ranges, gyro từng mẫu, chuẩn ngoài",
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LIDAR-002",
+        "GAP-TIME-001",
+        "GAP-LOC-001",
+        "GAP-PI-001"
+      ],
+      "measurements": [
+        "M02",
+        "M04",
+        "M05",
+        "M10",
+        "M12"
+      ]
+    },
+    {
+      "id": "S2R-EV-004",
+      "root": "LAPTOP_E1",
+      "kind": "Danh sách checksum",
+      "period": "2026-12-10/11",
+      "source_ref": "manual + thay đổi lịch sử",
+      "configuration": [
+        "CFG-01",
+        "CFG-02",
+        "CFG-03",
+        "CFG-04"
+      ],
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "SHA-256 khớp mốc bàn giao. Archive có đối chiếu các member liệt kê.",
+      "status": "VERIFIED_HASH",
+      "files": [
+        {
+          "locator": "FINAL_ARTIFACT_SHA256SUMS",
+          "size_bytes": 2814,
+          "sha256": "f931ee24f59ebf770c60d3da0cbd83cba2293c0169459e64204a13af016eb713",
+          "expected_sha256": "f931ee24f59ebf770c60d3da0cbd83cba2293c0169459e64204a13af016eb713",
+          "verification": "VERIFIED_HASH"
+        }
+      ],
+      "size_bytes": 2814,
+      "relationship": "Đối chiếu EV-001 đến EV-003",
+      "limitations": "Chỉ kiểm chọn lọc các mục.",
+      "missing": "Full ranges, gyro từng mẫu, chuẩn ngoài",
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LIDAR-002",
+        "GAP-TIME-001",
+        "GAP-LOC-001",
+        "GAP-PI-001"
+      ],
+      "measurements": [
+        "M02",
+        "M04",
+        "M05",
+        "M10",
+        "M12"
+      ]
+    },
+    {
+      "id": "S2R-EV-005",
+      "root": "LAPTOP_E2",
+      "kind": "TAR measurements Pi",
+      "period": "2026-12-11/12",
+      "source_ref": "manual + thay đổi lịch sử",
+      "configuration": [
+        "CFG-01",
+        "CFG-02",
+        "CFG-03",
+        "CFG-04"
+      ],
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "SHA-256 khớp mốc bàn giao. Archive có đối chiếu các member liệt kê.",
+      "status": "RAW_HASH_MATCH",
+      "files": [
+        {
+          "locator": "pi-final-measurements.tar.gz",
+          "size_bytes": 60626824,
+          "sha256": "086ace5a84fa4e64c42f205b00f2a1975430f79c6ff3a422f2d3dcdfaf8cf709",
+          "expected_sha256": "086ace5a84fa4e64c42f205b00f2a1975430f79c6ff3a422f2d3dcdfaf8cf709",
+          "verification": "VERIFIED_HASH",
+          "members": [
+            {
+              "locator": "./pi-raw18.jsonl",
+              "size_bytes": 18511279,
+              "sha256": "d530c5b079b61fe87ff7ac38b7f2671e66081637050f0485b96a019ebfc3f405"
+            },
+            {
+              "locator": "./pi-raw17.jsonl",
+              "size_bytes": 18746306,
+              "sha256": "eb683fd861446eed229a6a8ec3664b723d554bb2391f963fa964b79fa112f14f"
+            }
+          ]
+        }
+      ],
+      "size_bytes": 60626824,
+      "relationship": "Dữ liệu cho EV-007",
+      "limitations": "Dùng member trial17 đủ byte. Loại bản rút ngắn ngoài archive.",
+      "missing": "Full ranges, gyro từng mẫu, chuẩn ngoài",
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LIDAR-002",
+        "GAP-TIME-001",
+        "GAP-LOC-001",
+        "GAP-PI-001"
+      ],
+      "measurements": [
+        "M02",
+        "M04",
+        "M05",
+        "M10",
+        "M12"
+      ],
+      "excluded_copy": {
+        "locator": "pi-raw17.jsonl",
+        "size_bytes": 17596416,
+        "sha256": "363013a3bbddbbb4e6a524296a33d5b6eb0df09a034254037345c52cc1d97632",
+        "status": "REJECTED",
+        "json_error_lines": [
+          33395
+        ],
+        "reason": "Bản ngoài archive ngắn và lỗi JSON. Loại khỏi thống kê, giữ nguyên."
+      }
+    },
+    {
+      "id": "S2R-EV-006",
+      "root": "LAPTOP_E2",
+      "kind": "TAR snapshot",
+      "period": "2026-12-11/12",
+      "source_ref": "manual + thay đổi lịch sử",
+      "configuration": [
+        "CFG-01",
+        "CFG-02",
+        "CFG-03",
+        "CFG-04"
+      ],
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "SHA-256 khớp mốc bàn giao. Archive có đối chiếu các member liệt kê.",
+      "status": "RAW_HASH_MATCH",
+      "files": [
+        {
+          "locator": "pi-final-snapshot.tar.gz",
+          "size_bytes": 162166,
+          "sha256": "3ff1963b46887f4ae7a6495c0ecae9e4fff93d9e3fded2b5431546b996e74f01",
+          "expected_sha256": "3ff1963b46887f4ae7a6495c0ecae9e4fff93d9e3fded2b5431546b996e74f01",
+          "verification": "VERIFIED_HASH",
+          "members": [
+            {
+              "locator": "config/hardware_manifest_watchdog_bench.yaml",
+              "size_bytes": 4110,
+              "sha256": "d5dd706cb74c55a52b91f064d57edcdee83c026c1a6809a21c0cf0e263d92a3e"
+            },
+            {
+              "locator": "config/config/ekf_wheel_gyro.yaml",
+              "size_bytes": 787,
+              "sha256": "837da31912b3cbdddc6c6a336842ab9cad78556d0087005e3ea0cb2285b7149d"
+            },
+            {
+              "locator": "config/config/manual_slam_extrinsics.yaml",
+              "size_bytes": 349,
+              "sha256": "8e6b7b7a6c9d9bac3e6d46952f9136a8fb9e74b7e4e1b88bcb33a2fef8b650bf"
+            },
+            {
+              "locator": "config/x3_real.yaml",
+              "size_bytes": 627,
+              "sha256": "ec3a91fdf903d3f86641bf042be72d99a900a03a4198786e42b9c05625cbde22"
+            },
+            {
+              "locator": "system.json",
+              "size_bytes": 841514,
+              "sha256": "04625ed5fb89cb67ad2ac8be578c75c670199f2e7272d53fe66513417c18311a"
+            }
+          ]
+        }
+      ],
+      "size_bytes": 162166,
+      "relationship": "Bốn CFG trùng bản lưu EV-001",
+      "limitations": "Nguồn hỗn hợp, không xác nhận deployment theo một commit.",
+      "missing": "Full ranges, gyro từng mẫu, chuẩn ngoài",
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LIDAR-002",
+        "GAP-TIME-001",
+        "GAP-LOC-001",
+        "GAP-PI-001"
+      ],
+      "measurements": [
+        "M02",
+        "M04",
+        "M05",
+        "M10",
+        "M12"
+      ]
+    },
+    {
+      "id": "S2R-EV-007",
+      "root": "LAPTOP_E2",
+      "kind": "Summary trial17/18",
+      "period": "2026-12-11/12",
+      "source_ref": "manual + thay đổi lịch sử",
+      "configuration": [
+        "CFG-01",
+        "CFG-02",
+        "CFG-03",
+        "CFG-04"
+      ],
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "SHA-256 khớp mốc bàn giao. Archive có đối chiếu các member liệt kê.",
+      "status": "VERIFIED_HASH",
+      "files": [
+        {
+          "locator": "final-runtime-summary.json",
+          "size_bytes": 12384,
+          "sha256": "b1be976998e2f0fd0f16c20f1edcfefa71ad0851aef584a634aebdda7c9d8077",
+          "expected_sha256": "b1be976998e2f0fd0f16c20f1edcfefa71ad0851aef584a634aebdda7c9d8077",
+          "verification": "VERIFIED_HASH"
+        }
+      ],
+      "size_bytes": 12384,
+      "relationship": "Dẫn xuất EV-005",
+      "limitations": "Hai lượt viewer, không đại diện toàn bộ điều kiện.",
+      "missing": "Full ranges, gyro từng mẫu, chuẩn ngoài",
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LIDAR-002",
+        "GAP-TIME-001",
+        "GAP-LOC-001",
+        "GAP-PI-001"
+      ],
+      "measurements": [
+        "M02",
+        "M04",
+        "M05",
+        "M10",
+        "M12"
+      ]
+    },
+    {
+      "id": "S2R-EV-008",
+      "root": "PI_HOME",
+      "kind": "wp07-u6-*.json",
+      "period": "2026-11-10/11",
+      "source_ref": "harness",
+      "configuration": [
+        "efe7d25a2a26fa4a83000959cc3060826793b74dbedca7b1c2e2a881d3d1ed06"
+      ],
+      "firmware_reference": null,
+      "verification": "AUTO_00_REPORTED",
+      "method": "Kế thừa AUTO-00. Không truy cập Pi.",
+      "status": "NOT_AVAILABLE_LOCALLY",
+      "files": [],
+      "size_bytes": null,
+      "relationship": null,
+      "limitations": "Gồm lượt lỗi. CONFIG và ACK không chứng minh bánh quay, dừng hoặc hiệu chuẩn.",
+      "missing": "Raw Pi và nhãn chiều, số vòng",
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-KIN-002",
+        "GAP-TIME-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M06",
+        "M07",
+        "M11"
+      ],
+      "reported_count": 22
+    },
+    {
+      "id": "S2R-EV-009",
+      "root": "PI_HOME",
+      "kind": "slam-*.json và u6-config-only-*.json",
+      "period": "2026-11-11/17",
+      "source_ref": "harness",
+      "configuration": [
+        "efe7d25a2a26fa4a83000959cc3060826793b74dbedca7b1c2e2a881d3d1ed06",
+        "c0e4941d638366d1011bc451aa52d20e77591015bcae5c870dcb359dae3b028d",
+        "f8b8c4f6037be045df431b7dc0f42ccae9ce3d3d2ed671fe655ddc8fc0a3c8ce"
+      ],
+      "firmware_reference": null,
+      "verification": "AUTO_00_REPORTED",
+      "method": "Kế thừa AUTO-00. Không truy cập Pi.",
+      "status": "NOT_AVAILABLE_LOCALLY",
+      "files": [],
+      "size_bytes": null,
+      "relationship": null,
+      "limitations": "Gồm lượt lỗi. CONFIG và ACK không chứng minh bánh quay, dừng hoặc hiệu chuẩn.",
+      "missing": "Raw Pi và nhãn chiều, số vòng",
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-KIN-002",
+        "GAP-TIME-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M06",
+        "M07",
+        "M11"
+      ],
+      "reported_count": 11
+    },
+    {
+      "id": "S2R-EV-010",
+      "root": "PID_KIN_LAB",
+      "kind": "KIN2 floor",
+      "period": "2026-10-25",
+      "source_ref": "kin2",
+      "configuration": "KIN2_1400",
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "SHA-256 theo bàn giao và so byte với Git WP12, giải mã theo pid4_lab.h",
+      "status": "RAW_HASH_MATCH",
+      "files": [
+        {
+          "locator": "kin2_floor_forward_vx020.bin",
+          "size_bytes": 31680,
+          "sha256": "ec2d371e1ff887e962d4dc4930c42c858ab645f2c56e32389a8602551977c9d3",
+          "expected_sha256": "ec2d371e1ff887e962d4dc4930c42c858ab645f2c56e32389a8602551977c9d3",
+          "verification": "VERIFIED_HASH"
+        },
+        {
+          "locator": "kin2_floor_strafe_left_vy010.bin",
+          "size_bytes": 31680,
+          "sha256": "c363289aabdd98a244a3d0d0b5edef01cbb297b6175c29a314ec2a596a608199",
+          "expected_sha256": "c363289aabdd98a244a3d0d0b5edef01cbb297b6175c29a314ec2a596a608199",
+          "verification": "VERIFIED_HASH"
+        },
+        {
+          "locator": "kin2_floor_rotate_cw_wz050.bin",
+          "size_bytes": 31680,
+          "sha256": "cb79f85b05094baec151183e5c041f6ea4031e910b44d7249f60469354c32fca",
+          "expected_sha256": "cb79f85b05094baec151183e5c041f6ea4031e910b44d7249f60469354c32fca",
+          "verification": "VERIFIED_HASH"
+        }
+      ],
+      "size_bytes": 95040,
+      "relationship": {
+        "subset_of": "S2R-EV-011",
+        "same_bytes_as": "S2R-EV-014",
+        "additional_unique_files": 0
+      },
+      "limitations": "Log 25 Hz và PI 50 Hz. Không cộng delta log thay GDB.",
+      "missing": "ELF đã nạp, góc ngoài, sai số chuẩn",
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06"
+      ]
+    },
+    {
+      "id": "S2R-EV-011",
+      "root": "PID_KIN_LAB",
+      "kind": "Raw PID0–4 và KIN2",
+      "period": "2026-10-24/25",
+      "source_ref": "kin2 (tham chiếu schema)",
+      "configuration": null,
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "Đọc trực tiếp và tính SHA-256 byte trên laptop",
+      "status": "RAW_PRESENT",
+      "files": [
+        {
+          "locator": "fl_forward.bin",
+          "size_bytes": 26624,
+          "sha256": "513c9ee70a2d30eaa8828178a7b33f6dec0bb4c86cc63fabcace9acdce6a3484",
+          "family": "PID0",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "fl_reverse.bin",
+          "size_bytes": 26624,
+          "sha256": "c0da48d7cf9e1d25d519e019718abf987d4014c23a73641f0d25875fd9ad8fd0",
+          "family": "PID0",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "fr_forward.bin",
+          "size_bytes": 26624,
+          "sha256": "569b902bf2a1d17ea73a117310e2b8cbb083d605e8af133b361c86e9d77cb2bb",
+          "family": "PID0",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "fr_reverse.bin",
+          "size_bytes": 26624,
+          "sha256": "9f750d78019ba13d7cc41af83c3c7e4e86c95ea77df472864228a3a3ce687408",
+          "family": "PID0",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "kin2_floor_forward_vx020.bin",
+          "size_bytes": 31680,
+          "sha256": "ec2d371e1ff887e962d4dc4930c42c858ab645f2c56e32389a8602551977c9d3",
+          "family": "KIN2"
+        },
+        {
+          "locator": "kin2_floor_rotate_cw_wz050.bin",
+          "size_bytes": 31680,
+          "sha256": "cb79f85b05094baec151183e5c041f6ea4031e910b44d7249f60469354c32fca",
+          "family": "KIN2"
+        },
+        {
+          "locator": "kin2_floor_strafe_left_vy010.bin",
+          "size_bytes": 31680,
+          "sha256": "c363289aabdd98a244a3d0d0b5edef01cbb297b6175c29a314ec2a596a608199",
+          "family": "KIN2"
+        },
+        {
+          "locator": "pid1_fl_forward.bin",
+          "size_bytes": 26624,
+          "sha256": "cc806672875dde0e22b34610610ba9bfe5ccd8c9b87b05c2f6479278534ad2c7",
+          "family": "PID1",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid1_fl_reverse.bin",
+          "size_bytes": 26624,
+          "sha256": "fd47531127fa582899b01be60b067709b8d9ba048699246d03c4de5d31dacb09",
+          "family": "PID1",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid1_fr_forward.bin",
+          "size_bytes": 26624,
+          "sha256": "7effaa73390cd0aa81037c432d7dd15c6dbd4d901d96f08458d4a3c4064b6497",
+          "family": "PID1",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid1_fr_forward_refined.bin",
+          "size_bytes": 26624,
+          "sha256": "8ea046dc1a54756a2d494a687a16a673e7955aebde95fbf419e256e6b34e8aca",
+          "family": "PID1",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid1_fr_reverse.bin",
+          "size_bytes": 26624,
+          "sha256": "d25e83e54fe232c3525571008d2b79fca050eac061aeed6f739bc6b5e018b678",
+          "family": "PID1",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid1_rl_forward.bin",
+          "size_bytes": 26624,
+          "sha256": "b6dd9a79ea7c7c31b2b39d541362065b7b23e250dd09dad2511a5e7c6015222a",
+          "family": "PID1",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid1_rl_reverse.bin",
+          "size_bytes": 26624,
+          "sha256": "e3f564109aa5d465e8e466a7ffb2cc981917b8ed345b0d5a67fb4ed23f11ae66",
+          "family": "PID1",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid1_rr_forward.bin",
+          "size_bytes": 26624,
+          "sha256": "42f969d5da27b7ff271d2ccc150af02e8eee2941f1fd1bf3e3f75ce0c58be127",
+          "family": "PID1",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid1_rr_reverse.bin",
+          "size_bytes": 26624,
+          "sha256": "1a8a2d189c0c096685d4b5e83164697a90cff76261facdc3dc4fe19a70aa532f",
+          "family": "PID1",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid2_all_forward.bin",
+          "size_bytes": 31744,
+          "sha256": "2b45dbd75a88fd5bea68b2b5a1d5e9b3077d6ce479741e3ec7979a1f765ffe49",
+          "family": "PID2",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid2_all_reverse.bin",
+          "size_bytes": 31744,
+          "sha256": "e20a107fc00b0c13ab224ffed4c30deb985528b1372edc1c356b0bc12c93d790",
+          "family": "PID2",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_floor_forward_1000.bin",
+          "size_bytes": 30720,
+          "sha256": "373b49ec1ab8e8c8df2704b945630578585058fe9dd49fbe27b5e5c461bbc138",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_floor_forward_500.bin",
+          "size_bytes": 30720,
+          "sha256": "743f0aac9270e05ddceb1ce718089acf492a78852354785ed3cb200536bfcb43",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_floor_forward_750.bin",
+          "size_bytes": 30720,
+          "sha256": "bd35a1389be9ebc1a24f5330377c4ec6bd27c91d5360ff281a76872293209d78",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_floor_ramp1000.bin",
+          "size_bytes": 30720,
+          "sha256": "efac79d7a25ce9fc7c4be9892607b0a49a07d410a919cb1e6d2daf1b0d33b070",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_floor_reverse500.bin",
+          "size_bytes": 30720,
+          "sha256": "82bc91f5c7fddd37c05d5dbd5e639e6ef8ec63ff8cedaf15a110b8bb6e1e1a63",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_floor_strafe_left300.bin",
+          "size_bytes": 30720,
+          "sha256": "e4a35a83c6d82b9bfecdbaf815415c5b6f297c69488b05d150aa62fe59cbc95f",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_stand_forward_1000.bin",
+          "size_bytes": 30720,
+          "sha256": "c4a3738e73069e3cacff2ab3a6e95e6195d03f37e86c951256e0079007d60fd7",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_stand_ramp1000.bin",
+          "size_bytes": 30720,
+          "sha256": "55ed43c31556837b085a36e23bac303967e16d0ce7f73c8d89b60a6cffeb1a7b",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_stand_reverse500.bin",
+          "size_bytes": 30720,
+          "sha256": "a3c710c8e3b28fde14a1ed628fdae3d1043d4b76e5f3ba20e9a399c9d97361bc",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_stand_rotate_cw300.bin",
+          "size_bytes": 30720,
+          "sha256": "feebf647bd690c41ce6d8ea5999f68d2cb5efb46afca43a8aed1ab56797cade7",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_stand_strafe_left300.bin",
+          "size_bytes": 30720,
+          "sha256": "783e8f3302d2e9a7e62cf9026ef035f23c4206c422bb6addbda93ba862244458",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid3_stand_strafe_right300.bin",
+          "size_bytes": 30720,
+          "sha256": "ec11860fc3ff3370bcbd9dde189cb87f9e601b6cf2a61ccb0f7e110bbf724c26",
+          "family": "PID3",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "pid4_stand_mixed_300_500_700_900.bin",
+          "size_bytes": 31680,
+          "sha256": "bdd59f6180b698ef62d0957faee6b0fe993b26b09b4b22750823e9770658d471",
+          "family": "PID4",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "rl_forward.bin",
+          "size_bytes": 26624,
+          "sha256": "fec7b4a1bb1c46e24b9d60d5136156a36692366ee987f45fdba7ea03928bbfb2",
+          "family": "PID0",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "rl_reverse.bin",
+          "size_bytes": 26624,
+          "sha256": "7617f4c126230988cf150feca6ee2d77884d83622454d831a246461093644d75",
+          "family": "PID0",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "rr_forward.bin",
+          "size_bytes": 26624,
+          "sha256": "2f034a5cd0aac1ca8c6e9117eec4bdcc216535bfbede24a57a05ca6764ca5432",
+          "family": "PID0",
+          "size_consistent_with_header": true
+        },
+        {
+          "locator": "rr_reverse.bin",
+          "size_bytes": 26624,
+          "sha256": "e311711e33e5f2ea41a7df71675e6c4878c30e3ddbc6a6adc20fa57c4e8ab406",
+          "family": "PID0",
+          "size_consistent_with_header": true
+        }
+      ],
+      "size_bytes": 1011456,
+      "relationship": "Bao gồm EV-010",
+      "limitations": "Header tham chiếu tại KIN2, chưa ghép đúng build cho mọi lượt.",
+      "missing": "Provenance riêng, đo thân và tải",
+      "gaps": [
+        "GAP-PHY-001",
+        "GAP-PHY-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06"
+      ]
+    },
+    {
+      "id": "S2R-EV-012",
+      "root": "PID_KIN_LAB",
+      "kind": "Bảng đo PID",
+      "period": "2026-10-24/25",
+      "source_ref": "kin2 (tham chiếu schema)",
+      "configuration": null,
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "Đọc trực tiếp và tính SHA-256 byte trên laptop",
+      "status": "REUSABLE_FOR_OFFLINE_ANALYSIS",
+      "files": [
+        {
+          "locator": "fl_forward.csv",
+          "size_bytes": 21698,
+          "sha256": "a247e6ea4ea9831664cfd2a04fec21954e1c56d34c7348628edfc5a245ec54bd",
+          "family": "PID0",
+          "data_rows": 420,
+          "column_count": 13,
+          "candidate_parent": "fl_forward.bin"
+        },
+        {
+          "locator": "fl_reverse.csv",
+          "size_bytes": 22530,
+          "sha256": "d5773194226cd3eb52514565a88d4623013785bc8ce74419e0d598ed63c898b8",
+          "family": "PID0",
+          "data_rows": 420,
+          "column_count": 13,
+          "candidate_parent": "fl_reverse.bin"
+        },
+        {
+          "locator": "fr_forward.csv",
+          "size_bytes": 21630,
+          "sha256": "b9d214af3265837a001c7369e2896f191400898215164b5f3e284b03d6e17c57",
+          "family": "PID0",
+          "data_rows": 420,
+          "column_count": 13,
+          "candidate_parent": "fr_forward.bin"
+        },
+        {
+          "locator": "fr_reverse.csv",
+          "size_bytes": 22533,
+          "sha256": "e9a09d11dbfdc387e32fb34fba522f5f363938ce19a5522a4e137356a98d199e",
+          "family": "PID0",
+          "data_rows": 420,
+          "column_count": 13,
+          "candidate_parent": "fr_reverse.bin"
+        },
+        {
+          "locator": "pid1_fl_forward.csv",
+          "size_bytes": 39295,
+          "sha256": "37fbde8e9214b8c156ad5464ce1e9e4577c459980093e6f54f7cb2d33dea22a9",
+          "family": "PID1",
+          "data_rows": 375,
+          "column_count": 15,
+          "candidate_parent": "pid1_fl_forward.bin"
+        },
+        {
+          "locator": "pid1_fl_reverse.csv",
+          "size_bytes": 40074,
+          "sha256": "10a74ae78f959baa9dac5ad224e5a7bb33364dc4132533e67bde00d3f4df6959",
+          "family": "PID1",
+          "data_rows": 375,
+          "column_count": 15,
+          "candidate_parent": "pid1_fl_reverse.bin"
+        },
+        {
+          "locator": "pid1_fr_forward.csv",
+          "size_bytes": 39992,
+          "sha256": "8b039dd539ad38602d04dec20a38e4055a0630559d7f585786e40fb041bd4951",
+          "family": "PID1",
+          "data_rows": 375,
+          "column_count": 15,
+          "candidate_parent": "pid1_fr_forward.bin"
+        },
+        {
+          "locator": "pid1_fr_forward_refined.csv",
+          "size_bytes": 39092,
+          "sha256": "bf5b9c0b9dff0ea93ab5d8e0ba1128ee9d3935bc8967a20fab7340190eaf9973",
+          "family": "PID1",
+          "data_rows": 375,
+          "column_count": 15,
+          "candidate_parent": "pid1_fr_forward_refined.bin"
+        },
+        {
+          "locator": "pid1_fr_reverse.csv",
+          "size_bytes": 40960,
+          "sha256": "9039fe80e2ee09ac99c7de7feee0c9ac4ddab3f693700762e8760a6903f52948",
+          "family": "PID1",
+          "data_rows": 375,
+          "column_count": 15,
+          "candidate_parent": "pid1_fr_reverse.bin"
+        },
+        {
+          "locator": "pid1_rl_forward.csv",
+          "size_bytes": 39574,
+          "sha256": "35cbccc15ea034aac9326f2a2015b7aa9656465c18f230f049880cf5510282e0",
+          "family": "PID1",
+          "data_rows": 375,
+          "column_count": 15,
+          "candidate_parent": "pid1_rl_forward.bin"
+        },
+        {
+          "locator": "pid1_rl_reverse.csv",
+          "size_bytes": 40602,
+          "sha256": "b0fb3ce7ba4a63ff5f7a4a857fe429fac54ed32dcd88915493c39a52341e7b18",
+          "family": "PID1",
+          "data_rows": 375,
+          "column_count": 15,
+          "candidate_parent": "pid1_rl_reverse.bin"
+        },
+        {
+          "locator": "pid1_rr_forward.csv",
+          "size_bytes": 39521,
+          "sha256": "646e1d5e3265b6fdfd3600d43c64b0699b48bcece6ccef59b0e929a85ef2efee",
+          "family": "PID1",
+          "data_rows": 375,
+          "column_count": 15,
+          "candidate_parent": "pid1_rr_forward.bin"
+        },
+        {
+          "locator": "pid1_rr_reverse.csv",
+          "size_bytes": 41075,
+          "sha256": "00facc7b3555247fd508b359b73517cb224e8f7b090595a1971a0487a5d40ebb",
+          "family": "PID1",
+          "data_rows": 375,
+          "column_count": 15,
+          "candidate_parent": "pid1_rr_reverse.bin"
+        },
+        {
+          "locator": "pid2_all_forward.csv",
+          "size_bytes": 57811,
+          "sha256": "0ec4f628ed86f5fe673e7ef536962ab78e6f4e6a27054c53eb8b15990b682e9d",
+          "family": "PID2",
+          "data_rows": 187,
+          "column_count": 33,
+          "candidate_parent": "pid2_all_forward.bin"
+        },
+        {
+          "locator": "pid2_all_reverse.csv",
+          "size_bytes": 60036,
+          "sha256": "8f3b0266bbd82c5280530bb1057d45506fbd82f6856b254b9fb999bb18327a75",
+          "family": "PID2",
+          "data_rows": 187,
+          "column_count": 33,
+          "candidate_parent": "pid2_all_reverse.bin"
+        },
+        {
+          "locator": "pid3_floor_forward_500.csv",
+          "size_bytes": 42151,
+          "sha256": "b87abcaaff8863a909c4dfb84afe233609606d16925a0016e109d620d19d9afc",
+          "family": "PID3",
+          "data_rows": 124,
+          "column_count": 39,
+          "candidate_parent": "pid3_floor_forward_500.bin"
+        },
+        {
+          "locator": "rl_forward.csv",
+          "size_bytes": 21330,
+          "sha256": "affd8f101d2389949fbb63423caf8e877b1c0e045f1f081c4c0e3a45023743a7",
+          "family": "PID0",
+          "data_rows": 420,
+          "column_count": 13,
+          "candidate_parent": "rl_forward.bin"
+        },
+        {
+          "locator": "rl_reverse.csv",
+          "size_bytes": 22472,
+          "sha256": "6e6b9efcea961c01d7b185c6653bdb6147db5bc415a67ef5006146512c31f7e2",
+          "family": "PID0",
+          "data_rows": 420,
+          "column_count": 13,
+          "candidate_parent": "rl_reverse.bin"
+        },
+        {
+          "locator": "rr_forward.csv",
+          "size_bytes": 22114,
+          "sha256": "f57c18a7868d18220c430e704740b28784ddaeea2104a5f867b6a0f81484e172",
+          "family": "PID0",
+          "data_rows": 420,
+          "column_count": 13,
+          "candidate_parent": "rr_forward.bin"
+        },
+        {
+          "locator": "rr_reverse.csv",
+          "size_bytes": 22951,
+          "sha256": "1596d7a32bf2f5eebe2f5a555fea3da4dbe9ae45bc66e38d10367538de0df3b6",
+          "family": "PID0",
+          "data_rows": 420,
+          "column_count": 13,
+          "candidate_parent": "rr_reverse.bin"
+        }
+      ],
+      "size_bytes": 697441,
+      "relationship": "Có thể dẫn xuất BIN cùng tên, chưa chứng minh từng cặp",
+      "limitations": "Header tham chiếu tại KIN2, chưa ghép đúng build cho mọi lượt.",
+      "missing": "Provenance riêng, đo thân và tải",
+      "gaps": [
+        "GAP-PHY-001",
+        "GAP-PHY-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06"
+      ]
+    },
+    {
+      "id": "S2R-EV-013",
+      "root": "PID_KIN_LAB",
+      "kind": "Báo cáo PID",
+      "period": "2026-10-24/25",
+      "source_ref": "kin2 (tham chiếu schema)",
+      "configuration": null,
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "Đọc trực tiếp và tính SHA-256 byte trên laptop",
+      "status": "REPORT_ONLY",
+      "files": [
+        {
+          "locator": "pid0_all_results.txt",
+          "size_bytes": 8589,
+          "sha256": "4453f71a64a433fb7f6eb9aaa9743db8b75bb1d366193af2e00263ff7f712244",
+          "family": "PID0"
+        },
+        {
+          "locator": "pid1_fl_forward_analysis.txt",
+          "size_bytes": 1097,
+          "sha256": "1be9f0a6cea33c045422ed7c71bddd6ca19345255ed569931c86c30ca25da404",
+          "family": "PID1"
+        },
+        {
+          "locator": "pid1_fl_forward_analysis_v2.txt",
+          "size_bytes": 1200,
+          "sha256": "9c8669c0a257f2527cbc616bb56207d48decf27fe5a56b5a45254407efbb2ed9",
+          "family": "PID1"
+        },
+        {
+          "locator": "pid1_fl_reverse_analysis.txt",
+          "size_bytes": 1285,
+          "sha256": "26883664395c5bd7a0d23ba0e3b3150ca40272c13838284def409d72bdac6b95",
+          "family": "PID1"
+        },
+        {
+          "locator": "pid1_fl_reverse_analysis_v2.txt",
+          "size_bytes": 1200,
+          "sha256": "bc7717645c640e27b3efdafa68b9994c9c69f478e7b2b7ab6c62375d4901f719",
+          "family": "PID1"
+        },
+        {
+          "locator": "pid1_fr_analysis.txt",
+          "size_bytes": 2664,
+          "sha256": "47349d9be9419710f85fe1f2e0a48208b7a7e58cc0727ba6bde42613571d74bb",
+          "family": "PID1"
+        },
+        {
+          "locator": "pid1_fr_forward_refined_analysis.txt",
+          "size_bytes": 1200,
+          "sha256": "3c2fc97c6110aa90bc69bbdf375986ac74556fbce4465ec741c4e0bbebaf1a86",
+          "family": "PID1"
+        },
+        {
+          "locator": "pid1_rl_analysis.txt",
+          "size_bytes": 2664,
+          "sha256": "bf1ee38890529cd0aff54731c889c061dad8e9114ef2c0d05d8c19c6df6e891e",
+          "family": "PID1"
+        },
+        {
+          "locator": "pid1_rr_analysis.txt",
+          "size_bytes": 2664,
+          "sha256": "e8b9c6d61ff4e4d64cad0f2c2bbf513d4d8be65c3216aed154a494895246f83a",
+          "family": "PID1"
+        },
+        {
+          "locator": "pid2_all_forward_analysis.txt",
+          "size_bytes": 2989,
+          "sha256": "3cd27b7dae05498b01cf2843a8dd0c2e5d10124563a8991fc11a01a5da319b54",
+          "family": "PID2"
+        },
+        {
+          "locator": "pid2_all_reverse_analysis.txt",
+          "size_bytes": 2989,
+          "sha256": "83e7809c6abba45354db80a6213cc6dd5828d5e6d7b5476309feb8a603a2eb75",
+          "family": "PID2"
+        },
+        {
+          "locator": "pid3_floor_forward_500_analysis.txt",
+          "size_bytes": 946,
+          "sha256": "a852212be2706f5cfd2cc604928290e4046c22f9592c10818cbe74a04e77ebb5",
+          "family": "PID3"
+        },
+        {
+          "locator": "pid3_floor_ramp1000_analysis.txt",
+          "size_bytes": 2287,
+          "sha256": "03d04103d7d568fd35ff373a11d127e83491614928d4b2e959f6afe7168748a9",
+          "family": "PID3"
+        },
+        {
+          "locator": "pid3_floor_reverse500_analysis.txt",
+          "size_bytes": 2410,
+          "sha256": "e2515f982dcd88fdc40845cb65a25da2d4c7fc077710e894527757733c1040f2",
+          "family": "PID3"
+        },
+        {
+          "locator": "pid3_stand_ramp1000_analysis.txt",
+          "size_bytes": 2474,
+          "sha256": "de6f42ffaf56b9ca0b99dfe1f8bc9cfd55ce89a695f86139ff2c557cb9f8a1b8",
+          "family": "PID3"
+        },
+        {
+          "locator": "pid3_stand_reverse500_analysis.txt",
+          "size_bytes": 2494,
+          "sha256": "bb5646c414696764b36248fb5043a017762cb7bb5cecb8680a107eeea274f397",
+          "family": "PID3"
+        },
+        {
+          "locator": "pid3_stand_rotate_cw300_analysis.txt",
+          "size_bytes": 2301,
+          "sha256": "ddff4e85a7b10a589c742d01bb613f05be71b2b777e79c48bcbe4cf709617336",
+          "family": "PID3"
+        },
+        {
+          "locator": "pid3_stand_strafe_left300_analysis.txt",
+          "size_bytes": 1868,
+          "sha256": "240d314125cd1f1eade76419d5af42e4eb72a464cf06ca0c9ea96d30786eaab6",
+          "family": "PID3"
+        },
+        {
+          "locator": "pid3_stand_strafe_right300_analysis.txt",
+          "size_bytes": 2331,
+          "sha256": "91d3f8f554b2a2c67151fd3e43a8350d11cc66f6d6bf77b28f28ed207595e59f",
+          "family": "PID3"
+        },
+        {
+          "locator": "pid4_stand_mixed_300_500_700_900_analysis.txt",
+          "size_bytes": 3635,
+          "sha256": "88da959b56cbf155cbe8be5088062162eb3184398baf62d84f2f386fedd77bd9",
+          "family": "PID4"
+        }
+      ],
+      "size_bytes": 49287,
+      "relationship": "Có thể dẫn xuất từ BIN hoặc CSV, không đếm thêm lượt",
+      "limitations": "Header tham chiếu tại KIN2, chưa ghép đúng build cho mọi lượt.",
+      "missing": "Provenance riêng, đo thân và tải",
+      "gaps": [
+        "GAP-PHY-001",
+        "GAP-PHY-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06"
+      ]
+    },
+    {
+      "id": "S2R-EV-014",
+      "root": "REPOSITORY_RELATIVE_PATH",
+      "kind": "Hồ sơ WP12, patch, BIN",
+      "period": "2026-10-25",
+      "source_ref": "wp12",
+      "configuration": "KIN2_1400",
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "Đọc trực tiếp và tính SHA-256 byte trên laptop",
+      "status": "VERIFIED_HASH",
+      "files": [
+        {
+          "locator": "docs/governance/evidence/WP12_STM32_PID_KIN_EXPERIMENTAL_HIL_EVIDENCE.json",
+          "size_bytes": 31703,
+          "sha256": "b43d765c24791e94fa69c3f5f43afea07b8cff9143cd5e7fb73fb6340a6c52e2",
+          "git_ref": "wp12",
+          "blob_oid": "74d3c44a61822af590147d8f340627df843f1d9a"
+        },
+        {
+          "locator": "artifacts/hardware/mecanum_f411_tb6612_ga25_370_rev_a/measurement_records/2026-10-25_stm32_pid_kin_experimental/source_provenance.json",
+          "size_bytes": 4662,
+          "sha256": "ce33a406b0b49b6e1c5839d7c2ea1ae7f97a5295362b7dc77259010c75955d44",
+          "git_ref": "wp12",
+          "blob_oid": "c86d90af164336d780165e4a494b336975f9540c"
+        },
+        {
+          "locator": "artifacts/hardware/mecanum_f411_tb6612_ga25_370_rev_a/measurement_records/2026-10-25_stm32_pid_kin_experimental/experimental_tracked_diff.patch",
+          "size_bytes": 10665,
+          "sha256": "6d3f6d0ef55bdb08d6e98f12bcec646aa05c171bfb2c106a5f57690003d5c275",
+          "git_ref": "wp12",
+          "blob_oid": "ce7a54135c8d6b87e7cede3ca81ae8ea3450ce57"
+        },
+        {
+          "locator": "artifacts/hardware/mecanum_f411_tb6612_ga25_370_rev_a/measurement_records/2026-10-25_stm32_pid_kin_experimental/README.md",
+          "size_bytes": 3390,
+          "sha256": "facec3e5588a863a583bea0dbfdef87902c9b95e2259524cd6945a0ed9cb183b",
+          "git_ref": "wp12",
+          "blob_oid": "7ea662781b97c93fd720797d46b2fedaf00fe736"
+        },
+        {
+          "locator": "artifacts/hardware/mecanum_f411_tb6612_ga25_370_rev_a/measurement_records/2026-10-25_stm32_pid_kin_experimental/kin2_floor_forward_vx020.bin",
+          "size_bytes": 31680,
+          "sha256": "ec2d371e1ff887e962d4dc4930c42c858ab645f2c56e32389a8602551977c9d3",
+          "git_ref": "wp12",
+          "blob_oid": "601ac89dc3d8687533a8414f5e828764e6194aa8"
+        },
+        {
+          "locator": "artifacts/hardware/mecanum_f411_tb6612_ga25_370_rev_a/measurement_records/2026-10-25_stm32_pid_kin_experimental/kin2_floor_strafe_left_vy010.bin",
+          "size_bytes": 31680,
+          "sha256": "c363289aabdd98a244a3d0d0b5edef01cbb297b6175c29a314ec2a596a608199",
+          "git_ref": "wp12",
+          "blob_oid": "7b3d6f4f322da2dc55373131f2609f5cd44f413b"
+        },
+        {
+          "locator": "artifacts/hardware/mecanum_f411_tb6612_ga25_370_rev_a/measurement_records/2026-10-25_stm32_pid_kin_experimental/kin2_floor_rotate_cw_wz050.bin",
+          "size_bytes": 31680,
+          "sha256": "cb79f85b05094baec151183e5c041f6ea4031e910b44d7249f60469354c32fca",
+          "git_ref": "wp12",
+          "blob_oid": "f5c55dd3135ee9423092f9f563c7d03d2218466d"
+        }
+      ],
+      "size_bytes": 145460,
+      "relationship": "Ba BIN trùng EV-010",
+      "limitations": "Source experimental có dirty diff đã lưu. Tổng GDB do Owner báo.",
+      "missing": "Ảnh nạp, sai số đo",
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M01",
+        "M06"
+      ]
+    },
+    {
+      "id": "S2R-EV-015",
+      "root": "LAPTOP_E1",
+      "kind": "Hai cặp map trong pi-final, tổng 7 cặp Pi theo AUTO-00",
+      "period": "2026-11/12",
+      "source_ref": "manual",
+      "configuration": [
+        "CFG-01",
+        "CFG-02",
+        "CFG-03",
+        "CFG-04"
+      ],
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "Đọc trực tiếp và tính SHA-256 byte trên laptop",
+      "status": "REUSABLE_WITH_LIMITATIONS",
+      "files": [
+        {
+          "locator": "pi-final/maps/diag_final_20261211T0127/map.pgm",
+          "size_bytes": 6853,
+          "sha256": "08a453b9f05bc5503cd1b802f529f5bcb6a19d5b61bd2f1b19bf949f33b92cb5"
+        },
+        {
+          "locator": "pi-final/maps/diag_final_20261211T0127/map.yaml",
+          "size_bytes": 125,
+          "sha256": "ee5b45edf117dd822eb41738738621374b2ea45c36ba9230f0ead240f266f453"
+        },
+        {
+          "locator": "pi-final/maps/diag_20261211T0059_stationary/map.pgm",
+          "size_bytes": 10894,
+          "sha256": "2f44d397d45b5ea03948b94a0dbbecae9819186bc3f76651e7d3a97b53600144"
+        },
+        {
+          "locator": "pi-final/maps/diag_20261211T0059_stationary/map.yaml",
+          "size_bytes": 125,
+          "sha256": "5a9f75b48a2b29ad2b039f64b681ff5855bb1fd9487b70b549b053537139946c"
+        }
+      ],
+      "size_bytes": 17997,
+      "relationship": "Member EV-001, không cộng thêm vào 7 cặp",
+      "limitations": "Chỉ băm 2 cặp trên laptop. 7 là số cặp Pi được báo trước.",
+      "missing": "5 cặp còn lại, pose graph và chuẩn ngoài",
+      "gaps": [
+        "GAP-LOC-001",
+        "GAP-LOC-002"
+      ],
+      "measurements": [
+        "M05",
+        "M12"
+      ],
+      "reported_count": 7,
+      "map_scope": "Hai cặp đối chiếu trong EV-001. Số lượng bảy trên Pi chỉ do AUTO-00 báo, chưa xác minh danh sách trùng theo hash."
+    },
+    {
+      "id": "S2R-EV-016",
+      "root": "LAPTOP_E2",
+      "kind": "Clock bounds",
+      "period": "2026-12-11/12",
+      "source_ref": null,
+      "configuration": null,
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "Đọc trực tiếp và tính SHA-256 byte trên laptop",
+      "status": "REUSABLE_WITH_LIMITATIONS",
+      "files": [
+        {
+          "locator": "clock-final.json",
+          "size_bytes": 2228,
+          "sha256": "99dda9653b8dca2298ceef22632ccff15f00f8cb4366cb9f07ec02e54d49d18c"
+        },
+        {
+          "locator": "clock-after18.json",
+          "size_bytes": 2229,
+          "sha256": "cc45633b132f6018161ad701db8a28e3830b576ddd478fed6db9f8fa81809624"
+        }
+      ],
+      "size_bytes": 4457,
+      "relationship": "Cùng chiến dịch EV-005",
+      "limitations": "Offset Pi trừ laptop trong từng đoạn ngắn.",
+      "missing": "Marker chung và clock acquisition",
+      "gaps": [
+        "GAP-TIME-001",
+        "GAP-PI-001"
+      ],
+      "measurements": [
+        "M02",
+        "M12"
+      ]
+    },
+    {
+      "id": "S2R-EV-017",
+      "root": "REPOSITORY_RELATIVE_PATH",
+      "kind": "U6 ELF và JSON",
+      "period": "2026-11-10",
+      "source_ref": "uart",
+      "configuration": "efe7d25a2a26fa4a83000959cc3060826793b74dbedca7b1c2e2a881d3d1ed06",
+      "firmware_reference": "cc0c1425fcb348dc15a4436ff50cb6e77db0b0116c16bf5676245481f8c5dc7b",
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "Đọc trực tiếp và tính SHA-256 byte trên laptop",
+      "status": "RAW_HASH_MATCH",
+      "files": [
+        {
+          "locator": "artifacts/hardware/wp07_u6_audit/stm32_uart_runtime.elf",
+          "size_bytes": 54208,
+          "sha256": "cc0c1425fcb348dc15a4436ff50cb6e77db0b0116c16bf5676245481f8c5dc7b",
+          "git_ref": "u6",
+          "blob_oid": "13555090fc8065579ff582d56a391fb3a640e1bb",
+          "expected_sha256": "cc0c1425fcb348dc15a4436ff50cb6e77db0b0116c16bf5676245481f8c5dc7b",
+          "verification": "VERIFIED_HASH"
+        },
+        {
+          "locator": "artifacts/hardware/wp07_u6_audit/hardware_config.json",
+          "size_bytes": 613,
+          "sha256": "ecc20f4a44c5bf716994549f4348c0a45169cf3d73c43b871494356070d278bf",
+          "git_ref": "u6",
+          "blob_oid": "99e618b21f60b007c34b9040032b4d46a49abb4c",
+          "expected_sha256": "ecc20f4a44c5bf716994549f4348c0a45169cf3d73c43b871494356070d278bf",
+          "verification": "VERIFIED_HASH"
+        }
+      ],
+      "size_bytes": 54821,
+      "relationship": "CONFIG U6 liên quan EV-008",
+      "limitations": "Chỉ provenance artifact U6.",
+      "missing": "Liên kết tới MCU hiện tại",
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M11"
+      ]
+    },
+    {
+      "id": "S2R-EV-018",
+      "root": "LAPTOP_E5",
+      "kind": "Launch arguments, URDF, build/test lịch sử chọn lọc",
+      "period": "2026-12-10",
+      "source_ref": null,
+      "configuration": null,
+      "firmware_reference": null,
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "method": "Đọc trực tiếp và tính SHA-256 byte trên laptop",
+      "status": "METADATA_ONLY",
+      "files": [
+        {
+          "locator": "final-manifest.json",
+          "size_bytes": 4182,
+          "sha256": "ddaccb2c37277146007c8524fb2d991fa03ce6e8453633f6590a54ee38b9a79a"
+        },
+        {
+          "locator": "final-tests.xml",
+          "size_bytes": 9902,
+          "sha256": "a6e7478c371cd24749d0f640a6471bcf1dd3e71b4e1ca4791c03db2c3f7b5d33"
+        },
+        {
+          "locator": "viewer.urdf",
+          "size_bytes": 5522,
+          "sha256": "5adfca396975be79f88a9d8f0fddc159ee70b01e8ed63abbac4feb69d492c70d"
+        },
+        {
+          "locator": "original-expanded.urdf",
+          "size_bytes": 13596,
+          "sha256": "4152a6cb3f81fab8e7e38c30df4a9f728bfedec0a82d9707f2ca04ef0f08491c"
+        },
+        {
+          "locator": "hardware-launch-arguments.log",
+          "size_bytes": 2121,
+          "sha256": "bff94981c9efbd69fd6731ef23c4ae6b854a22f1d89be2ea3976fa86fb3f2411"
+        },
+        {
+          "locator": "mapping-launch-arguments.log",
+          "size_bytes": 857,
+          "sha256": "8c701bde069156105b4acd99c85504de3ee6a42861e47c74f6e702a00f15a7b8"
+        }
+      ],
+      "size_bytes": 36180,
+      "relationship": "Tiền thân luồng viewer",
+      "limitations": "Chỉ băm file, không thực thi hoặc công nhận kết quả test.",
+      "missing": "Binding chính xác từng deployment",
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-LOC-001",
+        "GAP-TIME-001"
+      ],
+      "measurements": [
+        "M09",
+        "M12"
+      ]
+    }
+  ],
+  "pid_schemas": {
+    "PID0": {
+      "header": {
+        "locator": "firmware_STM32/Core/Inc/pid0_lab.h",
+        "size_bytes": 2701,
+        "sha256": "83f5e666f1b56e6dcbf4f9838d79c58e182a3749b41dbad10d77887c2ba608c3",
+        "git_ref": "kin2",
+        "blob_oid": "716b03889d1bf0a20dc3474d7b19620c2d8ce465"
+      },
+      "last_header_commit": "e1c40abac196649bdc3fcf13b522edf2f5ef842b",
+      "expected_record_bytes": 52,
+      "slots": 512,
+      "fields": "duty, delta và tốc độ bốn bánh",
+      "parser": "Đối chiếu header riêng và bản build trước giải mã"
+    },
+    "PID1": {
+      "header": {
+        "locator": "firmware_STM32/Core/Inc/pid1_lab.h",
+        "size_bytes": 2427,
+        "sha256": "5b4cdb2dbbc37cc96dc7372f2a1664727008c8f259e8db7dc5945f0c66914485",
+        "git_ref": "kin2",
+        "blob_oid": "5679ae7b9485e4bd440a9643f8ea277703556820"
+      },
+      "last_header_commit": "285d7d3b740afb875f05d2d676678c850a71e0a3",
+      "expected_record_bytes": 52,
+      "slots": 512,
+      "fields": "target, measured, error, FF, P, I, output, delta từng bánh chọn",
+      "parser": "Đối chiếu header riêng và bản build trước giải mã"
+    },
+    "PID2": {
+      "header": {
+        "locator": "firmware_STM32/Core/Inc/pid2_lab.h",
+        "size_bytes": 3042,
+        "sha256": "f57870302a3ab7a248d425b562dfcf05fe18611fb23b467b97b55c2e3740204b",
+        "git_ref": "kin2",
+        "blob_oid": "52d56d18ec0b70a82c1a21c1c5777f7817ccfcc7"
+      },
+      "last_header_commit": "55a7ec16f80725dc7108b1cef1941ab8bc02e59f",
+      "expected_record_bytes": 124,
+      "slots": 256,
+      "fields": "target chung, phản hồi bốn bánh, FF, I, PWM, delta và sync",
+      "parser": "Đối chiếu header riêng và bản build trước giải mã"
+    },
+    "PID3": {
+      "header": {
+        "locator": "firmware_STM32/Core/Inc/pid3_lab.h",
+        "size_bytes": 3246,
+        "sha256": "f5686a6e848799752db5e3e21b96b00bf1a975540031fac1f82d9f3950b2d21f",
+        "git_ref": "kin2",
+        "blob_oid": "0c4e316ce756fcce7040baafe93e88f4c7b77a65"
+      },
+      "last_header_commit": "a78e31d98a8be2d495b80c35ab876b16619aae2d",
+      "expected_record_bytes": 120,
+      "slots": 256,
+      "fields": "target, measured, FF, I, PWM, delta và sync theo bài stand/floor",
+      "parser": "Đối chiếu header riêng và bản build trước giải mã"
+    },
+    "PID4": {
+      "header": {
+        "locator": "firmware_STM32/Core/Inc/pid4_lab.h",
+        "size_bytes": 3050,
+        "sha256": "2b7839f09319fdfcd7801cc2845ae7526d2defbd3b95c404aba56557637e22ed",
+        "git_ref": "kin2",
+        "blob_oid": "34240c0924dd381ae4488744ecd35135f7835bd2"
+      },
+      "last_header_commit": "231010db7de8a3f49f49a715da4339e129a48755",
+      "expected_record_bytes": 132,
+      "slots": 240,
+      "fields": "target riêng, measured, error, FF, I, PWM, delta và sync",
+      "parser": "Đối chiếu header riêng và bản build trước giải mã"
+    },
+    "KIN2": {
+      "header_ref": "PID4",
+      "parser": "Đã đối chiếu WP12, giải mã riêng 3 BIN",
+      "source": "kin2"
+    }
+  }
+}

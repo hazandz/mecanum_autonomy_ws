@@ -1,0 +1,1497 @@
+{
+  "schema_version": "s2r.robot_configuration/v1",
+  "as_of_ict": "2026-12-19",
+  "base_commit": "3fbfb42acd79d0ab1a14f407b61734027e3b8077",
+  "base_tree": "10cb8ffba44fe81c9a1b8040008a77ff4b03660a",
+  "purpose": "Hồ sơ offline S2R. Không nạp vào runtime. Không cấp quyền vận hành.",
+  "current_mcu_identity": "CURRENT_MCU_IDENTITY_UNVERIFIED",
+  "active_configuration": "ACTIVE_CONFIGURATION_UNKNOWN",
+  "production_approved": false,
+  "configurations": [
+    {
+      "id": "CFG-01",
+      "logical_pi_path": "PI_SLAM_WS/hardware_manifest_watchdog_bench.yaml",
+      "size_bytes": 4110,
+      "expected_sha256": "d5dd706cb74c55a52b91f064d57edcdee83c026c1a6809a21c0cf0e263d92a3e",
+      "observed_sha256": {
+        "E1_copy_and_archive": "d5dd706cb74c55a52b91f064d57edcdee83c026c1a6809a21c0cf0e263d92a3e",
+        "E2_copy_and_archive": "d5dd706cb74c55a52b91f064d57edcdee83c026c1a6809a21c0cf0e263d92a3e"
+      },
+      "members": [
+        "pi-config/hardware_manifest_watchdog_bench.yaml",
+        "config/hardware_manifest_watchdog_bench.yaml"
+      ],
+      "evidence": [
+        "S2R-EV-001",
+        "S2R-EV-006"
+      ],
+      "presence": "FILE_PRESENT_LAPTOP_COPIES",
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "hash_status": "VERIFIED_HASH",
+      "launch": "snapshot / ros2_ws/scripts/slam-hardware",
+      "usage": "HISTORICALLY_USED",
+      "usage_basis": "E2 system.json / processes, launch inputs. CFG-03 có thể override, chỉ khớp giá trị.",
+      "active": "ACTIVE_CONFIGURATION_UNKNOWN",
+      "git_copy": {
+        "locator": "artifacts/hardware/mecanum_f411_tb6612_ga25_370_rev_a/hardware_manifest_slam_manual_bench.yaml",
+        "size_bytes": 4110,
+        "sha256": "d5dd706cb74c55a52b91f064d57edcdee83c026c1a6809a21c0cf0e263d92a3e",
+        "git_ref": "manual",
+        "blob_oid": "ded2d9fb61695af5ecccc9153521b1596e5c15b9"
+      },
+      "canonical": {
+        "method": "SHA-256(domain ASCII + NUL + RFC8785 JCS UTF-8)",
+        "domain": "mecanum_hardware_config_hash/v1",
+        "library": "rfc8785 0.1.4",
+        "expected_sha256": "f8b8c4f6037be045df431b7dc0f42ccae9ce3d3d2ed671fe655ddc8fc0a3c8ce",
+        "observed_sha256": "f8b8c4f6037be045df431b7dc0f42ccae9ce3d3d2ed671fe655ddc8fc0a3c8ce"
+      },
+      "launcher_source": {
+        "locator": "ros2_ws/scripts/slam-hardware",
+        "size_bytes": 884,
+        "sha256": "45bcb3373c7c139f5dee3d535d8be35d66c554e6e4c52b71d185978b83d0113f",
+        "git_ref": "snapshot",
+        "blob_oid": "799b1a5bdcd120cebe96b5870aa794853569d2a0"
+      }
+    },
+    {
+      "id": "CFG-02",
+      "logical_pi_path": "PI_SLAM_WS/config/ekf_wheel_gyro.yaml",
+      "size_bytes": 787,
+      "expected_sha256": "837da31912b3cbdddc6c6a336842ab9cad78556d0087005e3ea0cb2285b7149d",
+      "observed_sha256": {
+        "E1_copy_and_archive": "837da31912b3cbdddc6c6a336842ab9cad78556d0087005e3ea0cb2285b7149d",
+        "E2_copy_and_archive": "837da31912b3cbdddc6c6a336842ab9cad78556d0087005e3ea0cb2285b7149d"
+      },
+      "members": [
+        "pi-config/config/ekf_wheel_gyro.yaml",
+        "config/config/ekf_wheel_gyro.yaml"
+      ],
+      "evidence": [
+        "S2R-EV-001",
+        "S2R-EV-006"
+      ],
+      "presence": "FILE_PRESENT_LAPTOP_COPIES",
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "hash_status": "VERIFIED_HASH",
+      "launch": "snapshot / ros2_ws/scripts/slam-hardware",
+      "usage": "HISTORICALLY_USED",
+      "usage_basis": "E2 system.json / processes, launch inputs. CFG-03 có thể override, chỉ khớp giá trị.",
+      "active": "ACTIVE_CONFIGURATION_UNKNOWN",
+      "launcher_source": {
+        "locator": "ros2_ws/scripts/slam-hardware",
+        "size_bytes": 884,
+        "sha256": "45bcb3373c7c139f5dee3d535d8be35d66c554e6e4c52b71d185978b83d0113f",
+        "git_ref": "snapshot",
+        "blob_oid": "799b1a5bdcd120cebe96b5870aa794853569d2a0"
+      }
+    },
+    {
+      "id": "CFG-03",
+      "logical_pi_path": "PI_SLAM_WS/config/manual_slam_extrinsics.yaml",
+      "size_bytes": 349,
+      "expected_sha256": "8e6b7b7a6c9d9bac3e6d46952f9136a8fb9e74b7e4e1b88bcb33a2fef8b650bf",
+      "observed_sha256": {
+        "E1_copy_and_archive": "8e6b7b7a6c9d9bac3e6d46952f9136a8fb9e74b7e4e1b88bcb33a2fef8b650bf",
+        "E2_copy_and_archive": "8e6b7b7a6c9d9bac3e6d46952f9136a8fb9e74b7e4e1b88bcb33a2fef8b650bf"
+      },
+      "members": [
+        "pi-config/config/manual_slam_extrinsics.yaml",
+        "config/config/manual_slam_extrinsics.yaml"
+      ],
+      "evidence": [
+        "S2R-EV-001",
+        "S2R-EV-006"
+      ],
+      "presence": "FILE_PRESENT_LAPTOP_COPIES",
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "hash_status": "VERIFIED_HASH",
+      "launch": "snapshot / ros2_ws/scripts/slam-hardware",
+      "usage": "HISTORICALLY_USED_VALUES_ONLY",
+      "usage_basis": "E2 system.json / processes, launch inputs. CFG-03 có thể override, chỉ khớp giá trị.",
+      "active": "ACTIVE_CONFIGURATION_UNKNOWN",
+      "launcher_source": {
+        "locator": "ros2_ws/scripts/slam-hardware",
+        "size_bytes": 884,
+        "sha256": "45bcb3373c7c139f5dee3d535d8be35d66c554e6e4c52b71d185978b83d0113f",
+        "git_ref": "snapshot",
+        "blob_oid": "799b1a5bdcd120cebe96b5870aa794853569d2a0"
+      }
+    },
+    {
+      "id": "CFG-04",
+      "logical_pi_path": "PI_YDLIDAR_WS/config/x3_real.yaml",
+      "size_bytes": 627,
+      "expected_sha256": "ec3a91fdf903d3f86641bf042be72d99a900a03a4198786e42b9c05625cbde22",
+      "observed_sha256": {
+        "E1_copy_and_archive": "ec3a91fdf903d3f86641bf042be72d99a900a03a4198786e42b9c05625cbde22",
+        "E2_copy_and_archive": "ec3a91fdf903d3f86641bf042be72d99a900a03a4198786e42b9c05625cbde22"
+      },
+      "members": [
+        "pi-config/x3_real.yaml",
+        "config/x3_real.yaml"
+      ],
+      "evidence": [
+        "S2R-EV-001",
+        "S2R-EV-006"
+      ],
+      "presence": "FILE_PRESENT_LAPTOP_COPIES",
+      "verification": "AUTO_01_INDEPENDENTLY_RECHECKED",
+      "hash_status": "VERIFIED_HASH",
+      "launch": "snapshot / ros2_ws/scripts/slam-hardware",
+      "usage": "HISTORICALLY_USED",
+      "usage_basis": "E2 system.json / processes, launch inputs. CFG-03 có thể override, chỉ khớp giá trị.",
+      "active": "ACTIVE_CONFIGURATION_UNKNOWN",
+      "launcher_source": {
+        "locator": "ros2_ws/scripts/slam-hardware",
+        "size_bytes": 884,
+        "sha256": "45bcb3373c7c139f5dee3d535d8be35d66c554e6e4c52b71d185978b83d0113f",
+        "git_ref": "snapshot",
+        "blob_oid": "799b1a5bdcd120cebe96b5870aa794853569d2a0"
+      }
+    }
+  ],
+  "git_ref_table": "evidence_index_v1.json / git_objects",
+  "owner_record": "S2R_DECISIONS.md / 2026-12-19",
+  "units": "Hình học SI, góc rad. Giữ đơn vị thiết bị khi đối chiếu dữ liệu gốc. null là chưa biết.",
+  "parameters": {
+    "wheel_count": {
+      "value": 4,
+      "unit": "1",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "logical_order": {
+      "value": [
+        "FL",
+        "FR",
+        "RL",
+        "RR"
+      ],
+      "unit": "labels",
+      "classification": "SOURCE_VERIFIED",
+      "source": "CFG-01 / wheel_order và Owner",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "axes": {
+      "value": [
+        "+x tiến",
+        "+y trái",
+        "+z lên",
+        "yaw dương CCW nhìn từ trên"
+      ],
+      "unit": "convention",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "roller_layout": {
+      "value": "X",
+      "unit": "layout",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "roller_angle": {
+      "value": 0.7853981633974483,
+      "unit": "rad",
+      "classification": "NOMINAL",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "mass": {
+      "value": 2,
+      "unit": "kg",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": "B2 2,60 kg, Xacro 2,95 kg",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "outer_envelope": {
+      "value": [
+        0.39,
+        0.24,
+        0.23
+      ],
+      "unit": "m",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": "Footprint Nav2 0,40 × 0,28 m",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "wheelbase": {
+      "value": 0.216,
+      "unit": "m",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "track": {
+      "value": 0.19,
+      "unit": "m",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": "B2 0,22218 m",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "a": {
+      "value": 0.108,
+      "unit": "m",
+      "classification": "DERIVED_OFFLINE",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "b": {
+      "value": 0.095,
+      "unit": "m",
+      "classification": "DERIVED_OFFLINE",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "K": {
+      "value": 0.203,
+      "unit": "m",
+      "classification": "DERIVED_OFFLINE",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": "B2 0,21909 m",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "wheel_diameter": {
+      "value": 0.097,
+      "unit": "m",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "nominal_radius": {
+      "value": 0.0485,
+      "unit": "m",
+      "classification": "NOMINAL",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "physical_collision_geometry": {
+      "value": null,
+      "unit": "m",
+      "classification": "TBD_MEASURED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "safety_padding": {
+      "value": null,
+      "unit": "m",
+      "classification": "TBD_MEASURED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "center_of_mass": {
+      "value": null,
+      "unit": "m",
+      "classification": "TBD_MEASURED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "inertia": {
+      "value": null,
+      "unit": "kg m²",
+      "classification": "TBD_MEASURED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Khung tâm bánh và bao ngoài tách biệt. Đo lại theo datum khi đổi bánh, vỏ hoặc tải. Visual, collision và footprint xem offline_baseline_v1.json.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-GEO-001",
+        "GAP-GEO-002",
+        "GAP-KIN-002"
+      ],
+      "measurements": [
+        "M09"
+      ]
+    },
+    "motor_model": {
+      "value": "GA25-370",
+      "unit": "model",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "motor_count": {
+      "value": 4,
+      "unit": "1",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "motor_voltage": {
+      "value": 12,
+      "unit": "V",
+      "classification": "NOMINAL",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "gear_ratio": {
+      "value": 21.3,
+      "unit": "1",
+      "classification": "NOMINAL",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": "CFG-01 dùng 937,2. Trường cycles và tỉ số trong encoders còn null, drive_ratios ghi 21,3. Ghi nhận xấp xỉ 906 thiếu chuẩn vòng.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "no_load_speed": {
+      "value": 29.321531433504735,
+      "unit": "rad/s",
+      "classification": "NOMINAL",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "loaded_speed": {
+      "value": 22.51474735072685,
+      "unit": "rad/s",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "no_load_current": {
+      "value": 0.07,
+      "unit": "A",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "maximum_reported_current": {
+      "value": 1.8,
+      "unit": "A",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "encoder": {
+      "value": "Hall quadrature A/B",
+      "unit": "type",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "cycles_per_channel": {
+      "value": 11,
+      "unit": "cycle/motor rev",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": "CFG-01 dùng 937,2. Trường cycles và tỉ số trong encoders còn null, drive_ratios ghi 21,3. Ghi nhận xấp xỉ 906 thiếu chuẩn vòng.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "quadrature_multiplier": {
+      "value": 4,
+      "unit": "1",
+      "classification": "SOURCE_VERIFIED",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "nominal_cpr": {
+      "value": 937.2,
+      "unit": "count/wheel rev",
+      "classification": "NOMINAL",
+      "source": "Owner / S2R_DECISIONS.md + CFG-01",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": "CFG-01 dùng 937,2. Trường cycles và tỉ số trong encoders còn null, drive_ratios ghi 21,3. Ghi nhận xấp xỉ 906 thiếu chuẩn vòng.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "historical_one_wheel_approx": {
+      "value": 906,
+      "unit": "count/wheel rev",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / EV-014 / prior_manual_one_wheel_revolution_counts_approx",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": "CFG-01 dùng 937,2. Trường cycles và tỉ số trong encoders còn null, drive_ratios ghi 21,3. Ghi nhận xấp xỉ 906 thiếu chuẩn vòng.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "calibrated_cpr": {
+      "value": null,
+      "unit": "count/wheel rev",
+      "classification": "TBD_MEASURED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": "CFG-01 dùng 937,2. Trường cycles và tỉ số trong encoders còn null, drive_ratios ghi 21,3. Ghi nhận xấp xỉ 906 thiếu chuẩn vòng.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "encoder_signs": {
+      "value": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "unit": "1",
+      "classification": "OWNER_REPORTED",
+      "source": "CFG-01 / wheel_sign_mapping và Owner",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "motor_command_signs": {
+      "value": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "unit": "1",
+      "classification": "TBD_MEASURED",
+      "source": "CFG-01 / wheel_sign_mapping",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "280 và 215 rpm là mốc gốc. Xác minh từng bánh và chiều dưới tải. 11 × 4 × 21,3 là tính danh định.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-KIN-002",
+        "GAP-PHY-001",
+        "GAP-PHY-002"
+      ],
+      "measurements": [
+        "M01",
+        "M06",
+        "M09"
+      ]
+    },
+    "controllers": {
+      "value": [
+        "Raspberry Pi 5",
+        "STM32F411CEU6"
+      ],
+      "unit": "model",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "pi_ram": {
+      "value": 4,
+      "unit": "GB",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "drivers": {
+      "value": [
+        "TB6612FNG",
+        "TB6612FNG"
+      ],
+      "unit": "model",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "battery": {
+      "value": "LiPo 3S",
+      "unit": "type",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "capacity": {
+      "value": 18000,
+      "unit": "C",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "regulator_voltage": {
+      "value": 5,
+      "unit": "V",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "regulator_current": {
+      "value": 5,
+      "unit": "A",
+      "classification": "OWNER_REPORTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "main_power_switch_scope": {
+      "value": "ALL_ROBOT_POWER_OWNER_CONFIRMED",
+      "unit": "scope",
+      "classification": "OWNER_CONFIRMED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": "CFG-01 yêu cầu gate độc lập, chưa có đo xác nhận.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "stby_driver_1": {
+      "value": "PB10",
+      "unit": "pin",
+      "classification": "OWNER_CONFIRMED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": "CFG-01 yêu cầu gate độc lập, chưa có đo xác nhận.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "stby_driver_2": {
+      "value": "PB10",
+      "unit": "pin",
+      "classification": "OWNER_CONFIRMED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": "CFG-01 yêu cầu gate độc lập, chưa có đo xác nhận.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "stby_common": {
+      "value": true,
+      "unit": "boolean",
+      "classification": "OWNER_CONFIRMED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": "CFG-01 yêu cầu gate độc lập, chưa có đo xác nhận.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "stlink_physical_availability": {
+      "value": true,
+      "unit": "boolean",
+      "classification": "OWNER_CONFIRMED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "independent_power_gate": {
+      "value": null,
+      "unit": "boolean",
+      "classification": "TBD_MEASURED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": "CFG-01 yêu cầu gate độc lập, chưa có đo xác nhận.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "drive_power_isolation_for_passive_sensors": {
+      "value": null,
+      "unit": "condition",
+      "classification": "TBD_MEASURED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "5000 mAh = 18 000 C. Kiểm tra đường năng lượng, backfeed, reset, tải và hai driver trước mọi thử nghiệm. ST-Link chỉ dự kiến cho AUTO-04.",
+      "discrepancy": "CFG-01 yêu cầu gate độc lập, chưa có đo xác nhận.",
+      "uncertainty": null,
+      "gaps": [
+        "GAP-SAFE-003",
+        "GAP-SAFE-004",
+        "GAP-PI-001",
+        "GAP-HIL-001"
+      ],
+      "measurements": [
+        "M07",
+        "M08",
+        "M10",
+        "M11"
+      ]
+    },
+    "lidar_mount": {
+      "value": "Nóc xe, hướng +X robot",
+      "unit": "direction",
+      "classification": "OWNER_CONFIRMED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Cần đo tâm quét, zero, chiều tăng góc, roll/pitch/yaw, vị trí IMU, remap, bias, calibration và dấu gyro z. Không suy quy ước driver từ housing.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LOC-001",
+        "GAP-TIME-001"
+      ],
+      "measurements": [
+        "M04",
+        "M09",
+        "M12"
+      ]
+    },
+    "imu_x": {
+      "value": "+X robot",
+      "unit": "direction",
+      "classification": "OWNER_CONFIRMED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Cần đo tâm quét, zero, chiều tăng góc, roll/pitch/yaw, vị trí IMU, remap, bias, calibration và dấu gyro z. Không suy quy ước driver từ housing.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LOC-001",
+        "GAP-TIME-001"
+      ],
+      "measurements": [
+        "M04",
+        "M09",
+        "M12"
+      ]
+    },
+    "imu_y": {
+      "value": "+Y robot",
+      "unit": "direction",
+      "classification": "OWNER_CONFIRMED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Cần đo tâm quét, zero, chiều tăng góc, roll/pitch/yaw, vị trí IMU, remap, bias, calibration và dấu gyro z. Không suy quy ước driver từ housing.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LOC-001",
+        "GAP-TIME-001"
+      ],
+      "measurements": [
+        "M04",
+        "M09",
+        "M12"
+      ]
+    },
+    "imu_z": {
+      "value": "+Z robot nếu hệ tay phải",
+      "unit": "direction",
+      "classification": "DERIVED_EXPECTED",
+      "source": "Owner / S2R_DECISIONS.md",
+      "recorded_or_reviewed": "2026-12-19",
+      "scope_and_recheck": "Cần đo tâm quét, zero, chiều tăng góc, roll/pitch/yaw, vị trí IMU, remap, bias, calibration và dấu gyro z. Không suy quy ước driver từ housing.",
+      "discrepancy": null,
+      "uncertainty": null,
+      "gaps": [
+        "GAP-LIDAR-001",
+        "GAP-LOC-001",
+        "GAP-TIME-001"
+      ],
+      "measurements": [
+        "M04",
+        "M09",
+        "M12"
+      ]
+    }
+  },
+  "models": {
+    "visual": "Model hiển thị dùng mesh. Không thay hình học collision.",
+    "navigation": "Nav2 footprint và collision box B2 có cùng kích thước mặt bằng khai báo trong baseline. Không suy safety padding.",
+    "source": "offline_baseline_v1.json / geometry"
+  },
+  "historical_profiles": {
+    "MANUAL_SLAM_2000": {
+      "source": {
+        "locator": "firmware_STM32/Core/Src/slam_manual_slam_profile.c",
+        "size_bytes": 2981,
+        "sha256": "0b39af17a9a62464365dd41c4170846df9a416e4195ca51ceb74867ae1706a37",
+        "git_ref": "manual",
+        "blob_oid": "5beb1e7155b012dd24df6b2f9431a5daa88e0794"
+      },
+      "classification": "SOURCE_VERIFIED",
+      "config": "CFG-01",
+      "controller": "PI + feedforward",
+      "kp_permille_per_cps": 0.084,
+      "ki_permille_per_cps_s": 1.05,
+      "integral_limits_permille": [
+        -80,
+        80
+      ],
+      "pwm_cap_permille": 400,
+      "control_period_s": 0.02,
+      "ramp_s": 1,
+      "target_cap_cps": 2000,
+      "production_limit": false
+    },
+    "KIN2_1400": {
+      "source": "S2R-EV-014",
+      "classification": "SOURCE_VERIFIED",
+      "target_cap_cps": 1400,
+      "production_limit": false
+    }
+  },
+  "uart": {
+    "contract": "CFG-01",
+    "source": "manual / bridge_session.py, transport.py, main.c và CFG-01",
+    "device": "/dev/ttyAMA0",
+    "peripheral": "USART6",
+    "baud": 115200,
+    "protocol": 1,
+    "shared_ground_required": true,
+    "command_period_ms": 20,
+    "command_freshness_ms": 100,
+    "telemetry_period_ms": 20,
+    "classification": "HISTORICALLY_USED"
+  },
+  "ekf": {
+    "source": "CFG-02",
+    "configured": {
+      "use_sim_time": false,
+      "frequency": 30.0,
+      "sensor_timeout": 0.2,
+      "two_d_mode": true,
+      "publish_tf": true,
+      "map_frame": "map",
+      "odom_frame": "odom",
+      "base_link_frame": "base_link",
+      "world_frame": "odom",
+      "odom0": "/wheel/odometry_raw",
+      "odom0_config": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        true,
+        false,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false
+      ],
+      "odom0_queue_size": 10,
+      "imu0": "/bno055/imu",
+      "imu0_config": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false
+      ],
+      "imu0_queue_size": 10,
+      "imu0_remove_gravitational_acceleration": false
+    },
+    "selected": {
+      "odom0": [
+        "vx",
+        "vy",
+        "wz"
+      ],
+      "imu0": [
+        "wz"
+      ]
+    },
+    "absolute_yaw_fused": false
+  },
+  "extrinsics": {
+    "source": "CFG-03",
+    "parent": "base_link",
+    "translation_unit": "m",
+    "rotation_unit": "rad",
+    "classification": "CONFIGURED",
+    "physical": "PHYSICAL_MEASUREMENT_PENDING",
+    "origin": "Kế thừa tham số launcher lịch sử",
+    "values": {
+      "lidar_x": -0.031765,
+      "lidar_y": 0.0,
+      "lidar_z": 0.14,
+      "lidar_roll": 0.0,
+      "lidar_pitch": 0.0,
+      "lidar_yaw": 0.0,
+      "imu_x": 0.0,
+      "imu_y": 0.0,
+      "imu_z": 0.0,
+      "imu_roll": 0.0,
+      "imu_pitch": 0.0,
+      "imu_yaw": 0.0
+    },
+    "children": [
+      "lidar_frame",
+      "imu_link"
+    ]
+  },
+  "lidar": {
+    "source": "CFG-04",
+    "model": "YDLIDAR X3",
+    "configured": {
+      "use_sim_time": false,
+      "frame_id": "lidar_frame",
+      "baudrate": 115200,
+      "lidar_type": 1,
+      "device_type": 0,
+      "sample_rate": 3,
+      "isSingleChannel": true,
+      "intensity": false,
+      "intensity_bit": 0,
+      "abnormal_check_count": 4,
+      "fixed_resolution": true,
+      "reversion": false,
+      "inverted": false,
+      "auto_reconnect": false,
+      "support_motor_dtr": true,
+      "angle_min": -180.0,
+      "angle_max": 180.0,
+      "range_min": 0.1,
+      "range_max": 8.0,
+      "frequency": 6.0,
+      "ignore_array": "",
+      "debug": false
+    },
+    "angle_unit": "deg",
+    "frequency_unit": "Hz",
+    "range_unit": "m",
+    "driver_verification": "AUTO_00_REPORTED",
+    "sdk_commit": "e008f32ed7477c6351b49e2215f8fc5a797b8959",
+    "driver_commit": "4ef70d3f32a85704ade0be54b214f3763b1ab3e8",
+    "sdk_version": "1.2.20",
+    "package_version": "1.0.2",
+    "macro_version": "1.0.1",
+    "older_counts_reported": [
+      345,
+      390
+    ],
+    "mapping_reported": "Thiếu xác minh binary và chiều tăng góc. Kiểm tra ánh xạ tia và giá trị ô thiếu trên dữ liệu có chuẩn.",
+    "physical_scan_hz": null,
+    "observations": "offline_baseline_v1.json / timing",
+    "installed_binary_identity": null
+  },
+  "imu": {
+    "verification": "AUTO_00_REPORTED",
+    "model": "BNO055",
+    "link": "I2C",
+    "bus": 1,
+    "address_decimal": 41,
+    "configured_hz": 50,
+    "effective_remap": null,
+    "gyro_z_sign": null,
+    "calibration": null,
+    "bias_rad_s": null,
+    "measured_position_m": null,
+    "alignment_uncertainty_rad": null
+  },
+  "firmware": {
+    "last_flash": null,
+    "identity": "CURRENT_MCU_IDENTITY_UNVERIFIED",
+    "pending": "AUTO-04 cần phê duyệt riêng",
+    "historical_config_digests": [
+      {
+        "period": "2026-11-11",
+        "sha256": "efe7d25a2a26fa4a83000959cc3060826793b74dbedca7b1c2e2a881d3d1ed06",
+        "source": "S2R-EV-017",
+        "verification": "AUTO_01_INDEPENDENTLY_RECHECKED"
+      },
+      {
+        "period": "2026-11-13",
+        "sha256": "c0e4941d638366d1011bc451aa52d20e77591015bcae5c870dcb359dae3b028d",
+        "verification": "AUTO_00_REPORTED"
+      },
+      {
+        "period": "2026-11-15/17",
+        "sha256": "f8b8c4f6037be045df431b7dc0f42ccae9ce3d3d2ed671fe655ddc8fc0a3c8ce",
+        "verification": "AUTO_00_REPORTED",
+        "independent_digest_check": "CFG-01 / canonical"
+      }
+    ],
+    "u6": {
+      "elf_sha256": "cc0c1425fcb348dc15a4436ff50cb6e77db0b0116c16bf5676245481f8c5dc7b",
+      "json_bytes_sha256": "ecc20f4a44c5bf716994549f4348c0a45169cf3d73c43b871494356070d278bf",
+      "source": "S2R-EV-017"
+    },
+    "pi_stored_elf": [
+      {
+        "filename": "stm32_uart_runtime.elf",
+        "elf_sha256": "ef5810e5b5bfef6a06a40a9fe71ae49b64b6cd05da0ce77b1e53e667bf9aeffe",
+        "embedded_config_sha256": "c0e4941d638366d1011bc451aa52d20e77591015bcae5c870dcb359dae3b028d",
+        "verification": "AUTO_00_REPORTED",
+        "status": "POTENTIALLY_STALE"
+      },
+      {
+        "filename": "stm32_uart_runtime_bench.elf",
+        "elf_sha256": "86d29a94cd0f698a4b4e9e677684682fba1a3ddea11382ce11c716ee1baea5ea",
+        "embedded_config_sha256": "c0e4941d638366d1011bc451aa52d20e77591015bcae5c870dcb359dae3b028d",
+        "verification": "AUTO_00_REPORTED",
+        "status": "POTENTIALLY_STALE"
+      }
+    ],
+    "installed_deployment": "AUTO_00_REPORTED / nhiều nguồn, chưa ghép được một SHA duy nhất",
+    "physical_mcu_read": false
+  },
+  "safety": {
+    "approval_status": "DRAFT",
+    "motor_enable_allowed": false,
+    "physical_estop_verified": false,
+    "independent_shutdown_proven": false,
+    "auxiliary": "UNKNOWN",
+    "watchdog_threshold_ms": 200,
+    "expiry_enabled_in_validated_manual_bench": false,
+    "candidate_age_gate_ms": 200,
+    "manual_tracking_nonfatal": [
+      "WRONG_DIRECTION",
+      "STALL",
+      "SYNC"
+    ],
+    "tracking_bit": 16384,
+    "contract": "CFG-01 yêu cầu E-stop thường đóng ép STBY thấp, PB10 cấp gate và không vượt quyền E-stop.",
+    "finding": "GAP-SAFE-003. Hai STBY chung PB10 theo Owner. Chưa chứng minh gate độc lập, backfeed, dừng khi reset hay cách ly nguồn Pi. Không suy hiện trạng cấp điện.",
+    "manifest_contract": {
+      "estop_type": "normally_closed",
+      "estop_open_forces_stby_safe": "low",
+      "tb6612_driver_count": 2,
+      "mcu_motor_enable": {
+        "port": "B",
+        "pin": 10,
+        "direction": "output",
+        "feeds_hardware_gate": true,
+        "can_override_estop": false
+      }
+    }
+  }
+}
