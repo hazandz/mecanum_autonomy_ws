@@ -1,8 +1,8 @@
 # S2R · Tiến độ chuyển giao từ mô phỏng sang robot thật
 
-**2026-12-19T23:17:00+07:00 · ICT · S2R-AUTO-01 · hồ sơ candidate offline**
+**2026-12-20T00:22:12+07:00 · ICT · S2R-AUTO-02 · IMPLEMENTED_OFFLINE_ONLY**
 
-Mục tiêu là so sánh PPO hoặc Hybrid với Nav2 DWB trên cùng điều kiện kiểm chứng. Checkpoint đã tiếp nhận gần nhất là AUTO-00 PARTIAL. AUTO-01 ghi lại dữ liệu có thể kiểm lại và việc còn thiếu. Giữ nguyên trạng thái canonical.
+Mục tiêu là so sánh PPO hoặc Hybrid với Nav2 DWB trên cùng điều kiện kiểm chứng. Sau AUTO-00 PARTIAL, Workspace S2R đã tiếp nhận AUTO-01 PASS_OFFLINE tại `89fb270b6505949c28f9964c0191920ec5d5f9a1` (hồ sơ ngày 19/12/2026, GitHub đã đối chiếu). Mốc integration dưới đây giữ nguyên.
 
 | Mốc | Định danh |
 | --- | --- |
@@ -11,13 +11,17 @@ Mục tiêu là so sánh PPO hoặc Hybrid với Nav2 DWB trên cùng điều ki
 | Tree nguồn | `10cb8ffba44fe81c9a1b8040008a77ff4b03660a` |
 | Nhánh hồ sơ riêng | `sim-to-real/implementation` |
 
-Đọc `git rev-parse HEAD` tại checkout đúng phiên bản để lấy SHA snapshot. Kết quả audit và giao Git được báo riêng sau khi đóng băng tree. Hồ sơ này không tự xác nhận audit, push hay nghiệm thu.
+## Candidate AUTO-02
+
+Nhánh `s2r-auto-02-offline-gap-corrective-r1` đã được đối chiếu trên GitHub. Source `ad348a3174a2cab6189bcfce4360f1e590e67585` · tree `ed918972ddbd578fe094e99c286f78967ee6ff60` · audit độc lập `PASS_OFFLINE` · 107/107 ca trên bốn tệp test. Baseline đạt 80/80. Candidate đạt 38 ca KIN, 30 ca LiDAR, 14 ca reference và 25 ca đánh giá sau hai vòng sửa biên mở. Kết quả chỉ áp dụng cho kiểm tra offline.
+
+Source có parent trực tiếp là commit integration ở trên. Nhánh hồ sơ chỉ ghi nhận kết quả. Chưa merge, chưa có nghiệm thu AUTO-02 của Owner. Dùng `git rev-parse HEAD` trên bản checkout hồ sơ để xác định snapshot khi bàn giao.
 
 ## Việc cần quyết định
 
-- Owner đã duyệt phương án A, S2R-P1 giới hạn cho AUTO-01, chỉ hồ sơ offline và giao Git sau audit. Quyền kết thúc cùng lượt. Xem [Quyết định](S2R_DECISIONS.md).
-- Bước kế tiếp đề xuất xin quyền AUTO-02 cho bốn GAP nhóm A. Còn thiếu liên kết consumer, cấu hình Step07, nguồn chuẩn độc lập và sổ attempt. Không sửa B2.3 hoặc thay đổi tiêu chí của V2. Xem [Bàn giao V2](S2R_WORKSPACE_HANDOFF.md).
-- Chặn phần cứng do CURRENT_MCU_IDENTITY_UNVERIFIED, ngoại lệ watchdog, chưa chứng minh gate độc lập, ngắt điện hai driver và cách ly nguồn cho phép đo thụ động. Bản duyệt phần cứng vẫn DRAFT, motor_enable_allowed=false. ACTIVE_CONFIGURATION_UNKNOWN.
+- Owner đã duyệt phương án A, S2R-P1 giới hạn cho AUTO-02. Quyền dừng khi kết thúc lượt. Xem [Quyết định](S2R_DECISIONS.md).
+- Đề xuất V2 chốt DP-02 về metadata LiDAR và nguồn tham chiếu. Còn thiếu liên kết consumer, nguồn Step07, định danh model và sổ attempt. Giữ nguyên B2.3. Xem [Bàn giao V2](S2R_WORKSPACE_HANDOFF.md).
+- Chặn phần cứng do CURRENT_MCU_IDENTITY_UNVERIFIED, ngoại lệ watchdog, chưa chứng minh gate độc lập, ngắt điện hai driver và cách ly nguồn cho phép đo thụ động. Bản duyệt phần cứng vẫn DRAFT, motor_enable_allowed=false. ACTIVE_CONFIGURATION_UNKNOWN. INDEPENDENT_DRIVE_ISOLATION_UNVERIFIED, HARDWARE_GATE_UNVERIFIED và MOTOR_ENABLE_NOT_APPROVED. AUTO-03 cần quyền riêng và bằng chứng cách ly dẫn động, kiểm tra backfeed và duy trì nguồn cảm biến.
 
 ## Mức bao phủ
 
@@ -32,8 +36,8 @@ Mục tiêu là so sánh PPO hoặc Hybrid với Nav2 DWB trên cùng điều ki
 | Gói | Trạng thái | Phạm vi |
 | --- | --- | --- |
 | AUTO-00 | PARTIAL đã tiếp nhận | Kiểm kê chỉ đọc |
-| AUTO-01 | Candidate | Hồ sơ và tính lại offline |
-| AUTO-02 | Chưa duyệt | Đề xuất corrective offline DP-01 |
+| AUTO-01 | PASS_OFFLINE đã tiếp nhận | Hồ sơ và tính lại offline, đã xác minh GitHub |
+| AUTO-02 | IMPLEMENTED_OFFLINE_ONLY | Source riêng đã push, chờ Owner xem xét |
 | AUTO-03 | Chưa duyệt | Đề xuất kiểm cảm biến và TF thụ động |
 | AUTO-04 | Chưa duyệt | Đề xuất định danh firmware riêng |
 | AUTO-05 | Chưa duyệt | Chưa chốt phạm vi |

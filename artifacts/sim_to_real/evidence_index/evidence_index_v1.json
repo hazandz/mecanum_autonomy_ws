@@ -58,7 +58,7 @@
     "LAPTOP_E2": "slam-recurrence-20261211T215656",
     "LAPTOP_E5": "slam-flow-evidence-20261210T2240",
     "PID_KIN_LAB": "mecanum_autonomy_ws_pid0_ff_lab",
-    "PI_HOME": "PI_HOME/u6-runtime-evidence và PI_HOME/maps theo AUTO-00, chưa đọc Pi trong AUTO-01",
+    "PI_HOME": "AUTO_00_REPORTED — PI_HOME/u6-runtime-evidence không tồn tại khi kiểm kê. PI_HOME/wp07-u6-*.json có 22 file. PI_HOME/slam-*.json và PI_HOME/u6-config-only-*.json có tổng 11 file. PI_HOME/maps chứa các cặp bản đồ. AUTO-01 và AUTO-02 không truy cập Pi.",
     "REPOSITORY_RELATIVE_PATH": "Git object theo git_objects"
   },
   "method": "Băm SHA-256 theo byte. expected_sha256 từ bàn giao AUTO-01. Member TAR thường được đọc theo luồng và đối chiếu bản laptop. Kiểm chọn lọc, không xác nhận toàn bộ archive. Blob OID và commit trong bảng Git khác hash byte. Không dùng mtime làm phiên bản firmware.",

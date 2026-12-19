@@ -55,14 +55,14 @@ Các mã ngắn trong phụ thuộc và bảng tiếp theo dùng tiền tố GAP
 
 ## Theo dõi kỹ thuật
 
-Mặc định áp dụng cho từng ID tại checkpoint này. Candidate SHA xử lý GAP và verdict audit cho GAP đều chưa có. Owner duyệt lập hồ sơ, chưa duyệt nghiệm thu hoặc thay đổi kỹ thuật. Không dùng SHA của hồ sơ làm SHA corrective. Cột cuối ghi việc còn thiếu ưu tiên thực hiện trước. Nguồn EV-xxx là S2R-EV-xxx. Tên trường tiếng Anh trỏ tới [Phân tích offline](../../artifacts/sim_to_real/measurement_summaries/offline_baseline_v1.json). CFG trỏ tới [Cấu hình](../../artifacts/sim_to_real/manifests/robot_configuration_v1.json). V2 là yêu cầu đối soát, chưa kiểm tra lane B2.3.
+Bốn dòng nhóm A dưới đây cùng trỏ tới candidate AUTO-02. Source `ad348a3174a2cab6189bcfce4360f1e590e67585` · tree `ed918972ddbd578fe094e99c286f78967ee6ff60` · audit độc lập `PASS_OFFLINE` · 107/107 ca trên bốn tệp test. Chưa tích hợp hoặc nghiệm thu GAP. Các nhóm khác giữ nguyên checkpoint AUTO-01, chưa ghi candidate hoặc verdict. Cột cuối ghi việc còn thiếu ưu tiên thực hiện trước. Nguồn EV-xxx là S2R-EV-xxx. Tên trường tiếng Anh trỏ tới [Phân tích offline](../../artifacts/sim_to_real/measurement_summaries/offline_baseline_v1.json). CFG trỏ tới [Cấu hình](../../artifacts/sim_to_real/manifests/robot_configuration_v1.json). V2 là yêu cầu đối soát, chưa kiểm tra lane B2.3.
 
 | Mã ngắn | Kỹ thuật | Bằng chứng và nguồn | Phép đo liên quan | Việc tiếp theo |
 | --- | --- | --- | --- | --- |
-| KIN-001 | Tích hợp offline, chưa thử | DP-01.1 | M06 M09 M12 | Kiểm rollback sau mẫu lỗi, truy Step07 và lượt dùng raw odom. |
-| OBS-002 | Tích hợp offline, chưa thử | DP-01.2 | M04 M12 | Thử MEASURED, chiều quét, biên float32, toàn +Inf và truy consumer. |
-| OBS-001 | Tích hợp offline, chưa thử | DP-01.3 | M04 M09 | Lập oracle mét độc lập cho /10 và /5, kiểm signed zero, dtype và binding. |
-| EVAL-001 | Tích hợp offline, chưa thử | DP-01.4 | — | Đối chiếu nguồn duyệt, cân bằng seed trước kết quả, thiếu lượt và retry. |
+| KIN-001 | Sửa offline, 38/38 | DP-01.1 · K-1 sau NaN và rollback. Tách mốc tin cậy, bỏ mẫu rollback, đặt baseline mới rồi mới tích phân | M06 M09 M12 | Cùng V2 truy cấu hình Step07 và lượt thực sự dùng raw odom. |
+| OBS-002 | Sửa offline, 30/30 | DP-01.2 · L-1 đến L-3. Bác MEASURED khi các mốc dẫn tới sector khác nhau. Giữ FULL_TURN, kiểm float32 và no_return | M04 M12 | V2 chốt DP-02 cho hình học đường truyền, N111 và các consumer trước khi gắn X3. |
+| OBS-001 | Chỉ bổ sung test, 14/14 | DP-01.3 · O-1 và O-2. Oracle mét độc lập, LOCAL /10 và Research /5, signed zero và 324 byte | M04 M09 | Cùng V2 chốt nguồn mét, model, normalizer và scale Hybrid theo DP-02/03. |
+| EVAL-001 | Sửa offline, 25/25 | DP-01.4 · E-1 và E-2. Kiểm ba seed trở lên và cùng tập ô trước khi đọc. Kiểm primary, retry, mẫu số và CI | — | Cần V2 và Owner chốt nguồn duyệt, clock và sổ lượt độc lập để kiểm thiếu lượt. |
 | GEO-001 | Đã so mô hình | geometry, CFG-01 | M09 | Chốt datum, tách footprint khỏi bao vật lý và padding. |
 | GEO-002 | Đã so mô hình | geometry, EV-018 | M09 | Xác minh link cảm biến, cân xe và đo tâm khối. |
 | LIDAR-001 | Thiếu chuẩn vật lý | CFG-03/04, EV-005 | M04 M09 M12 | So dấu y vật chuẩn từ tia đến bản đồ. |
@@ -100,7 +100,7 @@ Mặc định áp dụng cho từng ID tại checkpoint này. Candidate SHA xử
 
 ## DP-01 tại integration
 
-Đã đọc source và định nghĩa test tại `3fbfb42acd79d0ab1a14f407b61734027e3b8077`. Chưa chạy test dự án. Đường dẫn tính từ gốc repository. Hash và Git blob có trong trường dp01 của phân tích.
+Tại AUTO-01, đã đọc source và định nghĩa test ở `3fbfb42acd79d0ab1a14f407b61734027e3b8077`, chưa chạy test dự án trong gói đó. Đường dẫn tính từ gốc repository. Trường dp01 lưu hash và Git blob của integration trước corrective.
 
 | Nguồn | GAP ngắn | Source | Test |
 | --- | --- | --- | --- |

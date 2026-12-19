@@ -21,3 +21,13 @@
 ## Chưa cấp quyền
 
 AUTO-02 trở đi là đề xuất. Chưa cho phép sửa production hoặc governance, chạy ROS, SSH robot, đo cảm biến, truy cập MCU, cấp quyền motor, thử ngắt, HIL, merge hay đóng GAP/WP trong AUTO-01. Không ký thay Owner.
+
+## Tiếp nhận AUTO-01 và phê duyệt AUTO-02 · 19–20/12/2026
+
+1. Workspace S2R tiếp nhận AUTO-01 PASS_OFFLINE cho hồ sơ tại `89fb270b6505949c28f9964c0191920ec5d5f9a1`. Phần chưa cấp quyền bên trên mô tả thời điểm AUTO-01.
+2. Owner duyệt AUTO-02 CORRECTIVE R1 phương án A, S2R-P1 giới hạn trong 90 phút. Cho phép tối đa tám tệp thuộc bốn cặp source/test DP-01, kiểm thử offline và tối đa hai vòng sửa chung. Source và hồ sơ có audit độc lập riêng trước commit và push. Chỉ cập nhật tối đa năm hồ sơ sau khi xác minh source trên GitHub.
+3. S2R-01-F03 đính chính đề xuất base trước đây theo AGENTS.md. Nhánh `s2r-auto-02-offline-gap-corrective-r1` xuất phát từ `integration/implementation` tại `3fbfb42acd79d0ab1a14f407b61734027e3b8077`. Commit AUTO-01 chỉ là parent cập nhật hồ sơ trên `sim-to-real/implementation`.
+4. S2R-01-F02 sửa duy nhất `locators.PI_HOME` trong chỉ mục theo AUTO_00_REPORTED. Thư mục u6-runtime-evidence vắng mặt khi kiểm kê. EV-008 và EV-009 vẫn là thông tin kế thừa, chưa kiểm lại Pi.
+5. S2R-01-F01 đính chính số RR reverse trong trao đổi thành 464,426589 permille. JSON lịch sử đã đúng. Đây là ngoại suy, chưa hiệu chuẩn.
+
+Chưa phê duyệt AUTO-03 hoặc gói tiếp theo. Không có quyền SSH, runtime, phần cứng, ST-Link, firmware, HIL, thay production, đổi B2.3, merge hay đóng GAP/WP. Quyết định thực thi không thay cho nghiệm thu.
