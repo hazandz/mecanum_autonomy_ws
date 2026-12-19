@@ -170,3 +170,80 @@ class ReferenceTests(unittest.TestCase):
             other = replace(binding, scale_m=5. if scale == 10. else 10.)
             with self.assertRaises(ValueError):
                 encode_reference(point, expected=other, **self.clock)
+
+    def test_reference_oracle_from_metres_and_separate_schema(self):
+        # Bản ghi chuẩn của fixture được ghim độc lập với binding do caller đưa vào.
+        life = ActiveLifecycleConfigContext(LIFECYCLE_BARRIER_CONTRACT_ID, 1, 2, 3, "a"*64)
+        pin = ReferenceBinding(life, "LOCAL_TASK_GOAL", "b"*64, 10., "arena", None)
+        for x, y in ((0., 0.), (.5, 0.), (3., 4.), (4., -3.), (-3., 4.), (-3., -4.),
+                     (0., 1.), (0., -1.), (-1., 0.), (10., 0.), (12., 0.),
+                     (10. - 1e-5, 0.), (10. + 1e-5, 0.)):
+            d = math.sqrt(x*x + y*y)
+            geometric = (min(1., d/10.), y/d, x/d) if d else (0., 0., 1.)
+            actual = encode_reference(replace(self.point, x=x, y=y), expected=pin, **self.clock)
+            self.assertTrue(all(type(v) is np.float32 for v in actual))
+            np.testing.assert_allclose(actual, geometric, rtol=0, atol=1e-7)
+            self.assertEqual(actual[0], np.float32(geometric[0]))
+        for bad in (dict(source_verified=1), dict(x=np.float32(.5)), dict(y=-math.inf)):
+            with self.assertRaises(ValueError):
+                encode_reference(replace(self.point, **bad), expected=pin, **self.clock)
+        with self.assertRaises(ValueError):
+            verify_reference_features((.05, 0., 1.), self.point, expected=pin, **self.clock)
+
+    def test_shared_wrong_scale_and_double_normalization_need_external_pins(self):
+        local = ReferenceBinding(self.life, "LOCAL_TASK_GOAL", "b"*64, 10., "arena", None)
+        metres = .5
+        expected = tuple(map(np.float32, (.05, 0., 1.)))
+        wrong = replace(self.local, scale_m=5.)
+        caller_point = replace(self.point, x=metres, binding=wrong)
+        self.assertEqual(encode_reference(caller_point, expected=wrong, **self.clock),
+                         tuple(map(np.float32, (.1, 0., 1.))))
+        with self.assertRaises(ValueError):
+            encode_reference(caller_point, expected=local, **self.clock)
+        with self.assertRaises(ValueError):
+            encode_reference(self.point, expected=wrong, **self.clock)
+        mislabeled = replace(self.point, x=.05)
+        self.assertEqual(encode_reference(mislabeled, expected=local, **self.clock)[0],
+                         np.float32(.005))
+        for bad_distance in (.005, .1):
+            with self.assertRaises(ValueError):
+                verify_reference_features(tuple(map(np.float32, (bad_distance, 0., 1.))),
+                                          self.point, expected=local, **self.clock)
+        verify_reference_features(expected, self.point, expected=local, **self.clock)
+
+    def test_signed_zero_snapshot_layout_and_exact_verification(self):
+        common = (v3.FRAME_TF_CONTRACT_ID, 1, 2, 3, "a"*64)
+        sectors = tuple((i+1)/72 for i in range(72))
+        velocity, last = (.2, -.3, .1), (-.5, .1, .25)
+        for y, bits in ((0., "00000000"), (-0., "00000080")):
+            p = replace(self.point, y=y)
+            triple = encode_reference(p, expected=self.local, **self.clock)
+            self.assertEqual(math.copysign(1., math.atan2(y, .5)), math.copysign(1., y))
+            self.assertEqual(bool(np.signbit(triple[1])), bits == "00000080")
+            self.assertEqual(np.asarray(triple, dtype="<f4").tobytes().hex(),
+                             "cdcc4c3d" + bits + "0000803f")
+            # Cùng biểu diễn được ghim theo IEEE-754, bao gồm dấu của zero.
+            fixed = tuple(map(np.float32, (.05, y, 1.)))
+            verify_reference_features(fixed, p, expected=self.local, **self.clock)
+            with self.assertRaises(ValueError):
+                verify_reference_features((fixed[0], -fixed[1], fixed[2]), p,
+                                          expected=self.local, **self.clock)
+            args = (v3.LOCAL_REFERENCE_CONTRACT_ID, *common, "base_link")
+            with self.assertRaises(TypeError):
+                v3.LocalReferenceSnapshot(*args, triple)
+            inputs = validate_observation_inputs(
+                context=self.life,
+                lidar=v3.LidarSnapshot(v3.LIDAR_CONTRACT_ID, *common, "lidar_frame", sectors),
+                local_reference=v3.LocalReferenceSnapshot(*args, tuple(map(float, triple))),
+                measured_twist=v3.MeasuredTwistSnapshot(
+                    v3.MEASURED_TWIST_CONTRACT_ID, *common, "base_link", velocity),
+                receipt=v3.FinalIssuedReceiptContext(
+                    LIFECYCLE_BARRIER_CONTRACT_ID, *common, "base_link", last))
+            result = assemble_observation(inputs)
+            self.assertTrue(result.ready)
+            vec = result.vector
+            self.assertEqual((vec.shape, vec.dtype, vec.nbytes), ((81,), np.dtype("float32"), 324))
+            self.assertTrue(vec.flags.c_contiguous)
+            self.assertFalse(vec.flags.writeable)
+            expected = np.array(sectors + (.05, y, 1.) + velocity + last, dtype=np.float32)
+            self.assertEqual(vec.tobytes(), expected.tobytes())

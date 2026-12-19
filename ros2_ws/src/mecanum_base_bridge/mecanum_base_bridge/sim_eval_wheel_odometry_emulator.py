@@ -60,6 +60,7 @@ class SimEvalWheelOdometryEmulator:
 
     def __init__(self):
         self._last_stamp_ns = None
+        self._trusted_stamp_ns = None
         self._x = 0.0
         self._y = 0.0
         self._yaw = 0.0
@@ -73,10 +74,12 @@ class SimEvalWheelOdometryEmulator:
         return self._last_stamp_ns
 
     def clear_interval_keep_trusted_pose(self):
+        # Retain the last accepted timestamp for rollback detection only.
         self._last_stamp_ns = None
 
     def reset_pose_and_baseline(self):
         self._last_stamp_ns = None
+        self._trusted_stamp_ns = None
         self._x = 0.0
         self._y = 0.0
         self._yaw = 0.0
@@ -104,7 +107,7 @@ class SimEvalWheelOdometryEmulator:
         stamp_ns = self._stamp_ns(message)
         if stamp_ns is None:
             return self._invalid()
-        if self._last_stamp_ns is not None and stamp_ns < self._last_stamp_ns:
+        if self._trusted_stamp_ns is not None and stamp_ns < self._trusted_stamp_ns:
             self.reset_pose_and_baseline()
             return None
         if self._last_stamp_ns is not None and stamp_ns == self._last_stamp_ns:
@@ -132,7 +135,7 @@ class SimEvalWheelOdometryEmulator:
                       for key, sign in zip(LOGICAL_WHEEL_ORDER, WHEEL_SIGNS))
 
         if self._last_stamp_ns is None:
-            self._last_stamp_ns = stamp_ns
+            self._last_stamp_ns = self._trusted_stamp_ns = stamp_ns
             return None
         dt = (stamp_ns - self._last_stamp_ns) / 1_000_000_000.0
         if not _finite_real(dt) or dt <= 0.0 or dt > MAX_SOURCE_GAP_S:
@@ -180,4 +183,5 @@ class SimEvalWheelOdometryEmulator:
             twist_covariance=_diagonal_matrix(TWIST_COVARIANCE_DIAGONAL),
         )
         self._x, self._y, self._yaw, self._last_stamp_ns = next_x, next_y, next_yaw, stamp_ns
+        self._trusted_stamp_ns = stamp_ns
         return sample

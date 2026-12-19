@@ -72,6 +72,18 @@ def check_preregistration(*, approved: Pins, observed: Pins, signature_verified:
     if pairing_digest(planned, development_families, evaluation_families) != approved.pairing:
         raise ValueError("Sai mã băm kế hoạch ghép cặp")
 
+    # Cấu trúc khối chỉ phụ thuộc kế hoạch đã ghim, phải kiểm trước khi đọc lượt.
+    blocks = defaultdict(set)
+    for cell in planned:
+        blocks[cell.training_seed].add(_block_key(cell))
+    dimensions = next(iter(blocks.values()))
+    if len(blocks) < 3 or any(block != dimensions for block in blocks.values()):
+        raise ValueError("Cần tối thiểu ba khối seed cân bằng")
+
+
+def _block_key(cell):
+    return cell.family, cell.scenario, cell.evaluation_seed, cell.replicate
+
 
 def pairing_digest(planned, development_families, evaluation_families):
     """Dạng chuẩn v1 cho hàm thuần. Không tự cấp quyền phê duyệt kế hoạch."""
@@ -279,11 +291,8 @@ def paired_comparison(attempts, *, planned: dict[Cell, str], pins: Pins,
         h, d = pair[Controller.HYBRID], pair[Controller.DWB]
         if h.shortest_m != d.shortest_m:
             raise ValueError("Hai đường chuẩn khác nhau")
-        key = (cell.family, cell.scenario, cell.evaluation_seed, cell.replicate)
+        key = _block_key(cell)
         blocks[cell.training_seed][key] = int(h.outcome is Outcome.GOAL) - int(d.outcome is Outcome.GOAL)
-    dimensions = next(iter(blocks.values())).keys()
-    if len(blocks) < 3 or any(b.keys() != dimensions for b in blocks.values()):
-        raise ValueError("Cần tối thiểu ba khối seed cân bằng")
 
     estimates = []
     for seed, block in sorted(blocks.items()):
