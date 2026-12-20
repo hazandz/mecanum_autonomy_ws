@@ -31,3 +31,12 @@ AUTO-02 trở đi là đề xuất. Chưa cho phép sửa production hoặc gove
 5. S2R-01-F01 đính chính số RR reverse trong trao đổi thành 464,426589 permille. JSON lịch sử đã đúng. Đây là ngoại suy, chưa hiệu chuẩn.
 
 Chưa phê duyệt AUTO-03 hoặc gói tiếp theo. Không có quyền SSH, runtime, phần cứng, ST-Link, firmware, HIL, thay production, đổi B2.3, merge hay đóng GAP/WP. Quyết định thực thi không thay cho nghiệm thu.
+
+## DP-02 và R2 · Quyết định của Owner ngày 20/12/2026
+
+1. Owner duyệt DP-02 chỉ để kiểm chứng offline. Workspace S2R tiếp nhận `PASS_OFFLINE` cho kiểm chứng, R1 `REVISE`, giữ nguyên nhánh R1.
+2. Owner duyệt R2 theo S2R-P1 giới hạn, tổng 3.600 giây, lượt tiếp tục tối đa 3.295 giây sau 304,70 giây đã dùng, tối đa hai vòng sửa chung. Khi tiếp tục, Owner xác nhận `CHAT_FULL_PROMPT_CONFIRMED` và bỏ riêng yêu cầu hash tệp giao việc cục bộ. Các mốc Git và hash kỹ thuật giữ nguyên.
+3. Nhánh `s2r-auto-02-kin-f01-corrective-r2` xuất phát từ `3fbfb42acd79d0ab1a14f407b61734027e3b8077`. Tái lập bảy tệp R1 rồi chỉ sửa mới emulator và test KIN cho F01. Owner cho phép kiểm thử offline, audit độc lập và một commit/push source khi đạt. Sau xác minh GitHub mới cập nhật bốn hồ sơ tiến độ, GAP, quyết định, bàn giao V2 và giao riêng sau audit hồ sơ đạt.
+4. Quyền thực thi chưa phải nghiệm thu R2. Không duyệt merge, runtime, B2.3, SSH, phần cứng, AUTO-03, thay governance hay đóng GAP/WP.
+
+2026-12-20T12:37:57+07:00 · ICT · Source [a3bfa8fb7a5e88950be6b866a460fafd6bb1a337](https://github.com/hazandz/mecanum_autonomy_ws/commit/a3bfa8fb7a5e88950be6b866a460fafd6bb1a337) · Tree kiểm toán `c051f19a7e7eb4556c22c4f0917f58980abc967c`

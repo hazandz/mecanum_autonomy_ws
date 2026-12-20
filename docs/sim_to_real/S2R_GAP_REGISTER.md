@@ -108,3 +108,16 @@ Tại AUTO-01, đã đọc source và định nghĩa test ở `3fbfb42acd79d0ab1
 | DP-01.2 | OBS-002 | `ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/observations/lidar_ray_classification.py` | `ros2_ws/src/mecanum_nav_rl/test/test_lidar_ray_classification.py` |
 | DP-01.3 | OBS-001 | `ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/observations/policy_reference_features.py` | `ros2_ws/src/mecanum_nav_rl/test/test_policy_reference_features.py` |
 | DP-01.4 | EVAL-001 | `ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/core/evaluation_attempts.py` | `ros2_ws/src/mecanum_nav_rl/test/test_evaluation_attempts.py` |
+
+## Theo dõi kỹ thuật sau DP-02 và R2
+
+2026-12-20T12:37:57+07:00 · ICT · Source [a3bfa8fb7a5e88950be6b866a460fafd6bb1a337](https://github.com/hazandz/mecanum_autonomy_ws/commit/a3bfa8fb7a5e88950be6b866a460fafd6bb1a337) · Tree kiểm toán `c051f19a7e7eb4556c22c4f0917f58980abc967c`
+
+Workspace S2R tiếp nhận DP-02. Owner chỉ duyệt sửa F01 trong R2. Các dòng sau bổ sung thông tin kỹ thuật, giữ nguyên danh sách chính và trạng thái OPEN.
+
+| Mã ngắn | Bằng chứng | Còn chờ |
+| --- | --- | --- |
+| KIN-001 | S2R-02-F01 dùng mốc tin cậy để bác timestamp trùng. 94/94 test KIN, 10/10 chuỗi K-DUP, 480/480 cho cả hai phép kiểm. Audit độc lập PASS_OFFLINE. | Chưa kiểm runtime. V2 xác định lượt Step07 phụ thuộc raw odometry và cấu hình ingress đã cài. |
+| OBS-002 | DP-02 ghi nhận F02 ở N193, N169 và biên mở N111. R2 giữ nguyên LiDAR của R1. | Chốt tâm tia, biên sector, đảo chiều, ánh xạ float32 của B2 và cách đánh giá sức khỏe scan. |
+| OBS-001 | LOCAL /10, Research /5 và Gate B dùng nguồn điểm khác nhau. | Xác minh claim nguồn, đơn vị, transform, model, normalizer và chuẩn hóa trước khi dùng cho policy. |
+| EVAL-001 | Kiểm plan trước khi duyệt lượt trong module offline. | Cần nguồn phê duyệt độc lập, miền đồng hồ và sổ lượt để đối chiếu tính đầy đủ. |

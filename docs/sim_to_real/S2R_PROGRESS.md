@@ -1,5 +1,22 @@
 # S2R · Tiến độ chuyển giao từ mô phỏng sang robot thật
 
+## R2 · S2R-02-F01 · IMPLEMENTED_OFFLINE_ONLY
+
+2026-12-20T12:37:57+07:00 · ICT · Source [a3bfa8fb7a5e88950be6b866a460fafd6bb1a337](https://github.com/hazandz/mecanum_autonomy_ws/commit/a3bfa8fb7a5e88950be6b866a460fafd6bb1a337) · Tree kiểm toán `c051f19a7e7eb4556c22c4f0917f58980abc967c`
+
+Workspace S2R đã tiếp nhận DP-02 `PASS_OFFLINE` cho kiểm chứng và đánh giá R1 `REVISE`. Theo [quyết định của Owner](S2R_DECISIONS.md) ngày 20/12/2026, R2 chỉ sửa nhận diện timestamp bánh xe trùng sau khi mất mốc tích phân. Đã xác minh SHA trên GitHub ở nhánh `s2r-auto-02-kin-f01-corrective-r2`, parent duy nhất `3fbfb42acd79d0ab1a14f407b61734027e3b8077`. Audit source độc lập `PASS_OFFLINE` cho F01. Dùng 0/2 vòng sửa bổ sung.
+
+| Kiểm tra | R1 tái lập | R2 |
+| --- | --- | --- |
+| Bốn tệp pytest | 107/107 | 163/163, giữ đủ 107 ID cũ |
+| K-DUP-01…10 | 4/10 | 10/10 |
+| Phục hồi U/V | 240/480 | 480/480 |
+| Từng duplicate và phục hồi trên cùng 480 chuỗi | 8/480 | 480/480 |
+
+R2 phát hiện đủ 5 mutant. Chưa merge, chưa nghiệm thu toàn AUTO-02, chưa kiểm runtime. Cần [đối soát với V2](S2R_WORKSPACE_HANDOFF.md) về các lượt Step07 dùng raw odometry, LiDAR, nguồn reference, model và đăng ký đánh giá. Giữ 38 GAP OPEN và 12 nhóm đo PENDING. AUTO-03 chưa được duyệt.
+
+## Lịch sử đến R1
+
 **2026-12-20T00:22:12+07:00 · ICT · S2R-AUTO-02 · IMPLEMENTED_OFFLINE_ONLY**
 
 Mục tiêu là so sánh PPO hoặc Hybrid với Nav2 DWB trên cùng điều kiện kiểm chứng. Sau AUTO-00 PARTIAL, Workspace S2R đã tiếp nhận AUTO-01 PASS_OFFLINE tại `89fb270b6505949c28f9964c0191920ec5d5f9a1` (hồ sơ ngày 19/12/2026, GitHub đã đối chiếu). Mốc integration dưới đây giữ nguyên.
