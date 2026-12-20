@@ -291,7 +291,7 @@ def test_source_orders_timestamp_rollback_before_payload_validation_and_keeps_se
     )
     process_text = ast.get_source_segment(source, process)
     stamp_call = process_text.index("stamp_ns = self._stamp_ns(message)")
-    rollback_check = process_text.index("stamp_ns < self._last_stamp_ns")
+    rollback_check = process_text.index("stamp_ns < self._trusted_stamp_ns")
     rollback_reset = process_text.index("self.reset_pose_and_baseline()", rollback_check)
     payload_access = min(process_text.index("message.name"), process_text.index("message.velocity"))
     assert stamp_call < rollback_check < rollback_reset < payload_access
@@ -326,3 +326,218 @@ def test_covariance_is_finite_diagonal_and_no_tf():
         assert all(value == value and abs(value) != float("inf") for value in matrix)
         assert all(matrix[row * 6 + column] == 0.0 for row in range(6) for column in range(6) if row != column)
     assert MAX_SOURCE_GAP_S == 0.20
+
+
+@pytest.mark.parametrize("barrier", ["nan", "chain", "duplicate", "gap", "invalid_stamp"])
+def test_rollback_survives_interval_barrier(barrier):
+    core = SimEvalWheelOdometryEmulator()
+    rates = array("d", [0.1 / 0.0485] * 4)
+    assert core.process(message(1_000_000_000, rates)) is None
+    assert core.process(message(1_100_000_000, rates)).x == pytest.approx(.01, abs=1e-15)
+    pose = core.trusted_pose
+    invalid = message(1_200_000_000, [math.nan, 0., 0., 0.])
+    bad_stamp = message(1_200_000_000, rates)
+    bad_stamp.header.stamp.nanosec = 1_000_000_000
+    failures = {
+        "nan": [invalid],
+        "chain": [invalid, message(1_250_000_000, rates, NAMES[:-1]), bad_stamp],
+        "duplicate": [message(1_100_000_000, rates)],
+        "gap": [message(1_300_000_001, rates)],
+        "invalid_stamp": [bad_stamp],
+    }
+    for bad in failures[barrier]:
+        assert core.process(bad) is None
+        assert core.trusted_pose == pose and core.last_stamp_ns is None
+
+    assert core.process(message(100_000_000, rates)) is None
+    assert core.trusted_pose == (0., 0., 0.) and core.last_stamp_ns is None
+    assert core.process(message(200_000_000, rates)) is None
+    assert core.last_stamp_ns == 200_000_000 and core.trusted_pose == (0., 0., 0.)
+    sample = core.process(message(300_000_000, rates))
+    assert sample.x == pytest.approx(.01, abs=1e-15)
+    assert (sample.y, sample.yaw, sample.frame_id, sample.child_frame_id) == (0., 0., "odom", "base_link")
+    assert not sample.publishes_tf
+    assert sample.pose_covariance[::7] == (.0025, .0025, 1e6, 1e6, 1e6, .007615435)
+    assert sample.twist_covariance[::7] == (.01, .01, 1e6, 1e6, 1e6, .04)
+
+
+def test_rollback_after_error_never_reads_payload_and_resets_all_axes():
+    class TimestampOnly:
+        header = message(5, []).header
+
+        @property
+        def name(self):
+            raise AssertionError("rollback must precede joint access")
+
+        velocity = name
+
+    core = new_integrator()
+    core.process(message(1_100_000_000, [0., 1., 0., 0.]))
+    assert all(value != 0 for value in core.trusted_pose)
+    assert core.process(message(1_200_000_000, [math.inf] * 4)) is None
+    assert core.process(TimestampOnly()) is None
+    assert core.trusted_pose == (0., 0., 0.) and core.last_stamp_ns is None
+    for stamp in (4, 3, 2):
+        assert core.process(message(stamp, [1.] * 4)) is None
+    assert core.last_stamp_ns == 2
+    core.reset_pose_and_baseline()
+    core.reset_pose_and_baseline()
+    assert core.process(message(1, [1.] * 4)) is None
+    assert core.last_stamp_ns == 1
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_invalid_future_payload_cannot_move_rollback_boundary(bad):
+    core = new_integrator()
+    rates = [0.1 / .0485] * 4
+    assert core.process(message(1_100_000_000, rates)) is not None
+    assert core.process(message(2_000_000_000_000_000_000, [bad] * 4)) is None
+    assert core.process(message(1_200_000_000, rates)) is None
+    assert core.trusted_pose[0] == pytest.approx(.01, abs=1e-15)
+    assert core.process(message(1_300_000_000, rates)).x == pytest.approx(.02, abs=1e-15)
+
+
+# F-01: mất mốc tích phân không xóa timestamp tin cậy trong cùng epoch.
+_S, _T, _U, _V = 1_000_000_000, 1_100_000_000, 1_200_000_000, 1_300_000_000
+_A, _B, _C = 100_000_000, 200_000_000, 300_000_000
+_FUTURE = 2_000_000_000_000_000_000
+_FORWARD = [0.1 / 0.0485] * 4
+
+
+def _assert_step(core, item, trusted, baseline, pose, twist=None):
+    if item is None:
+        core.reset_pose_and_baseline()
+        sample = None
+    else:
+        sample = core.process(item)
+    assert core._trusted_stamp_ns == trusted
+    assert core.last_stamp_ns == baseline
+    assert core.trusted_pose == pytest.approx(pose, rel=0, abs=1e-14)
+    if twist is None:
+        assert sample is None
+        return
+    assert sample is not None and sample.stamp_ns == baseline
+    assert (sample.x, sample.y, sample.yaw) == pytest.approx(pose, rel=0, abs=1e-14)
+    assert (sample.linear_x, sample.linear_y, sample.angular_z) == pytest.approx(twist, rel=0, abs=1e-14)
+    assert (sample.frame_id, sample.child_frame_id, sample.publishes_tf) == ("odom", "base_link", False)
+    assert sample.pose_covariance[::7] == (.0025, .0025, 1e6, 1e6, 1e6, .007615435)
+    assert sample.twist_covariance[::7] == (.01, .01, 1e6, 1e6, 1e6, .04)
+
+
+@pytest.mark.parametrize("case", range(1, 11), ids=lambda i: f"K-DUP-{i:02d}")
+def test_trusted_timestamp_sequence(case):
+    core = SimEvalWheelOdometryEmulator()
+    zero, one, two = (0., 0., 0.), (.01, 0., 0.), (.02, 0., 0.)
+    forward = (.1, 0., 0.)
+    d = message(_T, _FORWARD)
+    nan = message(_U, [math.nan, *_FORWARD[1:]])
+    errors = {
+        1: (d, d),
+        2: (nan, d),
+        3: (d, d, d, d),
+        4: (d, message(_T, _FORWARD, NAMES[:-1]), d),
+        5: (message(1_400_000_001, _FORWARD), d),
+        7: (d,),
+        9: (message(_FUTURE, [math.nan, *_FORWARD[1:]]),),
+        10: (nan,),
+    }
+    _assert_step(core, message(_S, _FORWARD), _S, _S, zero)
+    if case == 6:
+        for _ in range(2):
+            _assert_step(core, message(_S, _FORWARD), _S, None, zero)
+    else:
+        _assert_step(core, d, _T, _T, one, forward)
+        for bad in errors.get(case, ()):
+            _assert_step(core, bad, _T, None, one)
+    if case in (7, 10):
+        _assert_step(core, message(_A, _FORWARD), None, None, zero)
+        _assert_step(core, message(_B, _FORWARD), _B, _B, zero)
+        _assert_step(core, message(_C, _FORWARD), _C, _C, one, forward)
+    elif case in (6, 8):
+        if case == 8:
+            _assert_step(core, None, None, None, zero)
+        _assert_step(core, d, _T, _T, zero)
+        _assert_step(core, message(_U, _FORWARD), _U, _U, one, forward)
+    else:
+        _assert_step(core, message(_U, _FORWARD), _U, _U, one)
+        _assert_step(core, message(_V, _FORWARD), _V, _V, two, forward)
+
+
+@pytest.mark.parametrize("dt", [1, 200_000_000, 200_000_001])
+def test_interval_boundary_after_explicit_reset(dt):
+    core = SimEvalWheelOdometryEmulator()
+    zero = (0., 0., 0.)
+    _assert_step(core, message(0, _FORWARD), 0, 0, zero)
+    for _ in range(2):
+        _assert_step(core, None, None, None, zero)
+    _assert_step(core, message(0, _FORWARD), 0, 0, zero)
+    if dt <= 200_000_000:
+        _assert_step(core, message(dt, _FORWARD), dt, dt, (.1 * dt / 1e9, 0., 0.), (.1, 0., 0.))
+    else:
+        _assert_step(core, message(dt, _FORWARD), 0, None, zero)
+
+
+@pytest.mark.parametrize("boundary", ["rollback", "reset"])
+def test_duplicate_zero_in_new_epoch(boundary):
+    core = new_integrator()
+    zero = (0., 0., 0.)
+    _assert_step(core, message(_T, _FORWARD), _T, _T, (.01, 0., 0.), (.1, 0., 0.))
+    _assert_step(core, message(0, _FORWARD) if boundary == "rollback" else None, None, None, zero)
+    _assert_step(core, message(0, _FORWARD), 0, 0, zero)
+    for _ in range(2):
+        _assert_step(core, message(0, _FORWARD), 0, None, zero)
+    _assert_step(core, message(1, _FORWARD), 1, 1, zero)
+    _assert_step(core, message(2, _FORWARD), 2, 2, (1e-10, 0., 0.), (.1, 0., 0.))
+
+
+@pytest.mark.parametrize("use_array", [False, True], ids=["list", "array"])
+@pytest.mark.parametrize("barrier", ["none", "nan", "missing", "gap", "future"])
+@pytest.mark.parametrize("wheels,twist", [
+    ((100000, 100000, 100000, 100000), (.1, 0., 0.)),
+    ((-100000, 100000, 100000, -100000), (0., .1, 0.)),
+    ((-21909, 21909, -21909, 21909), (0., 0., .1)),
+    ((21909, -21909, 21909, -21909), (0., 0., -.1)),
+], ids=["forward", "left", "ccw", "cw"])
+def test_duplicate_interval_matrix(use_array, barrier, wheels, twist):
+    # Vận tốc vành bánh theo µm/s. Pose chuẩn từ hai khoảng 100 ms trên một trục.
+    def packet(stamp, *, invalid=False, missing=False):
+        rates = [u / 48500 for u in wheels]
+        if invalid:
+            rates[0] = math.nan
+        return message(stamp, array("d", rates) if use_array else rates, NAMES[:-1] if missing else None)
+
+    one = tuple(v * .1 for v in twist)
+    two = tuple(v * .2 for v in twist)
+    for repeats in range(1, 13):
+        core = SimEvalWheelOdometryEmulator()
+        _assert_step(core, packet(_S), _S, _S, (0., 0., 0.))
+        _assert_step(core, packet(_T), _T, _T, one, twist)
+        if barrier != "none":
+            bad = {
+                "nan": packet(_U, invalid=True),
+                "missing": packet(_U, missing=True),
+                "gap": packet(_T + 200_000_001),
+                "future": packet(_FUTURE, invalid=True),
+            }[barrier]
+            _assert_step(core, bad, _T, None, one)
+        for _ in range(repeats):
+            _assert_step(core, packet(_T), _T, None, one)
+        _assert_step(core, packet(_U), _U, _U, one)
+        _assert_step(core, packet(_V), _V, _V, two, twist)
+
+
+def test_invalid_chain_and_duplicates_preserve_all_pose_components():
+    core = new_integrator()
+    core.process(message(_T, [0., 1., 0., 0.]))
+    pose = core.trusted_pose
+    assert all(v != 0. for v in pose)
+    for field, value in (("nanosec", -1), ("nanosec", 10**9), ("sec", 1.), ("sec", True)):
+        bad = message(_U, _FORWARD)
+        setattr(bad.header.stamp, field, value)
+        _assert_step(core, bad, _T, None, pose)
+    for bad in (NS(), message(_U, _FORWARD, [NAMES[0], *NAMES[:-1]]),
+                message(_U, _FORWARD[:-1]), message(_U, [10**500, 0., 0., 0.]),
+                message(_T, _FORWARD), message(_T, _FORWARD)):
+        _assert_step(core, bad, _T, None, pose)
+    _assert_step(core, message(_U, [0.] * 4), _U, _U, pose)
+    _assert_step(core, message(_V, [0.] * 4), _V, _V, pose, (0., 0., 0.))
