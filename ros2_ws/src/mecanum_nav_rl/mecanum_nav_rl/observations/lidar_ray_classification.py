@@ -3,6 +3,7 @@
 from bisect import bisect_right
 from dataclasses import dataclass
 from enum import Enum
+from fractions import Fraction
 import math
 
 
@@ -188,8 +189,24 @@ def _phase_tick(angle, ticks):
 
 def _scan_sectors(g, profile):
     if profile.angle_rule is AngleRule.MEASURED:
+        last_index = g.count - 1
+        other_starts, ends = (), (g.last,)
+        if not profile.inclusive:
+            # Biên mở không phải tâm tia. Tính tâm cuối với một lần làm tròn.
+            # Cũng kiểm phép nhân rồi cộng từ CẢ HAI tâm, vì tích có thể
+            # mất một bit. Đảo cặp tâm chính xác chỉ hoán đổi hai tập mốc.
+            end = float(Fraction(g.first) + last_index * Fraction(g.increment))
+            span = last_index * g.increment
+            other_starts = (end - span,)
+            ends = (end, g.first + span)
         for i in range(g.count):
-            yield _sector(g.first + i * g.increment)
+            sector = _sector(g.first + i * g.increment)
+            # Không dùng dung sai để dịch tia qua biên.
+            if (any(_sector(start + i * g.increment) != sector for start in other_starts)
+                    or any(_sector(end - (last_index - i) * g.increment) != sector
+                           for end in ends)):
+                raise ValueError("Hai đầu scan đo không thống nhất sector")
+            yield sector
         return
 
     # Lưới chung nhỏ nhất để cả bước tia và bề rộng vùng là số nguyên.

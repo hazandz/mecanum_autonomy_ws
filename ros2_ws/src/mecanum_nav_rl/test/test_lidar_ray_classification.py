@@ -331,3 +331,183 @@ class LidarTests(unittest.TestCase):
             out = self._full_scan(g, raw[::-1] if reverse else raw)
             self.assertEqual(out.sectors, expected)
             self.assertEqual([r.no_return for r in out.by_sector], ratios)
+
+    def test_measured_decimal_oracle_and_binary64_reversal_conflict(self):
+        from decimal import Decimal
+
+        first, last, step = map(Decimal, ("-3.140928", "3.097304", "0.043624"))
+        # Decimal theo giá trị gốc, đủ độ chính xác để phân biệt các biên khác 0.
+        pi = Decimal("3.14159265358979323846264338327950288")
+        bins = [[] for _ in range(72)]
+        raw = [4.] * 144
+        raw[72:75] = .2, math.inf, math.inf
+        for i, value in enumerate(raw):
+            angle = first + i * step
+            self.assertEqual(angle, last - (143 - i) * step)
+            index = sum(angle >= pi * edge / 36 for edge in range(-35, 36))
+            bins[index].append(value)
+        self.assertEqual([len(b) for b in bins[35:38]], [2, 3, 2])
+        self.assertEqual([b.count(math.inf)/len(b) for b in bins[35:38]], [0., 2/3, 0.])
+        self.assertTrue(all(b and b.count(math.inf)/len(b) <= .7 for b in bins))
+        self.assertLess(raw.count(math.inf)/len(raw), .1)
+        self.assertEqual(float(first) + 72 * float(step), 0.)
+        self.assertLess(float(last) - 71 * float(step), 0.)
+
+        # Hai tâm đã cho không xác định duy nhất sector theo phép tính binary64.
+        g = Geometry(144, .1, 8., float(first), float(last), float(step))
+        self._check_ambiguous_pair(g, raw)
+
+    def _check_ambiguous_pair(self, g, raw):
+        for geom, readings in ((g, raw), (replace(g, first=g.last, last=g.first,
+                                                 increment=-g.increment), raw[::-1])):
+            scan, pin = fixture(g.count)
+            profile = replace(pin, geometry=geom, angle_rule=AngleRule.MEASURED,
+                              limits=HealthLimits(0., .1, 0., .7))
+            with self.subTest(geometry=geom), self.assertRaisesRegex(ValueError, "sector"):
+                classify_scan(replace(scan, geometry=geom, ranges=tuple(readings)),
+                              profile, now_ns=100)
+
+    def test_measured_conflicting_nonzero_edge_and_valid_neighbours(self):
+        # Tia đầu đúng −175°, đầu kia suy ngược về bên trái biên dù vẫn trong tolerance.
+        first, step = math.radians(-175), .0345
+        last = first + 179 * step - 1e-9
+        self.assertLess(last - 179 * step, first)
+        self._check_ambiguous_pair(Geometry(180, .1, 8., first, last, step), [4.] * 180)
+
+        # Bước đo khác lưới danh định. 144 tia chia đều hai tia cho mỗi sector.
+        scan, pin = fixture()
+        first, step = -3.12, .04362
+        last = first + 143 * step
+        readings = tuple((i + 4) / 32 for i in range(144))
+        self.assertTrue(all(.1 <= value <= 8. for value in readings))
+        expected = tuple(readings[2*j] / 8 for j in range(72))
+        for start, end, delta, raw in ((first, last, step, readings),
+                                       (last, first, -step, readings[::-1])):
+            for inclusive in (True, False):
+                g = Geometry(144, .1, 8., start, end if inclusive else end + delta, delta)
+                result = classify_scan(replace(scan, geometry=g, ranges=raw),
+                                       replace(pin, geometry=g, inclusive=inclusive,
+                                               angle_rule=AngleRule.MEASURED), now_ns=100)
+                self.assertEqual(result.reasons, ())
+                self.assertEqual(result.sectors, expected)
+
+    def test_b2_float32_wire_is_not_a_nominal_grid(self):
+        import struct
+
+        def f32(value):
+            return struct.unpack("<f", struct.pack("<f", value))[0]
+
+        scan, pin = fixture(500, "B2_GENERIC_2D_V1")
+        self.assertLess(f32(-math.pi), -math.pi)
+        self.assertGreater(f32(.1), .1)
+        for periods, inclusive, half in ((499, True, False), (500, False, False),
+                                        (500, True, False), (500, True, True)):
+            step = math.tau / periods
+            self.assertNotEqual(f32(step), step)
+            start = -math.pi + (step/2 if half else 0.)
+            g = Geometry(500, .1, 8., start, start + (500 - int(inclusive))*step, step)
+            profile = replace(pin, geometry=g, inclusive=inclusive)
+            self.assertEqual(classify_scan(replace(scan, geometry=g), profile,
+                                           now_ns=100).sectors, (.5,) * 72)
+            wire = Geometry(500, f32(.1), 8., f32(g.first), f32(g.last), f32(step))
+            reverse = replace(g, first=-g.first, last=-g.last, increment=-step)
+            for observed, pinned in ((wire, g), (wire, wire), (replace(g, minimum=f32(.1)), g),
+                                     (replace(g, increment=f32(step)), g), (reverse, reverse)):
+                with self.subTest(obs=observed, pin=pinned), self.assertRaises(ValueError):
+                    classify_scan(replace(scan, geometry=observed),
+                                  replace(profile, geometry=pinned), now_ns=100)
+
+    def test_no_return_threshold_and_invalid_never_prove_clearance(self):
+        for limit in (math.nextafter(.5, 0.), .5, math.nextafter(.5, 1.)):
+            limits = HealthLimits(0., .1, 0., limit)
+            out = self.run_scan(math.inf, .2, limits=limits)
+            self.assertEqual(out.by_sector[0].no_return, .5)
+            if limit < .5:
+                self.assertEqual(out.reasons, ("sector_limit",))
+                self.assertIsNone(out.sectors)
+            else:
+                self.assertEqual(out.sectors, (.025,) + (.5,) * 71)
+        permissive = HealthLimits(1., 1., 1., 1.)
+        for invalid in (math.nan, -math.inf, -0., 0., -1., .099):
+            out = self.run_scan(invalid, limits=permissive)
+            self.assertIn("invalid_ray", out.reasons)
+            self.assertIsNone(out.sectors)
+        empty = self.run_scan(*([math.inf] * 144), limits=permissive)
+        self.assertEqual(empty.reasons, ("all_no_return",))
+        self.assertIsNone(empty.sectors)
+
+    def test_measured_open_reversal_must_use_last_beam_not_open_boundary(self):
+        from fractions import Fraction
+
+        # Tâm cuối xuôi trùng chính xác tâm đầu ngược ngay cả theo số hữu tỷ
+        # lấy từ binary64. Với N=138 cả hai biên mở cũng khớp chính xác.
+        for n, first, reverse, step, index, left in (
+                (137, -3.1088772848370825, 3.1222080332260536, .045816803809287765, 5, 2),
+                (138, -3.0987637914234694, 3.132653532464393, .045484797984582936, 24, 12),
+                (193, -3.110476778942524, 3.128780234617388, .032496130278957876, 136, 50)):
+            self.assertEqual(Fraction(first) + (n-1)*Fraction(step), Fraction(reverse))
+            edge = math.radians(-180 + (left+1)*5)
+            self.assertLess(reverse - (n-1-index)*step, edge)
+            self.assertGreaterEqual(first + index*step, edge)
+            if n == 138:
+                self.assertNotEqual(first + (n-1)*step, reverse)
+                self.assertEqual(Fraction(first) + n*Fraction(step), Fraction(first + n*step))
+                self.assertEqual(Fraction(reverse) - n*Fraction(step), Fraction(reverse - n*step))
+            raw = [4.] * n
+            raw[index] = .2
+            scan, pin = fixture(n)
+            for start, delta, values in ((first, step, raw), (reverse, -step, raw[::-1])):
+                g = Geometry(n, .1, 8., start, start + n*delta, delta)
+                profile = replace(pin, geometry=g, angle_rule=AngleRule.MEASURED, inclusive=False)
+                with self.subTest(count=n, increment=delta), self.assertRaisesRegex(ValueError, "sector"):
+                    classify_scan(replace(scan, geometry=g, ranges=tuple(values)),
+                                  profile, now_ns=100)
+
+    def test_measured_open_symmetric_anchor_check_at_exact_edge(self):
+        from fractions import Fraction
+
+        n, step = 138, .045484797984582936
+        first, end = -3.0998109889746597, 3.1316063349132026
+        edge = math.radians(-175)
+        self.assertEqual(Fraction(first) + Fraction(step), Fraction(edge))
+        self.assertEqual(Fraction(end) - (n-2)*Fraction(step), Fraction(edge))
+        self.assertLess((end - (n-1)*step) + step, edge)
+        self.assertGreater((first + (n-1)*step) - (n-2)*step, edge)
+        scan, pin = fixture(n)
+        raw = [4.] * n
+        raw[1] = .2
+        for shift in (0., -1/4096, 1/4096):
+            a, b = first + shift, end + shift
+            self.assertEqual(Fraction(a) + (n-1)*Fraction(step), Fraction(b))
+            for start, d, values in ((a, step, raw), (b, -step, raw[::-1])):
+                g = Geometry(n, .1, 8., start, start + n*d, d)
+                self.assertEqual(Fraction(start) + n*Fraction(d), Fraction(g.last))
+                profile = replace(pin, geometry=g, angle_rule=AngleRule.MEASURED, inclusive=False)
+                s = replace(scan, geometry=g, ranges=tuple(values))
+                with self.subTest(shift=shift, increment=d):
+                    if shift == 0.:
+                        with self.assertRaisesRegex(ValueError, "sector"):
+                            classify_scan(s, profile, now_ns=100)
+                    else:
+                        # Bước và khoảng trống giữa tia cuối và tia đầu đều nhỏ hơn 5°.
+                        expected = [.5] * 72
+                        expected[0 if shift < 0 else 1] = .025
+                        self.assertEqual(classify_scan(s, profile, now_ns=100).sectors,
+                                         tuple(expected))
+
+    def test_measured_open_two_step_reversal_conflict(self):
+        n, step, first, end = 144, .043624, -3.140928, 3.097304
+        self.assertEqual(first + (n-1)*step, end)
+        self.assertEqual(end - (n-1)*step, first)
+        self.assertEqual(first + 72*step, 0.)
+        self.assertLess(end - 71*step, 0.)
+        scan, pin = fixture(n)
+        raw = [4.] * n
+        raw[72:75] = .2, math.inf, math.inf
+        for start, d, values in ((first, step, raw), (end, -step, raw[::-1])):
+            g = Geometry(n, .1, 8., start, start + n*d, d)
+            profile = replace(pin, geometry=g, angle_rule=AngleRule.MEASURED,
+                              inclusive=False, limits=HealthLimits(0., .1, 0., .7))
+            with self.subTest(increment=d), self.assertRaisesRegex(ValueError, "sector"):
+                classify_scan(replace(scan, geometry=g, ranges=tuple(values)),
+                              profile, now_ns=100)

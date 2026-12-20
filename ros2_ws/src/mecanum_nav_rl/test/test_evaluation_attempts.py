@@ -263,3 +263,123 @@ class EvaluationTests(unittest.TestCase):
         lo, hi = report.interval95
         self.assertAlmostEqual(lo, -.2716203031481239)
         self.assertAlmostEqual(hi, .2716203031481239)
+
+
+class AttemptSpy:
+    """Đếm cả lần mở iterator lẫn lần đọc, kể cả khi đã hết dữ liệu."""
+
+    def __init__(self, rows):
+        self.rows = iter(rows)
+        self.opens = self.reads = 0
+
+    def __iter__(self):
+        self.opens += 1
+        return self
+
+    def __next__(self):
+        self.reads += 1
+        return next(self.rows)
+
+
+class PlanBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [attempt(n, GOAL if controller is HYBRID else CRASH, controller, seed)
+                     for seed in range(3) for n in (0, 1) for controller in (HYBRID, DWB)]
+
+    @staticmethod
+    def registration(rows):
+        plan = {row.cell: row.conditions_hash for row in rows}
+        pins = replace(PINS, pairing=oracle_hash(plan))
+        registration = dict(
+            approved=pins, observed=pins, signature_verified=True,
+            approved_ns=9, first_access_ns=10, resolved=True, dwb_final=True,
+            hybrid_final=True, normalizer_frozen=True,
+            development_families=frozenset({"dev"}),
+            evaluation_families=frozenset(cell.family for cell in plan))
+        return dict(planned=plan, pins=pins, registration=registration)
+
+    def assert_blocked_before_read(self, rows):
+        params = self.registration(rows)
+        spy = AttemptSpy(rows)
+        with self.assertRaisesRegex(ValueError, "ba khối seed cân bằng"):
+            paired_comparison(spy, **params)
+        self.assertEqual((spy.opens, spy.reads), (0, 0))
+
+    def test_two_training_seeds_valid_digest_zero_reads(self):
+        self.assert_blocked_before_read(self.rows[:8])
+
+    def test_unbalanced_seed_valid_digest_zero_reads(self):
+        self.assert_blocked_before_read(self.rows[:-2])
+
+    def test_equal_counts_different_dimensions_zero_reads(self):
+        for change in (dict(family="b"), dict(scenario="other"), dict(evaluation_seed=7),
+                       dict(replicate=2)):
+            with self.subTest(change=change):
+                rows = self.rows[:-2] + [replace(row, cell=replace(row.cell, **change))
+                                         for row in self.rows[-2:]]
+                self.assert_blocked_before_read(rows)
+
+    def test_registration_gate_and_positive_read_control(self):
+        params = self.registration(self.rows)
+        for change in (dict(signature_verified=False), dict(resolved=False),
+                       dict(normalizer_frozen=False), dict(dwb_final=False), dict(hybrid_final=False),
+                       dict(development_families=frozenset({"a"})),
+                       dict(evaluation_families=frozenset({"missing"})),
+                       dict(observed=replace(params["pins"], acceptance="9"*64))):
+            spy = AttemptSpy(self.rows)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                paired_comparison(spy, **dict(params, registration=dict(params["registration"], **change)))
+            self.assertEqual((spy.opens, spy.reads), (0, 0))
+        spy = AttemptSpy(self.rows)
+        result = paired_comparison(spy, **params)
+        self.assertEqual((spy.opens, spy.reads), (1, 13))
+        self.assertEqual(result.by_seed, ((0, 1.), (1, 1.), (2, 1.)))
+        self.assertEqual(result.delta, 1.)
+        self.assertAlmostEqual(result.interval95[0], 1. - math.sqrt(2*math.log(40)/3))
+        self.assertEqual(result.interval95[1], 1.)
+
+    def test_plan_mutation_cannot_admit_unregistered_cell(self):
+        params = self.registration(self.rows)
+        new_cell = replace(self.rows[0].cell, scenario="new")
+
+        def mutate():
+            params["planned"].pop(self.rows[0].cell)
+            params["planned"][new_cell] = "1"*64
+            yield from (replace(row, cell=new_cell) for row in self.rows[:2])
+            yield from self.rows[2:]
+
+        with self.assertRaisesRegex(ValueError, "không khớp kế hoạch"):
+            paired_comparison(mutate(), **params)
+
+    def test_retry_cannot_change_conditions_or_controller(self):
+        parent = self.rows[0]
+        retry = replace(parent, attempt_id="retry", evidence_hash="9"*64, started_ns=11,
+                        parent_id=parent.attempt_id)
+        for bad in (replace(retry, controller=DWB, config_hash=PINS.dwb_config),
+                    replace(retry, conditions_hash="0"*64), replace(retry, parent_id="missing")):
+            with self.assertRaisesRegex(ValueError, "liên kết"):
+                paired_comparison(self.rows + [bad], **self.registration(self.rows))
+
+    def test_clock_domain_and_missing_attempt_limitations(self):
+        # Không có định danh clock nối started_ns với hai mốc phê duyệt và truy cập.
+        rows = [replace(row, started_ns=1) for row in self.rows]
+        self.assertEqual(paired_comparison(rows, **self.registration(rows)).delta, 1.)
+        population = [attempt(0, GOAL), attempt(1, CRASH), attempt(2, INFRA)]
+        self.assertEqual(summary(population).end_to_end_success, 1/3)
+        self.assertEqual(summary(population[:1]).end_to_end_success, 1.)
+        self.assertEqual(summary(population[:1]).attempted, 1)
+
+    def test_event_rates_bounds_and_independent_denominators(self):
+        rows = [attempt(i, outcome) for i, outcome in enumerate(
+            (GOAL, Outcome.OUT, Outcome.STUCK, Outcome.TIMEOUT, Outcome.CONTROLLER_FAILURE, INFRA))]
+        rows[0] = replace(rows[0], intervention=True, infrastructure_error=True)
+        rows[-1] = replace(rows[-1], intervention=None, collision=None)
+        result = summary(rows)
+        self.assertEqual((result.attempted, result.valid, result.successes,
+                          result.infrastructure_failures, result.auxiliary_errors), (6, 5, 1, 1, 1))
+        self.assertEqual((result.policy_success, result.end_to_end_success,
+                          result.infrastructure_rate, result.spl), (1/5, 1/6, 1/6, .5/5))
+        self.assertEqual((result.timeout_rate, result.out_of_bounds_rate, result.stuck_rate),
+                         (1/5, 1/5, 1/5))
+        self.assertEqual(result.collision_bounds, (0., 1/6))
+        self.assertEqual(result.intervention_bounds, (1/6, 2/6))
