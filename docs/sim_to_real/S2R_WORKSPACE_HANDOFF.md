@@ -37,3 +37,35 @@ Source `ad348a3174a2cab6189bcfce4360f1e590e67585` · tree `ed918972ddbd578fe094e
 - `local_training_reference.py:178` chia 10, `step07_research_acceptance.py:289` chia 5, Gate B truyền mét trước bước ghép. Cần chốt nguồn điểm, transform, đơn vị, model và normalizer. Với `ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/core/evaluation_attempts.py`, cần nguồn duyệt, đồng hồ đối chiếu được và sổ lượt độc lập.
 
 **S2R-02-F13 · Workspace báo cáo trên R1, chỉ bàn giao V2.** [Gate B dòng 345–350](https://github.com/hazandz/mecanum_autonomy_ws/blob/ad348a3174a2cab6189bcfce4360f1e590e67585/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/observations/step07_gate_b_observer_node.py#L345-L350) gọi `validate_observation_inputs` thiếu `fixture_claims`. [Validator](https://github.com/hazandz/mecanum_autonomy_ws/blob/ad348a3174a2cab6189bcfce4360f1e590e67585/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/observations/v3_snapshot_validation.py#L68) so claim thực với mặc định None. Khi adapter có topic/type cụ thể, probe thuần của Workspace bị bác cả với 4/5 m và 0,5/0,5. Khi claim fixture khớp, `v3_observation_assembler.py` có thể tạo float32[81] 324 byte kể cả giá trị mét. Đề nghị V2 kiểm riêng việc xác minh nguồn và chuẩn hóa đơn vị. Không dùng fixture để bỏ qua kiểm tra. Step07 Research dùng `make_observation` riêng. Chưa chứng minh lỗi runtime. R2 không sửa Gate B.
+
+## INT-KIN-01 · Bàn giao sau selective integration
+
+2026-12-20T13:27:00+07:00 · ICT · [Integration da3eea71477c463add20227cfaad63fe122b737c](https://github.com/hazandz/mecanum_autonomy_ws/commit/da3eea71477c463add20227cfaad63fe122b737c) · Tree `fa92dab6603c9e3c033fab2beb15c220d3f00f4a`
+
+**CLI 2 đã xác minh Git và đọc source tĩnh.** F01 đã tích hợp offline. R2 đầy đủ vẫn ở nhánh riêng. Không tự đồng bộ sang B2.3.
+
+`/sim_eval/wheel_joint_states` → `SimEvalWheelOdometryEmulator` → `/wheel/odometry_raw` → EKF → `/odometry/filtered`
+
+- [Ingress](https://github.com/hazandz/mecanum_autonomy_ws/blob/da3eea71477c463add20227cfaad63fe122b737c/ros2_ws/src/mecanum_base_bridge/mecanum_base_bridge/sim_eval_wheel_imu_ingress_node.py#L39-L72) chỉ phát khi emulator trả sample. [EKF](https://github.com/hazandz/mecanum_autonomy_ws/blob/da3eea71477c463add20227cfaad63fe122b737c/ros2_ws/src/mecanum_nav_bringup/config/state_estimation/ekf_sim.yaml#L15-L18) chọn vx, vy từ wheel odometry.
+- [Step07 Research](https://github.com/hazandz/mecanum_autonomy_ws/blob/da3eea71477c463add20227cfaad63fe122b737c/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/observations/step07_research_observer.py#L141-L145) theo dõi trực tiếp cả raw và filtered odometry. [Kiểm tra freshness](https://github.com/hazandz/mecanum_autonomy_ws/blob/da3eea71477c463add20227cfaad63fe122b737c/artifacts/simulation/step07_nav2_baseline_campaign/tools/run_step07_research_acceptance.py#L1027-L1039) dùng giới hạn 200 ms cho wheel odometry theo cả thời gian ROS và thời gian nhận steady.
+- [CAPTURE_TOPICS mặc định](https://github.com/hazandz/mecanum_autonomy_ws/blob/da3eea71477c463add20227cfaad63fe122b737c/artifacts/simulation/step07_nav2_baseline_campaign/tools/run_step07_research_acceptance.py#L39-L46) có `/wheel/odometry_raw` nhưng thiếu `/sim_eval/wheel_joint_states`. Raw odometry không ghi lại các mẫu đầu vào bị loại. Cần kiểm tra danh sách topic thực thu và dữ liệu bổ sung từng lượt trước khi đánh giá khả năng tái tạo chuỗi gốc. Chưa đủ căn cứ vô hiệu hóa evidence lịch sử hoặc yêu cầu chạy lại toàn bộ Step07.
+
+### WORKSPACE_REPORTED · B2.3 ngày 20/12/2026
+
+Workspace đối chiếu `roadmap-b-b23-local-training-integration` tại `e9e1cc0244e0026d36d6957ee98b175b567da573`. Với tốc độ bánh tổng hợp tương ứng yaw rate 0,1 rad/s, emulator B2.3 trả 0,05 rad/s và integration mới trả 0,1 rad/s. B2.3 còn hành vi duplicate cũ trong phép kiểm này. CLI 2 không kiểm trực tiếp B2.3 trong gói tracking.
+
+LOCAL training có đường noisy odometry riêng. Sự hiện diện của emulator chưa chứng minh LOCAL sử dụng nó. Đề nghị V2 xác định nguồn thực dùng trước sim_eval và đối chiếu phiên bản source, module đã cài, cấu hình và evidence khi có quyền. Không yêu cầu dừng hoặc đồng bộ B2.3 ngay.
+
+### WORKSPACE_REPORTED · LiDAR tổng hợp 500 tia
+
+Workspace đặt vật cản 0,2 m lần lượt ở từng tia, các tia khác 4 m. Sau lượng tử hóa metadata float32, số vị trí Step07 Research xếp khác sector danh định như sau.
+
+| Hình học tổng hợp | Vị trí khác sector |
+| --- | --- |
+| 499 khoảng, lặp endpoint | 2/500 |
+| 500 khoảng, phase 0 | 3/500 |
+| 500 khoảng, half-step | 0/500 trong fixture này |
+
+Với phase 0, tia 0 chuyển từ sector 0 sang 71, tia 125 từ 18 sang 17 và tia 250 từ 36 sang 35. Classifier offline bác cả ba bộ metadata đã lượng tử hóa theo profile và tolerance của fixture. Chưa xác minh LaserScan thực trên đường truyền, driver X3 hoặc ngưỡng vận hành. Kết quả này chưa đủ để chọn half-step hay đổi contract.
+
+**Đề xuất chờ quyết định.** Đối chiếu B2 và X3 riêng, xem xét decoder theo profile B2 khi có evidence. Quy tắc góc MEASURED cần phê duyệt riêng. Giữ 72 sector và observation 81D. F13 và chuẩn hóa reference tiếp tục bàn giao V2. Quản trị Evaluation nằm ngoài gói này.

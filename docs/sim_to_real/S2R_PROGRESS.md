@@ -1,5 +1,29 @@
 # S2R · Tiến độ chuyển giao từ mô phỏng sang robot thật
 
+## INT-KIN-01 · INTEGRATED_PASS_OFFLINE
+
+2026-12-20T13:27:00+07:00 · ICT · [Commit tích hợp da3eea71477c463add20227cfaad63fe122b737c](https://github.com/hazandz/mecanum_autonomy_ws/commit/da3eea71477c463add20227cfaad63fe122b737c) · Tree `fa92dab6603c9e3c033fab2beb15c220d3f00f4a`
+
+Ngày 20/12/2026, Workspace S2R đã đối chiếu GitHub, kiểm chứng độc lập và tiếp nhận INT-KIN-01. CLI 2 đã xác minh lại hai nhánh `s2r-auto-02-int-kin-01` và `integration/implementation` cùng trỏ tới commit trên. Integration đã fast-forward một commit từ parent duy nhất `3fbfb42acd79d0ab1a14f407b61734027e3b8077`. Chỉ emulator và test KIN giống từng byte với R2. Năm tệp ngoài KIN giữ nguyên bản integration trước đó. R2 đầy đủ vẫn ở nhánh riêng.
+
+**Kết quả do CLI 2 báo cáo trong INT-KIN-01** · Thực thi và kiểm chứng trong 350,255 giây. Gói tracking này chỉ đối chiếu tĩnh.
+
+| Phạm vi | Kết quả |
+| --- | --- |
+| Baseline trước tích hợp | 80/80 |
+| Candidate và sau tích hợp | KIN 94/94 · LiDAR 23/23 · Reference 11/11 · Evaluation 17/17 |
+| Hồi quy và kiểm tra biên ingress riêng ở cả hai mốc | 145/145 và 3/3 |
+| K-DUP và hai phép kiểm trên cùng 480 chuỗi | 10/10 · Matrix A 480/480 · Matrix B 480/480 |
+| Kiểm toán source độc lập | 25/25 `PASS_OFFLINE` |
+
+Bản tích hợp riêng KIN có 145 test, giữ đủ 80 node ID ban đầu. Bản R2 đủ bảy tệp có 163 test. Không ghi nhận mất test do lỗi collection.
+
+`F01_STATUS=INTEGRATED_OFFLINE` · `GAP_KIN_001=OPEN` · `AUTO_02_OVERALL=PARTIALLY_INTEGRATED_OFFLINE` · `CANONICAL_TRANSITION=NONE`
+
+Đề xuất [đối soát với V2](S2R_WORKSPACE_HANDOFF.md) về Step07, quy tắc LiDAR và metadata trên đường truyền, chuẩn hóa reference, F13 và quản trị đánh giá trước benchmark chính thức. Các bước này chưa được duyệt triển khai.
+
+Các mục R2 và R1 bên dưới ghi trạng thái tại thời điểm bàn giao từng candidate, trước INT-KIN-01.
+
 ## R2 · S2R-02-F01 · IMPLEMENTED_OFFLINE_ONLY
 
 2026-12-20T12:37:57+07:00 · ICT · Source [a3bfa8fb7a5e88950be6b866a460fafd6bb1a337](https://github.com/hazandz/mecanum_autonomy_ws/commit/a3bfa8fb7a5e88950be6b866a460fafd6bb1a337) · Tree kiểm toán `c051f19a7e7eb4556c22c4f0917f58980abc967c`
@@ -54,7 +78,7 @@ Source có parent trực tiếp là commit integration ở trên. Nhánh hồ s�
 | --- | --- | --- |
 | AUTO-00 | PARTIAL đã tiếp nhận | Kiểm kê chỉ đọc |
 | AUTO-01 | PASS_OFFLINE đã tiếp nhận | Hồ sơ và tính lại offline, đã xác minh GitHub |
-| AUTO-02 | IMPLEMENTED_OFFLINE_ONLY | Source riêng đã push, chờ Owner xem xét |
+| AUTO-02 | PARTIALLY_INTEGRATED_OFFLINE | Đã tích hợp hai tệp KIN. LiDAR, Reference và Evaluation của R2 vẫn ở nhánh riêng. |
 | AUTO-03 | Chưa duyệt | Đề xuất kiểm cảm biến và TF thụ động |
 | AUTO-04 | Chưa duyệt | Đề xuất định danh firmware riêng |
 | AUTO-05 | Chưa duyệt | Chưa chốt phạm vi |

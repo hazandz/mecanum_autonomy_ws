@@ -40,3 +40,14 @@ Chưa phê duyệt AUTO-03 hoặc gói tiếp theo. Không có quyền SSH, runt
 4. Quyền thực thi chưa phải nghiệm thu R2. Không duyệt merge, runtime, B2.3, SSH, phần cứng, AUTO-03, thay governance hay đóng GAP/WP.
 
 2026-12-20T12:37:57+07:00 · ICT · Source [a3bfa8fb7a5e88950be6b866a460fafd6bb1a337](https://github.com/hazandz/mecanum_autonomy_ws/commit/a3bfa8fb7a5e88950be6b866a460fafd6bb1a337) · Tree kiểm toán `c051f19a7e7eb4556c22c4f0917f58980abc967c`
+
+## INT-KIN-01 và TRACK-INT-KIN-01 · 20/12/2026
+
+2026-12-20T13:27:00+07:00 · ICT · Theo quyết định trực tiếp của Owner và thông báo tiếp nhận của Workspace S2R.
+
+1. Sau khi kiểm tra R2, Workspace đề xuất chỉ tích hợp hai tệp KIN.
+2. Owner duyệt phương án A cho S2R-AUTO-02 INT-KIN-01, tối đa 30 phút. Cho phép tạo nhánh candidate, kiểm thử, kiểm toán độc lập, commit, push và fast-forward integration khi đạt.
+3. CLI 2 đã giao [commit da3eea71477c463add20227cfaad63fe122b737c](https://github.com/hazandz/mecanum_autonomy_ws/commit/da3eea71477c463add20227cfaad63fe122b737c) trên nhánh candidate và integration.
+4. Workspace đã đối chiếu GitHub và tiếp nhận `INTEGRATED_PASS_OFFLINE` cho INT-KIN-01. Chưa nghiệm thu runtime hoặc toàn bộ AUTO-02.
+5. Owner duyệt riêng TRACK-INT-KIN-01, tối đa 15 phút, chỉ sửa Progress, GAP Register, Decisions và Workspace Handoff. Sau kiểm toán hồ sơ độc lập đạt, cho phép một commit và một lần push lên `sim-to-real/implementation`.
+6. Không cấp quyền mới cho runtime, phần cứng, sửa source, B2.3, huấn luyện PPO, merge toàn R2, thay governance hay đóng GAP/WP. LiDAR, Reference, F13, Evaluation và AUTO-03 chưa được duyệt triển khai trong gói này.

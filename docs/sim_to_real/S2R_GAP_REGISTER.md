@@ -121,3 +121,16 @@ Workspace S2R tiếp nhận DP-02. Owner chỉ duyệt sửa F01 trong R2. Các 
 | OBS-002 | DP-02 ghi nhận F02 ở N193, N169 và biên mở N111. R2 giữ nguyên LiDAR của R1. | Chốt tâm tia, biên sector, đảo chiều, ánh xạ float32 của B2 và cách đánh giá sức khỏe scan. |
 | OBS-001 | LOCAL /10, Research /5 và Gate B dùng nguồn điểm khác nhau. | Xác minh claim nguồn, đơn vị, transform, model, normalizer và chuẩn hóa trước khi dùng cho policy. |
 | EVAL-001 | Kiểm plan trước khi duyệt lượt trong module offline. | Cần nguồn phê duyệt độc lập, miền đồng hồ và sổ lượt để đối chiếu tính đầy đủ. |
+
+## Theo dõi kỹ thuật sau INT-KIN-01
+
+2026-12-20T13:27:00+07:00 · ICT · [Integration da3eea71477c463add20227cfaad63fe122b737c](https://github.com/hazandz/mecanum_autonomy_ws/commit/da3eea71477c463add20227cfaad63fe122b737c) · Tree `fa92dab6603c9e3c033fab2beb15c220d3f00f4a`
+
+Cả bốn GAP nhóm A vẫn OPEN. Chỉ hai tệp KIN đã vào integration. Năm tệp khác của R2 vẫn ở nhánh riêng.
+
+| GAP hiện có | Kết quả offline và phần còn mở |
+| --- | --- |
+| GAP-KIN-001 | F01 đã tích hợp offline. Mốc thời gian tin cậy giúp bác duplicate cả sau khi mất interval. Lỗi thông thường giữ pose, rollback vẫn được xét trước payload. INT-KIN-01 báo cáo 145/145 test, Matrix A và B đều 480/480. Chưa xác minh bản cài runtime và đầy đủ kết quả Step07 phụ thuộc. |
+| GAP-OBS-002 | LiDAR giữ nguyên source trước INT-KIN-01. F02, N111, N169, N193, metadata float32, biên sector, đảo chiều và sức khỏe scan còn chờ contract. Không đổi consumer policy hoặc Safety. |
+| GAP-OBS-001 | Cần xác minh nguồn reference, liên kết model, scale và normalizer. F13 chỉ bàn giao V2, chưa sửa Gate B. |
+| GAP-EVAL-001 | Chưa tích hợp corrective Evaluation của R2. Cần nguồn phê duyệt, clock domain và sổ attempt độc lập. Chưa đủ căn cứ công nhận sẵn sàng benchmark. |
