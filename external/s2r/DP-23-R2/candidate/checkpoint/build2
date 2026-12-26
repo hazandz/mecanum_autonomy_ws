@@ -1,0 +1,5 @@
+set -eu
+batch(){ "$P" -IB checkpoint/batch.py "$@"; }
+batch native 72 bash src/build.sh native
+batch assets 8 "$P" -IB src/assets.py
+batch catalogue 9 "$P" -IB checkpoint/link.py

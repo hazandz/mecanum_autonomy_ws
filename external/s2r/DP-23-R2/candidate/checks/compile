@@ -1,0 +1,2 @@
+g++ -std=c++20 -O1 -Wall -Wextra -pthread -Ichecks/include -shared -fPIC checks/boundary.cpp -o "$1/mock.so"
+readelf -d "$1/mock.so"|grep NEEDED

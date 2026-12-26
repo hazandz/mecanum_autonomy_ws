@@ -1,0 +1,5 @@
+set -eu
+while ! grep -q '"exit"' log/full.time;do sleep 1;done
+grep -q '"exit": 0' log/full.time
+bash checkpoint/run pack1 repeat pack2 replay2 p02 corrective2 counter pack3 whole pack4 ipcfinal ipcmetrics pack5 abfinal pack6 metrics
+"$P" -IB checkpoint/batch.py extra 88 "$P" -IB checkpoint/extra.py

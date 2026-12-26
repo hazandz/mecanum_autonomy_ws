@@ -1,0 +1,32 @@
+set -eu
+cd /__S2R_W__
+test "$(pwd -P)" = /__S2R_W__
+test "$(git branch --show-current)" = sim-to-real/implementation
+test "$(git rev-parse HEAD)" = 72d70fbe028f07beb6f500abf0c41e4b0e34aea5
+git status --short --branch
+test -z "$(git status --short)"
+git diff --check
+git diff --cached --check
+echo "Git sạch, hai diff --check mã 0"
+cd "$C"
+sha256sum --strict --quiet -c checkpoint/source.sha256
+base="$B-R1/candidate"
+for f in src checks;do
+ rc=0
+ git diff --no-index --check "$base/$f" "$f" || rc=$?
+ test "$rc" = 1
+ echo "$f khác R1, không lỗi khoảng trắng"
+done
+for f in log/ab.py log/full.sh log/metrics.py log/ipcmetrics.py partition/check.py partition/name.cpp partition/build.sh;do cmp "$base/$f" "$f";done
+for f in checks/*;do
+ if test "$f" != checks/whole.py;then diff -qr "$f" "$base/$f";fi
+done
+sed 's/28867343680591/27554516327454/' checks/whole.py | cmp - "$base/checks/whole.py"
+for f in manager.py ingress.cpp probe.cpp handoff.py guards.py watchdog.py phases.py passive.py engine.py;do cmp "$base/src/$f" "src/$f";done
+for f in checkpoint/*.py;do
+ rc=0
+ git diff --no-index --check /dev/null "$f" || rc=$?
+ test "$rc" = 1
+done
+test ! -e "$D/LIVE" && test ! -e "$D/draft"
+echo 'Kiểm nguồn, test và phạm vi đạt'

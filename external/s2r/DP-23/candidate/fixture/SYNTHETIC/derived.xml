@@ -1,0 +1,1 @@
+<fixture kind="SYNTHETIC"><uri>model://mecanum_b2</uri><sensor profile="B2_GENERIC_2D_V1" frame="lidar_frame" count="500"/><plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"/><observation access="read-only" topic="/b2/scan"/></fixture>

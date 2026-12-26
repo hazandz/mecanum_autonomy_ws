@@ -1,0 +1,23 @@
+set -eu
+cd "$C"
+batch(){
+ local test="$1" size="$2"; shift 2
+ "$P" -IB "$C/checkpoint/batch.py" "$test" "$size" "$@" || { tail -12 "$C/log/$test.out" | cut -c1-180; return 1; }
+}
+for name in "$@";do
+case $name in
+ partition) batch partition 4 "$P" -IB partition/check.py after;;
+ repeat) batch repeat 105 "$P" -IB checks/f2.py "$O/corrected";;
+ replay2) batch replay2 64 "$P" -IB checks/replay.py replay2;;
+ corrective2) batch corrective2 80 "$P" -IB checks/corrective.py corrective2;;
+ p02) batch p02 54 "$P" -IB checks/p0.py p02;;
+ counter) batch counter 48 "$P" -IB checkpoint/counter.py;;
+ whole) batch whole 128 "$P" -IB checks/whole.py;;
+ ipcfinal) batch ipcfinal 148 "$P" -IB checks/processes.py "$O/process-final";;
+ ipcmetrics) (cd "$O"; batch ipcmetrics 32 "$P" -IB "$C/log/ipcmetrics.py");;
+ abfinal) batch abfinal 48 "$P" -IB log/ab.py "$O/ab";;
+ metrics) (cd "$O"; batch metrics 4 "$P" -IB "$C/log/metrics.py");;
+ pack*) batch "$name" 16 "$P" -IB checkpoint/pack.py "$D/SYNTHETIC";;
+ *) exit 2;;
+esac
+done

@@ -1,0 +1,6 @@
+set -euo pipefail
+umask 077
+export B=$D D=$W C=$W/candidate O=$W/SYNTHETIC/reg P=$A/DP-14/venv/bin/python LIB=/opt/ros/jazzy/opt/gz_transport_vendor/lib/libgz-transport13.so DEADLINE=28867.343680591 DEADLINE_NS=28867343680591 TMPDIR=$W/tmp HOME=$W/tmp XDG_CACHE_HOME=$W/tmp LC_ALL=C.UTF-8
+cd "$C"
+batch(){ "$P" -IB checkpoint/batch.py "$@"; }
+

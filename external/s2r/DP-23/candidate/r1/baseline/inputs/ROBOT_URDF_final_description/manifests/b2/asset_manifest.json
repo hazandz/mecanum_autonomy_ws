@@ -1,0 +1,220 @@
+{
+  "arena": {
+    "interior_m": [
+      8.0,
+      8.0
+    ],
+    "obstacle_center_xy_m": [
+      2.5,
+      0.0
+    ],
+    "obstacle_size_xyz_m": [
+      0.2,
+      1.0,
+      1.0
+    ],
+    "wall_height_m": 1.0,
+    "wall_sizes_xyz_m": [
+      [
+        0.2,
+        8.4,
+        1.0
+      ],
+      [
+        0.2,
+        8.4,
+        1.0
+      ],
+      [
+        8.0,
+        0.2,
+        1.0
+      ],
+      [
+        8.0,
+        0.2,
+        1.0
+      ]
+    ],
+    "wall_thickness_m": 0.2
+  },
+  "backend_contract": {
+    "fingerprint_sha256": "dea6dfb83cecd190c6d554837df8a60a61ec7ca3753a9a5d3adcd44a85c762ef",
+    "mecanum_nav_bringup/config/bridge/local_training.runtime.yaml": "cc1a379939e06c7982d38fbb5e94c5f4975634ff1bce3a331faade7203375261",
+    "mecanum_nav_rl_interfaces/CMakeLists.txt": "34dd61114b01846adf78328e9c6b7b72c3c4b1273f08337e2809f5c074c06859",
+    "mecanum_nav_rl_interfaces/msg/FinalIssuedCommandReceipt.msg": "bc8bfd11960079271b78ddfe2b3c3dbf0204959d6dcef44fa8565b6a6384fa0c",
+    "mecanum_nav_rl_interfaces/msg/LocalTrainingSafetyInput.msg": "e75ffbe1cda6f7bacc16aedd71e0cec81415c49b8c79cfeda44528ee2cd150d7",
+    "mecanum_nav_rl_interfaces/msg/SimulationContactState.msg": "5fc9972b844b038042590805d8557a69065a922eabafc670075e45b85c467a36",
+    "mecanum_nav_rl_interfaces/package.xml": "089500f4eccd611ac8b12e6b47be322479691dc186d26c805fcea41cfc04ff73",
+    "mecanum_nav_rl_interfaces/srv/LocalTrainingBackendControl.srv": "fb03a5b9a09bd8f5ebc540db00aea52ed1ddbce62cde7c0578d894d8abe5ac83",
+    "mecanum_sim_backend/CMakeLists.txt": "7e02d9f43cf4071208cc9ca424a69d77dde9c13d5611bef66da5a85bddafd434",
+    "mecanum_sim_backend/env-hooks/mecanum_sim_backend.dsv.in": "777d044a3a3d3751f77abe96cc461d03fbbb59e8b80c6921338cda4f74dcfbf3",
+    "mecanum_sim_backend/include/mecanum_sim_backend/backend_system.hpp": "42390be366b9a169d554454ca85da337708ded8fdf19397893c599244ad961ba",
+    "mecanum_sim_backend/include/mecanum_sim_backend/contact_coverage.hpp": "a5b4bf4323cb2739fda9c47d2f9ec3e7abe9e2aa41bccc654670b3e67f72506d",
+    "mecanum_sim_backend/include/mecanum_sim_backend/receipt_gate.hpp": "21b4fc6d8e9fe55378a2ef8531060f435e660d4c748628cc20d9197ed000762b",
+    "mecanum_sim_backend/package.xml": "97b144b11c483e38689439fc47bb1d62286aaac137f54cb5989199228b9ffaad",
+    "mecanum_sim_backend/src/backend_system.cpp": "296cca34ddd6a25d0e48c0277bdc6a899d7801a460d214add993c538418187e5",
+    "mecanum_sim_backend/src/contact_coverage.cpp": "840a38cb229a0487ccb358abefc403ba58848c613b5faf054bb7a5db5988c07a",
+    "mecanum_sim_backend/src/receipt_gate.cpp": "5beabd7e5498dce0f22492b950aace988f4308a39bdae75160a5e72a4147c17a"
+  },
+  "backend_id": "NATIVE_B2_BACKEND_V1",
+  "collision_registry": {
+    "canonical_geometry_comparison": {
+      "surrogate_differences": [
+        "wheel joints are fixed links; wheel rotation is not simulated",
+        "canonical wheel inertial-origin offsets are omitted from B2 link inertials",
+        "canonical IntelRealsense_D435_Multibody_1 link and collision are omitted",
+        "B2 planar body-motion commands bypass wheel traction and motor dynamics"
+      ]
+    },
+    "maximum": 64,
+    "probe_collision": "b2_training_arena::b2_capability_probe::link::collision",
+    "probe_model": "b2_contact_probe",
+    "tracked_collisions": [
+      {
+        "collision": "b2_training_arena::mecanum_b2::base_link::s3_d3_base_contact_collision",
+        "sensor": "b2_training_arena::mecanum_b2::base_link::s3_d3_base_contact_collision_contact_sensor",
+        "wheel_floor_ignore": false
+      },
+      {
+        "collision": "b2_training_arena::mecanum_b2::Wheel_LF_1::Wheel_LF_1_collision",
+        "sensor": "b2_training_arena::mecanum_b2::Wheel_LF_1::Wheel_LF_1_collision_contact_sensor",
+        "wheel_floor_ignore": true
+      },
+      {
+        "collision": "b2_training_arena::mecanum_b2::Wheel_RF_1::Wheel_RF_1_collision",
+        "sensor": "b2_training_arena::mecanum_b2::Wheel_RF_1::Wheel_RF_1_collision_contact_sensor",
+        "wheel_floor_ignore": true
+      },
+      {
+        "collision": "b2_training_arena::mecanum_b2::Wheel_RB_1::Wheel_RB_1_collision",
+        "sensor": "b2_training_arena::mecanum_b2::Wheel_RB_1::Wheel_RB_1_collision_contact_sensor",
+        "wheel_floor_ignore": true
+      },
+      {
+        "collision": "b2_training_arena::mecanum_b2::Wheel_LB_1::Wheel_LB_1_collision",
+        "sensor": "b2_training_arena::mecanum_b2::Wheel_LB_1::Wheel_LB_1_collision_contact_sensor",
+        "wheel_floor_ignore": true
+      }
+    ],
+    "wheel_floor_ignore": {
+      "depth_m": [
+        0.0,
+        0.005
+      ],
+      "normal_vertical_angle_max_deg": 15.0
+    }
+  },
+  "contact_capability_probe": {
+    "cleanup_reserve_steady_s": 1.0,
+    "collision_name": "collision",
+    "collision_size_m": [
+      0.1,
+      0.1,
+      0.1
+    ],
+    "contact_sensor_collision": "collision",
+    "contact_sensor_name": "contact_sensor",
+    "contact_sensor_rate_hz": 100.0,
+    "inertia_kg_m2": [
+      0.001666666666666667,
+      0.001666666666666667,
+      0.001666666666666667,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "mass_kg": 1.0,
+    "minimum_sample_span_ros_s": 0.02,
+    "probe_timeout_steady_s": 5.0,
+    "required_contact_samples": 3,
+    "required_covered_empty_samples": 3,
+    "runtime_entity_name": "b2_capability_probe",
+    "separation_world_z_m": 0.2,
+    "source_model_name": "b2_contact_probe",
+    "spawn_world_pose_xyz_yaw": [
+      -2.0,
+      0.0,
+      0.07,
+      0.0
+    ]
+  },
+  "ground_truth": {
+    "pose_frame": "world",
+    "rate_hz": 100.0,
+    "tf_broadcast": false,
+    "topic": "/b2/ground_truth/odom",
+    "twist_child_frame": "base_link"
+  },
+  "physics": {
+    "step_ros_s": 0.01,
+    "target_real_time_factor": 1.0
+  },
+  "resource_closure": {
+    "ROBOT_URDF_final_description/meshes/Wheel_LB_1.stl": "5142132090f36b25066ce6de080c9361ef3cb5bafa4b318ea1b5836bde2d9178",
+    "ROBOT_URDF_final_description/meshes/Wheel_LF_1.stl": "65f20fbf9d074c11b3357d04eba34883c131cd46f7a3427b9e494fc37bfc74e5",
+    "ROBOT_URDF_final_description/meshes/Wheel_RB_1.stl": "b5310908de9eccdcd0089b85c0666cf71adbe77489cf9e282a0175a8753599d8",
+    "ROBOT_URDF_final_description/meshes/Wheel_RF_1.stl": "161d136eba02d359cb24f093621fc51e7a072da8b69f638ed22e7cbbe8bac316",
+    "ROBOT_URDF_final_description/meshes/base_link.stl": "fe0f09a8c2dbfab53942091e1f31db0973605c3abe1b69ac26398713b06ca262",
+    "ROBOT_URDF_final_description/models/b2_contact_probe/model.config": "bf7f4dc0fb00367736c1148742715b3efd6e5c146ea63e2edb29f2c23595be4d",
+    "ROBOT_URDF_final_description/models/b2_contact_probe/model.sdf": "d8c54c9cea8d34e720cd9515583ba86a377b94e98d6c93b7f23e4c9c79ce6b84",
+    "ROBOT_URDF_final_description/models/mecanum_b2/model.config": "270cf64e6e0c7e8ab946035050038be13088b55ce44853fc93145e19f6451b29",
+    "ROBOT_URDF_final_description/models/mecanum_b2/model.sdf": "c99626191563ad7e5949cc5fb8b83fcb1a65681d90ffe8b365bd5791264e8e06",
+    "ROBOT_URDF_final_description/urdf/ROBOT_URDF_final.xacro": "d80f46f3b5f273257072d800b9ba0b34c763128bfeefc32959363babf106cc0d",
+    "ROBOT_URDF_final_description/urdf/mecanum_b2_static.urdf": "1800ceb4abcc80e9db21460bcc99bba95821028cc7053f3dd6e004e599190243",
+    "ROBOT_URDF_final_description/worlds/b2_training_arena.sdf": "059cb35022941dc6d3ec7ce65efbedc6acce60984b3e86b848a19c37278d1525"
+  },
+  "robot_entity": "mecanum_b2",
+  "scenario_artifacts": {
+    "B2_CONTACT_V1": {
+      "active_contact_probe": true,
+      "coordinate_reference_id": "GT_ODOM_2D",
+      "file": "B2_CONTACT_V1.json",
+      "scenario_content_sha256": "dd9687e100c66d51dfceaedb89a0b2576890cd64fb41da577ce403fc0baae59d",
+      "world_to_task_mapping": "IDENTITY_XY_YAW"
+    },
+    "B2_GOAL_SETTLE_V1": {
+      "active_contact_probe": false,
+      "coordinate_reference_id": "GT_ODOM_2D",
+      "file": "B2_GOAL_SETTLE_V1.json",
+      "scenario_content_sha256": "6890c1a775bc2fa7dae8b3a937d895238bb6a438dee0ddd5ec05a04f7dad0a6a",
+      "world_to_task_mapping": "IDENTITY_XY_YAW"
+    },
+    "B2_SOAK_V1": {
+      "active_contact_probe": false,
+      "coordinate_reference_id": "GT_ODOM_2D",
+      "file": "B2_SOAK_V1.json",
+      "scenario_content_sha256": "268b0042e8508c0b091c22ad2dd5ed4627670f604c7e5e6f20cfd18f54d45961",
+      "world_to_task_mapping": "IDENTITY_XY_YAW"
+    }
+  },
+  "schema_id": "roadmap_b_b2_asset_manifest/v1",
+  "sensor": {
+    "angle_rad": [
+      -3.141592653589793,
+      3.141592653589793
+    ],
+    "beams": 500,
+    "extrinsic_rpy_rad": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "extrinsic_xyz_m": [
+      -0.031765,
+      0.0,
+      0.14
+    ],
+    "frame_id": "lidar_frame",
+    "profile_id": "B2_GENERIC_2D_V1",
+    "range_m": [
+      0.1,
+      8.0
+    ],
+    "rate_hz": 10.0,
+    "topic": "/b2/scan"
+  },
+  "world_file": "ROBOT_URDF_final_description/worlds/b2_training_arena.sdf",
+  "world_file_sha256": "059cb35022941dc6d3ec7ce65efbedc6acce60984b3e86b848a19c37278d1525",
+  "world_id": "b2_training_arena"
+}

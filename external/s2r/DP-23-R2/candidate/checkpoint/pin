@@ -1,0 +1,3 @@
+set -eu
+find src checks simtest native partition checkpoint/new -type f -print0 | sort -z | xargs -0 sha256sum
+sha256sum log/ab.py log/metrics.py log/ipcmetrics.py log/full.sh checkpoint/pack.py link.json manifest.json

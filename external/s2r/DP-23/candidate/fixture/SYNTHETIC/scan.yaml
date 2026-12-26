@@ -1,0 +1,6 @@
+- direction: GZ_TO_ROS
+  gz_topic_name: /b2/scan
+  gz_type_name: gz.msgs.LaserScan
+  qos_profile: SENSOR_DATA
+  ros_topic_name: /scan
+  ros_type_name: sensor_msgs/msg/LaserScan
