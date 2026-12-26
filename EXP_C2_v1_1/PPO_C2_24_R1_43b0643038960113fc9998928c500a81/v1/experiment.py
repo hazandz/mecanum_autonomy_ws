@@ -1,0 +1,534 @@
+import sys,os,time,json,math,hashlib,zipfile,io,resource,itertools,random,gc
+from pathlib import Path
+root=Path(__file__).resolve().parent.parent
+sys.path[:0]=[str(root),str(root/'round1')]
+from pins import *
+assert sys.executable==str(py) and root==A
+assert verify()==json.loads((A/'pins.json').read_text()) and dbread()==(A/'brief.txt').read_text()
+for f,h in json.loads(Path(os.environ['LOCK']).read_text()).items():assert sha(Path(f))==h
+import numpy as np
+import torch as th
+th.set_num_threads(1)
+th.set_num_interop_threads(1)
+import stable_baselines3 as sb
+from stable_baselines3.common.vec_env import DummyVecEnv
+import proxy as p,geometry,metrics
+from geometry import Box,segment
+from metrics import classify
+for mod in [p,geometry,metrics]:
+ assert Path(mod.__file__)==A/'round1'/Path(mod.__file__).name and sha(Path(mod.__file__))==sha(W/Path(mod.__file__).name)
+assert sb.__version__=='2.7.0' and th.version.cuda is None and th.get_num_threads()==th.get_num_interop_threads()==1
+plan=json.loads((A/'config.json').read_text())
+groups=plan['groups']
+forces=['top','bottom','C1_top','C1_bottom']
+test=sys.argv[1]=='test'
+origin=float(os.environ['ORIGIN'])
+arm='fixture'
+counts={}
+std=None
+def budget():
+ assert elapsed()<2700 and elapsed()-origin<900
+ assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss<1500*1024
+ s=os.statvfs(A)
+ assert s.f_bavail*s.f_frsize>1024*M+plan['forecast']['flush_freeze'] and s.f_favail>=10000
+def event(kind,**kw):
+ if not test:events.write(encode(dict(kind=kind,arm=arm,elapsed=elapsed(),**kw))+'\n')
+def reserve(c,k,n):
+ budget()
+ assert c[k]<n,(k,n)
+ if k in ('adam','attempt'):assert sum(a[k] for a in counts.values())<2560
+ c[k]+=1
+def guard(c,train,t):
+ assert t<(1200 if train else 300)
+ assert sum(v['train']+v['eval'] for v in counts.values())<52384
+ reserve(c,'train' if train else 'eval',8192 if train else 12000)
+def scenario(a,g,n):
+ key='t24_%s_%03d'%(g,n)
+ h=plan['heights'][a]
+ return dict(key=key,x=0.,y=0.,seed=11,start=[-.95,0.,math.radians(plan['yaw'][g][n])],goal=[.95,0.],boxes={'empty':None,'mid':[-.1,.1,-.12,.12],'top':[-.1,.1,-h,3.8],'bottom':[-.1,.1,-3.8,h]})
+
+def digest(a):return hashlib.sha256(a.tobytes()).hexdigest()
+def finite(*z):
+ for x in z:
+  assert (bool(th.isfinite(x).all()) if th.is_tensor(x) else np.isfinite(x).all()),'NaN/Inf'
+def box(r,g):
+ a=r['boxes'][g]
+ return Box(*a) if a else None
+def register(rows):
+ data={r['key']:[r['start'],r['goal']] for r in rows}
+ assert len(data)==len(rows) and not data.keys()&p.CASES.keys()
+ p.CASES.update(data)
+def identity(env,r,g):
+ assert env.case==r['key'] and env.noise_seed==r['seed'] and env.goal==tuple(r['goal'])
+ assert env.box==box(r,g) and (g=='empty')==(env.box is None)
+def sight(pos,b):
+ rays=p.rays(pos,b)
+ assert np.isfinite(rays).any() and not np.isnan(rays).any()
+ a=p.sectors(p.ANGLES,rays,(.1,8.))[0].astype('f')
+ assert np.array_equal(a,(np.minimum(rays,8).reshape(72,5).min(1)/8).astype('f'))
+ return a
+def same(x,y):assert x==y,'lệch cặp'
+def tail(s,goal):
+ return np.r_[p.reference(s.estimate,goal),s.measured/p.V,s.issued/p.V].astype('f')
+def init_counts():return dict(train=0,eval=0,cases=0,attempt=0,adam=0)
+def gapcheck(u,v,b):
+ # Khoảng cách đoạn đến hình chữ nhật qua hai đầu và hình chiếu của các góc.
+ x,y=map(float,u)
+ X,Y=map(float,v)
+ wall=3.77-max(abs(x),abs(y),abs(X),abs(Y))
+ if not b:return wall
+ a,c,d,e=b
+ def distance(x,y):return math.hypot(max(a-x,0,x-c),max(d-y,0,y-e))
+ z=min(distance(x,y),distance(X,Y))
+ i,j=X-x,Y-y
+ l=i*i+j*j
+ if l:
+  for h,k in ((a,d),(a,e),(c,d),(c,e)):
+   t=((h-x)*i+(k-y)*j)/l
+   if 0<t<1:z=min(z,math.hypot(x+i*t-h,y+j*t-k))
+ return min(wall,z-.23)
+class Episode:
+ def __init__(self,env,r,g,idx,train,swap=False):
+  budget()
+  self.r,self.g,self.id,self.train,self.swap,self.env=r,g,idx,train,swap,env
+  self.bounds=r['boxes'][g]
+  self.n=0
+  self.rows=[]
+  self.reason=None
+  self.side=0
+  self.turn=0.
+  self.slow=0
+  self.clip=0
+  assert not swap
+  epoch=1 if env.state is None else env.state.epoch+1
+  self.obs,i=env.reset(seed=r['seed'],options=dict(case=r['key'],box=box(r,g)))
+  s=env.state
+  identity(env,r,g)
+  assert s.epoch==epoch and not s.contact and s.residual==(0,0) and len(s.history)==1 and s.diag.path==0 and s.saturation==(0,0,0)
+  assert env.observation_space.contains(self.obs)
+  assert i=={'tick':0} and s.tick==0 and s.v==s.measured==s.issued==p.ZERO and not s.done and not env.last_ticks
+  assert s.p==tuple(r['start'])==s.estimate and np.array_equal(self.obs[72:],tail(s,env.goal))
+  assert np.array_equal(self.obs[:72],sight(s.p,env.box))
+  if g!='empty':assert not np.array_equal(self.obs[:72],sight(s.p,None))
+  self.lo=self.hi=s.p[2]
+  self.epoch=s.epoch
+  event('reset',id=idx,group=g,epoch=s.epoch,seed=env.noise_seed,key=env.case,pose=s.p,goal=env.goal,bounds=self.bounds,scan=digest(self.obs[:72]),zero=s.issued,swap=swap)
+ def x(self):
+  assert self.obs.shape==(81,) and self.obs.dtype==np.float32 and self.env.observation_space.contains(self.obs)
+  return self.obs.copy()
+ def step(self,c,x,mu,raw):
+  env=self.env
+  identity(env,self.r,self.g)
+  old=env.state
+  assert old.epoch==self.epoch and old.tick==self.n*10 and not old.done and self.reason is None
+  assert raw.dtype==np.float32 and raw.shape==(3,)
+  finite(mu,raw)
+  assert x.tobytes()==self.obs.tobytes()
+  a=np.clip(raw,-1,1)
+  target=p.decode(a)
+  assert np.array_equal(target,a*[.25,.20,.80])
+  self.clip+=int(np.any(a!=raw))
+  guard(c,self.train,self.n)
+  nxt,reward,term,trunc,info=env.step(a)
+  self.n+=1
+  s=env.state
+  self.reason=info['reason']
+  assert s.tick==old.tick+10 and term==(self.reason in ('goal','stuck','OOB','collision')) and trunc==(self.reason=='horizon') and s.done==(term or trunc)
+  assert s.contact==(self.reason=='collision') and s.measured==p.measure(self.r['seed'],self.r['key'],s.tick,s.v)[0]
+  assert np.array_equal(nxt[72:],tail(s,env.goal)) and env.observation_space.contains(nxt)
+  ticks=env.last_ticks
+  assert 1<=len(ticks)<=10 and (s.contact or len(ticks)==10)
+  for j,row in enumerate(ticks):
+   t,u,v,f,h,gap=row
+   assert t==len(self.rows)+1 and (u==self.rows[-1][2] if self.rows else tuple(map(float,u))==old.p[:2])
+   assert 0<=f<=1 and h==(s.contact and j==len(ticks)-1) and (gap==0 if h else gap>0 and f==1)
+   assert abs(gapcheck(u,v,self.bounds)-float(gap))<2e-12
+   if not self.side and float(v[0])>self.r['x']:self.side=int(np.sign(float(v[1])-env.goal[1]))
+   self.rows.append(row)
+  assert tuple(map(float,ticks[-1][2]))==s.p[:2]
+  parts=info['parts']
+  delta=old.distance-s.distance
+  du=(np.array(s.issued)-old.issued)/p.V
+  beam=max(0.,float(nxt[:72].min())*8-.23)
+  expected=[np.clip(2*delta,-1,1),-.01,-.2*max(0.,(.30-beam)/.30),np.clip(-.05*np.dot(du,du),-1,0),{'collision':-15.,'goal':15.,'stuck':-3.}.get(self.reason,0.)]
+  assert list(parts)==['progress','time','clearance','smooth','terminal'] and reward==math.fsum(parts.values())
+  assert all(abs(l-r)<(2e-7 if i==2 else 2e-12) for i,(l,r) in enumerate(zip(expected,parts.values())))
+  self.turn+=abs(s.p[2]-old.p[2])
+  self.lo=min(self.lo,s.p[2])
+  self.hi=max(self.hi,s.p[2])
+  self.slow=self.slow+1 if not s.contact and s.distance>.15 and math.hypot(*s.issued[:2])<=.03 and abs(s.issued[2])<=.05 else 0
+  seq=(digest(x),digest(raw),digest(a),digest(np.array(s.issued)))
+  if not test:
+   steps.write(encode([self.id,s.tick,digest(self.obs),seq[0],digest(x[72:]),mu.tolist(),raw.tolist(),a.tolist(),target.tolist(),s.issued,s.p,s.measured,list(parts.values()),float(min(z[-1] for z in ticks)),len(ticks),ticks[-1][3],self.reason,[[float(u),float(v)] for _,_,(u,v),*rest in ticks],digest(nxt),std,s.diag.longest])+'\n')
+  self.obs=nxt
+  return reward,term,trunc,seq
+ def close(self,cut=None):
+  s=self.env.state
+  assert self.n and bool(cut)!=s.done
+  reason=cut or self.reason
+  stats=classify(self.rows,self.env.goal,reason,self.bounds)
+  assert stats['goal']==(s.diag.longest>=100 and not s.contact)
+  if stats['clean'] and self.g in forces:assert self.side==(-1 if self.g.endswith('top') else 1)
+  rec=dict(id=self.id,group=self.g,verified=True,reason=reason,steps=self.n,side=self.side,clip=self.clip,path=s.diag.path,hold=s.diag.longest,far_stop=self.slow>=11,spin=self.hi-self.lo>=2*math.pi,turn=self.turn,seconds=(len(self.rows)-1+self.rows[-1][3])*.01,dmin=s.diag.minimum,end_d=s.distance,censored=bool(cut or reason=='horizon'),**stats)
+  event('episode',**rec)
+  return rec
+def fingerprint(state):
+ h=hashlib.sha256()
+ for k,v in state.items():
+  finite(v)
+  h.update(k.encode()+v.detach().numpy().tobytes())
+ return h.hexdigest()
+def init(env):
+ assert sha(F)=='4efea91ea66cba4df2dc291e95cb263acd9ed30ab2265053b6f4f8a36a29d4d1'
+ with zipfile.ZipFile(F) as z:
+  state=th.load(io.BytesIO(z.read('policy.pth')),map_location='cpu',weights_only=True)
+ cfg=json.loads(encode(plan['ppo']))
+ cfg['policy_kwargs'].update(activation_fn=th.nn.Tanh,optimizer_class=th.optim.Adam)
+ m=sb.PPO('MlpPolicy',env,**cfg)
+ assert m.n_envs==4 and m.num_timesteps==m._n_updates==0 and m.get_vec_normalize_env() is None and m.clip_range_vf is None
+ pol=m.policy
+ pol.load_state_dict(state,strict=True)
+ assert fingerprint(pol.state_dict())==fingerprint(state) and pol.log_std.requires_grad and th.equal(pol.log_std,state['log_std'])
+ opt=pol.optimizer
+ assert type(opt)==th.optim.Adam and not opt.state and opt.param_groups[0]['lr']==3e-5 and any(v is pol.log_std for v in opt.param_groups[0]['params'])
+ event('init',policy=fingerprint(state),F=sha(F),log_std=pol.log_std.tolist(),std=pol.log_std.exp().tolist(),adam_entries=len(opt.state),steps=m.num_timesteps,updates=m._n_updates,threads=[th.get_num_threads(),th.get_num_interop_threads()],affinity=list(os.sched_getaffinity(0)),sb3=sb.__version__,torch=th.__version__,config=plan['ppo'])
+ return m,state
+def kl_test(diff):
+ kl=((diff.exp()-1)-diff).mean().item()
+ finite(kl)
+ return kl,kl>.03
+def gradients(params):
+ params=list(params)
+ assert all(v.grad is not None for v in params)
+ before=th.nn.utils.clip_grad_norm_(params,.5,error_if_nonfinite=True).item()
+ after=th.linalg.vector_norm(th.stack([v.grad.norm() for v in params])).item()
+ assert after<=.500001
+ return before,after
+def optimize(m,c,cycle):
+ pol=m.policy
+ pol.set_training_mode(True)
+ opt=pol.optimizer
+ assert opt.param_groups[0]['lr']==3e-5 and m.target_kl==.02
+ for epoch in range(10):
+  for batch,b in enumerate(m.rollout_buffer.get(64)):
+   assert epoch<10 and batch<16 and b.actions.shape==(64,3)
+   assert c['attempt']<cycle*160
+   reserve(c,'attempt',1280)
+   v,lp,ent=pol.evaluate_actions(b.observations,b.actions)
+   adv=(b.advantages-b.advantages.mean())/(b.advantages.std()+1e-8)
+   d=lp-b.old_log_prob
+   ratio=d.exp()
+   pg=-th.minimum(adv*ratio,adv*ratio.clamp(.8,1.2)).mean()
+   vf=th.nn.functional.mse_loss(v.flatten(),b.returns)
+   loss=pg+.5*vf-.001*ent.mean()
+   finite(v,lp,ent,adv,ratio,loss)
+   kl,stop=kl_test(d.detach())
+   norm=None
+   if not stop:
+    opt.zero_grad()
+    loss.backward()
+    norm=gradients(pol.parameters())
+    assert c['adam']<c['attempt']
+    reserve(c,'adam',1280)
+    opt.step()
+    finite(th.nn.utils.parameters_to_vector(pol.parameters()).detach())
+    assert int(opt.state[pol.log_std]['step'])==c['adam']
+   event('batch',cycle=cycle,epoch=epoch,batch=batch,kl=kl,stop=stop,grad=norm,entropy=ent.mean().item(),loss=loss.item(),clip=((ratio-1).abs()>.2).float().mean().item(),adam=c['adam'],attempt=c['attempt'])
+   if stop:break
+  m._n_updates+=1
+  if stop:break
+ for v in opt.state.values():
+  finite(*v.values())
+  assert int(v['step'])==c['adam']
+def bootstrap(r,terminal,trunc,obs,value):
+ assert not (terminal and trunc)
+ if trunc:return r+.995*value(obs)
+ return r
+@th.no_grad()
+def value(pol,obs):
+ out=pol.predict_values(th.from_numpy(obs[None])).item()
+ finite(out)
+ return out
+
+def audit_gae(b,tails,dones,last,cycle):
+ assert b.full and b.rewards.shape==(256,4)
+ assert np.array_equal(dones[-1],last) and np.array_equal(dones[:-1],b.episode_starts[1:])
+ b.compute_returns_and_advantage(th.tensor(tails,dtype=th.float32),last)
+ finite(b.returns,b.advantages,b.rewards,b.values,b.log_probs)
+ for j in range(4):
+  ga=np.float32(0)
+  nxt=np.float32(tails[j])
+  for i in reversed(range(256)):
+   v=b.values[i,j]
+   if dones[i,j]:ga=nxt=np.float32(0)
+   delta=b.rewards[i,j]+np.float32(.995)*nxt-v
+   ga=delta+np.float32(.995*.95)*ga
+   assert b.advantages[i,j]==ga and b.returns[i,j]==v+ga
+   nxt=v
+   if not test:
+    gaefile.write(encode([cycle,j,i,int(b.episode_starts[i,j]),*[float(z[i,j]) for z in (b.rewards,b.values,b.log_probs,b.advantages,b.returns)],int(dones[i,j])])+'\n')
+def new_model():
+ random.seed(11);np.random.seed(11);th.manual_seed(11)
+ envs=[p.Proxy() for _ in groups]
+ m,state=init(DummyVecEnv([lambda e=e:e for e in envs]))
+ assert len(set(map(id,envs)))==4 and m.n_steps==256 and m.batch_size==64
+ assert type(m.policy.action_dist) is sb.common.distributions.DiagGaussianDistribution
+ return envs,m,state
+def start_ep(a,env,g,n,c):
+ reserve(c,'episodes',347)
+ r=scenario(a,g,n)
+ return Episode(env,r,g,a+'_'+r['key'],True)
+def checkpoint(file,h):
+ assert sha(file)==h
+ with zipfile.ZipFile(file) as z:
+  assert z.testzip() is None
+  return th.load(io.BytesIO(z.read('policy.pth')),map_location='cpu',weights_only=True)
+def train(a):
+ global std,steps,gaefile
+ c=counts[a]=dict(init_counts(),episodes=0)
+ envs,m,state=new_model()
+ b=m.rollout_buffer
+ pol=m.policy
+ eps=[None]*4
+ starts=[0]*4
+ freq=[0]*4
+ records=[]
+ steps=(B/(a+'_train.jsonl')).open('x',buffering=1)
+ gaefile=(B/(a+'_gae.jsonl')).open('x',buffering=1)
+ for cycle in range(1,9):
+  pol.set_training_mode(False)
+  std=pol.log_std.detach().exp().tolist()
+  b.reset()
+  dones=np.zeros((256,4),bool)
+  for i in range(256):
+   budget()
+   for j,g in enumerate(groups):
+    if eps[j] is None:
+     eps[j]=start_ep(a,envs[j],g,starts[j],c)
+     starts[j]+=1
+   x=np.stack([e.x() for e in eps])
+   flags=np.array([e.n==0 for e in eps])
+   with th.no_grad():
+    ob=th.from_numpy(x)
+    raw,v,lp=pol(ob)
+    dist=pol.get_distribution(ob).distribution
+    mu=dist.mean.numpy()
+    finite(raw,mu,v,lp,dist.stddev)
+   rewards=[]
+   for j,e in enumerate(eps):
+    assert freq[j]==256*(cycle-1)+i<2048 and e.g==groups[j]
+    r,term,trunc,_=e.step(c,x[j],mu[j],raw[j].numpy())
+    freq[j]+=1
+    adj=bootstrap(r,term,trunc,e.obs,lambda o:value(pol,o))
+    if trunc:event('horizon',id=e.id,final=digest(e.obs),reward=r,adjusted=adj)
+    rewards.append(adj)
+    if term or trunc:
+     dones[i,j]=True
+     records.append(e.close())
+     eps[j]=None
+   b.add(x,raw.numpy(),np.array(rewards),flags,v,lp)
+   m.num_timesteps+=4
+  tails=[0. if e is None else value(pol,e.obs) for e in eps]
+  audit_gae(b,tails,dones,np.array([e is None for e in eps]),cycle)
+  assert m.num_timesteps==c['train']==cycle*1024 and freq==[cycle*256]*4
+  event('boundary',cycle=cycle,ids=[e.id if e else None for e in eps],tail=tails,obs=[digest(e.obs) if e else None for e in eps],freq=freq,starts=starts,std=std)
+  optimize(m,c,cycle)
+  event('cycle',cycle=cycle,counts=c,log_std=pol.log_std.tolist(),std=pol.log_std.exp().tolist(),policy=fingerprint(pol.state_dict()))
+  report('train',cycle,1024)
+ for e in eps:
+  if e:records.append(e.close('collection'))
+ assert sum(r['steps'] for r in records)==8192 and len(records)==c['episodes']
+ steps.close();gaefile.close()
+ assert fingerprint(state)!=fingerprint(pol.state_dict()) and not th.equal(state['log_std'],pol.log_std)
+ file=B/(a+'.zip')
+ budget()
+ assert not os.path.lexists(file)
+ m.save(file)
+ file.chmod(0o400)
+ h=sha(file)
+ assert fingerprint(checkpoint(file,h))==fingerprint(pol.state_dict())
+ event('locked',model=h,policy=fingerprint(pol.state_dict()),counts=c)
+ pol.zero_grad(set_to_none=True)
+ del pol.optimizer
+ return h,pol,records
+def finish_summary(out):
+ keys=[r['key'] for r in plan['validation']]
+ def wins(a,g):
+  return {k for k in keys if out[a,k,g]['zone' if g=='empty' else 'clean_zone']}
+ sets={a:{g:wins(a,g) for g in plan['order']} for a in 'FDE'}
+ for s in sets.values():
+  s['both']=s['C1_top']&s['C1_bottom']
+  s['target_both']=s['top']&s['bottom']
+ delta={}
+ for a in 'DF':
+  delta[a]={}
+  for g,x in sets['E'].items():
+   y=sets[a][g]
+   delta[a][g]=[len(x-y),len(y-x),8-len(x^y)]
+ bad=sum(r['reason'] in ('collision','OOB') for (a,k,g),r in out.items() if a=='E' and g in plan['order'][:3])
+ q=plan['criteria']
+ ok=len(sets['E']['both'])>=q['both'] and all(d['both'][0]-d['both'][1]>=q['delta'] for d in delta.values()) and len(sets['E']['empty'])>=max(q['empty'],len(sets['F']['empty'])-q['loss']) and bad==q['bad']
+ return dict(wins={a:{g:sorted(v) for g,v in s.items()} for a,s in sets.items()},delta=delta,bad=bad,support=ok)
+@th.no_grad()
+def evaluate(pol,hashes):
+ global std,steps,arm
+ assert not hasattr(pol,'optimizer')
+ pol.set_training_mode(False)
+ pol.requires_grad_(False)
+ out={}
+ env=p.Proxy()
+ for a in 'FDE':
+  arm='eval_'+a
+  c=counts[arm]=init_counts()
+  path=F if a=='F' else B/(a+'.zip')
+  state=checkpoint(path,hashes[a])
+  pol.load_state_dict(state,strict=True)
+  std=pol.log_std.exp().tolist()
+  assert fingerprint(state)==fingerprint(pol.state_dict())
+  event('eval_start',policy=fingerprint(state),sha=hashes[a],std=std)
+  steps=(B/(a+'_eval.jsonl')).open('x',buffering=1)
+  for r in plan['validation']:
+   start=c['eval']
+   for g in plan['order']:
+    k=r['key']
+    assert (a,k,g) not in out and len(out)<120
+    reserve(c,'cases',40)
+    e=Episode(env,r,g,a+'_'+k+'_'+g,False)
+    while e.n<300:
+     budget()
+     x=e.x()
+     raw,_,_=pol(th.from_numpy(x[None]),deterministic=True)
+     mu=raw[0].numpy()
+     _,term,trunc,_=e.step(c,x,mu,mu)
+     if term or trunc:break
+    out[a,k,g]=e.close(None if e.reason else 'cutoff')
+   report('eval',r['key'],c['eval']-start)
+  steps.close()
+  assert fingerprint(state)==fingerprint(pol.state_dict()) and c['cases']==40 and sha(path)==hashes[a]
+ assert len(out)==120
+ return finish_summary(out)
+
+def fixture():
+ from decimal import Decimal as Dec
+ def reject(fn):
+  try:fn()
+  except (ValueError,AssertionError):return
+  raise AssertionError('không từ chối')
+ ev=plan['validation']
+ assert len(ev)==len(set(r['key'] for r in ev))==8
+ assert {(r['x'],r['y'],r['deg']) for r in ev}==set(itertools.product([-.025,.025],[-.05,.05],[-6.5,6.5]))
+ assert len(set(tuple(r['start']) for r in ev))==4
+ assert len({p.measure(r['seed'],r['key'],10,p.ZERO)[0] for r in ev})==8
+ for r in ev:
+  x,y=r['x'],r['y']
+  assert r['start']==[-.95,y,math.radians(r['deg'])] and r['goal']==[.95,y] and r['seed']==2411
+  assert set(r['boxes'])==set(plan['order']) and box(r,'empty') is None
+  for g in forces:
+   b=box(r,g)
+   h=-.2 if g.startswith('C1') else .12
+   assert b.xmin==round(x-.1,3) and b.xmax==round(x+.1,3)
+   assert (b.ymin,b.ymax)==((round(y-h,3),3.8) if g.endswith('top') else (-3.8,round(y+h,3)))
+ envs,m,state=new_model()
+ for j,g in enumerate(groups):
+  yaw=plan['yaw'][g]
+  assert len(yaw)==347 and max(map(abs,yaw))<=10 and all(x==-y for x,y in zip(yaw[::2],yaw[1::2]))
+  for n in range(347):
+   d,e=[scenario(a,g,n) for a in 'DE']
+   assert all(d[k]==e[k] for k in d if k!='boxes') and d['boxes']['mid']==e['boxes']['mid'] and d['key'] not in {r['key'] for r in ev}
+  r=dict(scenario('D',g,0),key='fixture'+g)
+  register([r])
+  env=envs[j]
+  c=init_counts()
+  z=np.zeros(3,'f')
+  ep=Episode(env,r,g,'fixture',True)
+  obs=ep.x()
+  reject(lambda:ep.step(c,obs+1,z,z))
+  ep.step(c,obs,z,z)
+  assert ep.close('collection')['censored']
+  ep=Episode(env,dict(scenario('E',g,0),key=r['key']),g,'fixture',True)
+  assert np.array_equal(ep.x()[72:],obs[72:]) and np.array_equal(ep.x(),obs)==(g in ('empty','mid'))
+  reject(lambda:identity(env,r,'mid' if g=='empty' else 'empty'))
+  assert env.state.epoch==2
+ from dataclasses import replace
+ env=envs[3]
+ env.state=replace(env.state,tick=11990)
+ _,_,terminal,trunc,info=env.step(z)
+ assert trunc and not terminal and info['reason']=='horizon'
+ ep=Episode(env,r,g,'fixture',True)
+ assert ep.epoch==3 and ep.env.box==box(r,g)
+ env.state=replace(env.state,p=(-.3301,0.,0.),v=(.25,0.,0.),issued=(.25,0.,0.))
+ _,_,terminal,trunc,info=env.step(np.array([1,0,0],'f'))
+ assert terminal and not trunc and info['reason']=='collision' and env.last_ticks[-1][-1]==0
+ assert Episode(env,r,g,'fixture',True).epoch==4
+ assert p.finish(True,False,False,False,12000)==('collision',True,False)
+ assert p.finish(False,False,False,False,12000)==('horizon',False,True)
+ assert p.finish(False,False,False,True,12000)==('stuck',True,False)
+ assert segment((-.5,0),(.5,0),Box(-.1,.1,-.12,.12))[0]==Dec('.17')
+ assert bootstrap(1,True,False,7,lambda x:1/0)==1 and bootstrap(1,False,True,7,lambda x:x)==1+.995*7
+ reject(lambda:bootstrap(1,True,True,0,None))
+ b=m.rollout_buffer
+ done=np.zeros((256,4),bool);done[10,1]=done[255,2]=True
+ for i in range(256):
+  b.add(np.zeros((4,81),'f'),np.zeros((4,3),'f'),np.arange(4)+1,done[i-1] if i else np.ones(4),th.zeros(4),th.zeros(4))
+ audit_gae(b,[1.,2.,0.,4.],done,done[-1],0)
+ assert b.returns[10,1]==2 and b.returns[-1,2]==3 and len(list(b.get(64)))==16
+ assert kl_test(th.tensor([0.]))==(0.,False) and kl_test(th.tensor([.5]))[1]
+ for k,n in [('adam',1280),('attempt',1280),('cases',40),('episodes',347)]:
+  t={k:n-1};reserve(t,k,n);reject(lambda:reserve(t,k,n))
+ reject(lambda:guard(dict(train=8192),True,0))
+ reject(lambda:guard(dict(eval=0),False,300))
+ fake=[(i,(Dec(prev),Dec(0)),(Dec(x),Dec(0)),1.,False,Dec('.10')) for i,(prev,x) in enumerate(zip(['.33','.34','.61'],['.34','.61','.84']),1)]
+ assert classify(fake,(.95,0),'cutoff',[-.1,.1,0,1])['clean_zone']
+ assert not classify(fake+[(4,(Dec(".84"),0),(Dec('.3'),0),1.,False,Dec('.10'))],(.95,0),'cutoff',[-.1,.1,0,1])['clean']
+ out={(a,r['key'],g):dict(zone=1,clean_zone=a=='E',reason='cutoff') for a in 'FDE' for r in ev for g in plan['order']}
+ assert finish_summary(out)['support']
+ out['E',ev[0]['key'],'empty']['reason']='collision'
+ assert not finish_summary(out)['support']
+ assert not m.policy.optimizer.state and fingerprint(state)==fingerprint(m.policy.state_dict())
+ print('P1 OK',sb.__version__,fingerprint(state),elapsed())
+def report(phase,idx,n):
+ global last
+ events.flush()
+ here=usage()
+ free,ino,_=disk(A)
+ delta=here[0]-last
+ last=here[0]
+ rates[phase]=max(rates[phase],delta/n)
+ tr=sum(c['train'] for c in counts.values())
+ cases=sum(c['cases'] for c in counts.values())
+ remaining=(16384-tr)*rates['train']+(120-cases)*300*rates['eval']+8*M
+ event('capacity',phase=phase,index=idx,steps=n,bytes_since=delta,MiB_per_k=delta*1000/M/n,remaining=remaining,usage=here,free=free,inodes=ino,rss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,wall=time.time())
+ print(arm,idx,n,round(elapsed()-origin,2),round(1000*delta/M/n,3),round(max(here)/M,2),round(remaining/M,2),round(free/M,2),flush=True)
+ assert max(here)+remaining<=200*M and free-remaining>=1024*M
+ budget()
+def run():
+ global arm,events,last,rates
+ rates={'train':2150,'eval':1900}
+ events=(B/'events.jsonl').open('x',buffering=1)
+ last=usage()[0]
+ hashes={'F':sha(F)}
+ records={}
+ try:
+  register([scenario('D',g,n) for g in groups for n in range(347)])
+  register(plan['validation'])
+  for a in 'DE':
+   arm=a
+   hashes[a],pol,records[a]=train(a)
+   if a=='D':del pol
+   gc.collect()
+   last=usage()[0]
+  assert all(sha(B/(a+'.zip'))==hashes[a] for a in 'DE')
+  event('before_eval',hashes=hashes)
+  last=usage()[0]
+  result=evaluate(pol,hashes)
+  assert verify()==json.loads((A/'pins.json').read_text())
+  assert all(sha(B/(a+'.zip'))==hashes[a] for a in 'DE')
+  coverage={a:{g:sum(r['group']==g and r['reason']!='collection' for r in rs) for g in groups} for a,rs in records.items()}
+  event('result',decision=result,coverage=coverage,counts=counts,hashes=hashes)
+  print(encode([result,coverage,counts]),flush=True)
+ finally:
+  event('exit_counts',counts=counts,seconds=elapsed()-origin)
+  events.close()
+ budget()
+if test:fixture()
+else:run()

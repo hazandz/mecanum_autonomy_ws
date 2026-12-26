@@ -1,0 +1,1 @@
+{"traces":{"A":{"steps":{"A_v35_i0_empty":236,"A_v35_i0_C1_top":222,"A_v35_i0_C1_bottom":263,"A_v35_i0_top":218},"different":{}},"B":{"steps":{"B_v35_i0_empty":211,"B_v35_i0_C1_top":239,"B_v35_i0_C1_bottom":221},"different":{}}},"events":{"reset":7,"inference":1610,"episode":6},"event_difference":[]}

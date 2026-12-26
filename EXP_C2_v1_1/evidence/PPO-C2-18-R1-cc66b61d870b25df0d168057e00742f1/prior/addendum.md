@@ -1,0 +1,2 @@
+## Hiệu chỉnh trước triển khai và trước lần chạy đầu
+Thay dự đoán short trong criteria.md. Tick đầu qua x=0.3325, y=0.70, d=sqrt(0.6175²+0.70²)≈0.9335. Tới x=0.95 thì d=0.70. Chỉ giảm ≈0.2335, chưa đủ 0.25. short chưa vượt sạch. short + 10 lệnh (0,−1,0) và 4 nghỉ d=0.50 đủ vượt, chưa vào vùng. back bổ sung đoạn hồi như vậy và quay lại y=0.70 trước khi lùi để chắc chắn đã đạt hai ngưỡng rồi mới quay lại. Kiểm cả bản back gốc. Dùng 44/45 action với vy=0.5 và nghỉ 4 action cho y=0.44/0.45 m. Đối chiếu cả mốc hình học x=0.33 và tick đầu >0.33 khi phân loại các đường minh chứng.

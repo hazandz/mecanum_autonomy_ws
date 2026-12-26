@@ -1,0 +1,759 @@
+{
+  "paths": [
+    {
+      "scene": "empty",
+      "script": "straight",
+      "sign": 1,
+      "actions": 91,
+      "ticks": 910,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.0,
+        0.0
+      ],
+      "reason": "goal",
+      "budget_stop": false,
+      "beam_clearance": 2.82,
+      "max_error": 4.440892098500626e-16,
+      "raw_sum": 17.87,
+      "hold": 106,
+      "gap": 2.82,
+      "zone": 725,
+      "pass_tick": null,
+      "advance_tick": null,
+      "returned": false,
+      "clean": false,
+      "clean_zone": false,
+      "goal": true
+    },
+    {
+      "scene": "mid",
+      "script": "straight",
+      "sign": 1,
+      "actions": 28,
+      "ticks": 273,
+      "last_fraction": 1.0,
+      "last_pose": [
+        -0.33,
+        0.0,
+        0.0
+      ],
+      "reason": "collision",
+      "budget_stop": false,
+      "beam_clearance": 0.0,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": -15.49,
+      "hold": 0,
+      "gap": 0.0,
+      "zone": null,
+      "pass_tick": null,
+      "advance_tick": null,
+      "returned": false,
+      "clean": false,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "top",
+      "script": "straight",
+      "sign": 1,
+      "actions": 28,
+      "ticks": 273,
+      "last_fraction": 1.0,
+      "last_pose": [
+        -0.33,
+        0.0,
+        0.0
+      ],
+      "reason": "collision",
+      "budget_stop": false,
+      "beam_clearance": 0.0,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": -15.49,
+      "hold": 0,
+      "gap": 0.0,
+      "zone": null,
+      "pass_tick": null,
+      "advance_tick": null,
+      "returned": false,
+      "clean": false,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "bottom",
+      "script": "straight",
+      "sign": 1,
+      "actions": 28,
+      "ticks": 273,
+      "last_fraction": 1.0,
+      "last_pose": [
+        -0.33,
+        0.0,
+        0.0
+      ],
+      "reason": "collision",
+      "budget_stop": false,
+      "beam_clearance": 0.0,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": -15.49,
+      "hold": 0,
+      "gap": 0.0,
+      "zone": null,
+      "pass_tick": null,
+      "advance_tick": null,
+      "returned": false,
+      "clean": false,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "mid",
+      "script": "around",
+      "sign": 1,
+      "actions": 169,
+      "ticks": 1690,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.0,
+        0.0
+      ],
+      "reason": "goal",
+      "budget_stop": false,
+      "beam_clearance": 0.35,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": 17.04,
+      "hold": 106,
+      "gap": 0.35,
+      "zone": 1495,
+      "pass_tick": 928,
+      "advance_tick": 1226,
+      "returned": false,
+      "clean": true,
+      "clean_zone": true,
+      "goal": true
+    },
+    {
+      "scene": "top",
+      "script": "around",
+      "sign": 1,
+      "actions": 67,
+      "ticks": 663,
+      "last_fraction": 1.0,
+      "last_pose": [
+        -0.33,
+        0.7,
+        0.0
+      ],
+      "reason": "collision",
+      "budget_stop": false,
+      "beam_clearance": 0.0,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": -16.2628073959739,
+      "hold": 0,
+      "gap": 0.0,
+      "zone": null,
+      "pass_tick": null,
+      "advance_tick": null,
+      "returned": false,
+      "clean": false,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "bottom",
+      "script": "around",
+      "sign": 1,
+      "actions": 169,
+      "ticks": 1690,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.0,
+        0.0
+      ],
+      "reason": "goal",
+      "budget_stop": false,
+      "beam_clearance": 0.35,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": 17.04,
+      "hold": 106,
+      "gap": 0.35,
+      "zone": 1495,
+      "pass_tick": 928,
+      "advance_tick": 1226,
+      "returned": false,
+      "clean": true,
+      "clean_zone": true,
+      "goal": true
+    },
+    {
+      "scene": "mid",
+      "script": "around",
+      "sign": -1,
+      "actions": 169,
+      "ticks": 1690,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.0,
+        0.0
+      ],
+      "reason": "goal",
+      "budget_stop": false,
+      "beam_clearance": 0.35,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": 17.04,
+      "hold": 106,
+      "gap": 0.35,
+      "zone": 1495,
+      "pass_tick": 928,
+      "advance_tick": 1226,
+      "returned": false,
+      "clean": true,
+      "clean_zone": true,
+      "goal": true
+    },
+    {
+      "scene": "top",
+      "script": "around",
+      "sign": -1,
+      "actions": 169,
+      "ticks": 1690,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.0,
+        0.0
+      ],
+      "reason": "goal",
+      "budget_stop": false,
+      "beam_clearance": 0.35,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": 17.04,
+      "hold": 106,
+      "gap": 0.35,
+      "zone": 1495,
+      "pass_tick": 928,
+      "advance_tick": 1226,
+      "returned": false,
+      "clean": true,
+      "clean_zone": true,
+      "goal": true
+    },
+    {
+      "scene": "bottom",
+      "script": "around",
+      "sign": -1,
+      "actions": 67,
+      "ticks": 663,
+      "last_fraction": 1.0,
+      "last_pose": [
+        -0.33,
+        -0.7,
+        0.0
+      ],
+      "reason": "collision",
+      "budget_stop": false,
+      "beam_clearance": 0.0,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": -16.2628073959739,
+      "hold": 0,
+      "gap": 0.0,
+      "zone": null,
+      "pass_tick": null,
+      "advance_tick": null,
+      "returned": false,
+      "clean": false,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "mid",
+      "script": "short",
+      "sign": 1,
+      "actions": 120,
+      "ticks": 1200,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.7,
+        0.0
+      ],
+      "reason": null,
+      "budget_stop": true,
+      "beam_clearance": 0.35,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": 1.1549999999999996,
+      "hold": 0,
+      "gap": 0.35,
+      "zone": null,
+      "pass_tick": 928,
+      "advance_tick": null,
+      "returned": false,
+      "clean": false,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "mid",
+      "script": [
+        [
+          35,
+          0,
+          1,
+          0
+        ],
+        [
+          4,
+          0,
+          0,
+          0
+        ],
+        [
+          76,
+          1,
+          0,
+          0
+        ],
+        [
+          5,
+          0,
+          0,
+          0
+        ],
+        [
+          10,
+          0,
+          -1,
+          0
+        ],
+        [
+          4,
+          0,
+          0,
+          0
+        ]
+      ],
+      "sign": 1,
+      "actions": 134,
+      "ticks": 1340,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.5,
+        0.0
+      ],
+      "reason": null,
+      "budget_stop": true,
+      "beam_clearance": 0.35,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": 1.3899999999999995,
+      "hold": 0,
+      "gap": 0.35,
+      "zone": null,
+      "pass_tick": 928,
+      "advance_tick": 1226,
+      "returned": false,
+      "clean": true,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "mid",
+      "script": "back",
+      "sign": 1,
+      "actions": 165,
+      "ticks": 1650,
+      "last_fraction": 1.0,
+      "last_pose": [
+        -0.05,
+        0.7,
+        0.0
+      ],
+      "reason": null,
+      "budget_stop": true,
+      "beam_clearance": 0.35,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": -0.35631112314674107,
+      "hold": 0,
+      "gap": 0.35,
+      "zone": null,
+      "pass_tick": 928,
+      "advance_tick": null,
+      "returned": true,
+      "clean": false,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "mid",
+      "script": [
+        [
+          35,
+          0,
+          1,
+          0
+        ],
+        [
+          4,
+          0,
+          0,
+          0
+        ],
+        [
+          76,
+          1,
+          0,
+          0
+        ],
+        [
+          5,
+          0,
+          0,
+          0
+        ],
+        [
+          10,
+          0,
+          -1,
+          0
+        ],
+        [
+          4,
+          0,
+          0,
+          0
+        ],
+        [
+          10,
+          0,
+          1,
+          0
+        ],
+        [
+          4,
+          0,
+          0,
+          0
+        ],
+        [
+          40,
+          -1,
+          0,
+          0
+        ],
+        [
+          5,
+          0,
+          0,
+          0
+        ]
+      ],
+      "sign": 1,
+      "actions": 193,
+      "ticks": 1930,
+      "last_fraction": 1.0,
+      "last_pose": [
+        -0.05,
+        0.7,
+        0.0
+      ],
+      "reason": null,
+      "budget_stop": true,
+      "beam_clearance": 0.35,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": -0.6863111231467411,
+      "hold": 0,
+      "gap": 0.35,
+      "zone": null,
+      "pass_tick": 928,
+      "advance_tick": 1226,
+      "returned": true,
+      "clean": false,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "mid",
+      "script": "region",
+      "sign": 1,
+      "actions": 159,
+      "ticks": 1590,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.0,
+        0.0
+      ],
+      "reason": null,
+      "budget_stop": true,
+      "beam_clearance": 0.35,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": 2.1399999999999997,
+      "hold": 6,
+      "gap": 0.35,
+      "zone": 1495,
+      "pass_tick": 928,
+      "advance_tick": 1226,
+      "returned": false,
+      "clean": true,
+      "clean_zone": true,
+      "goal": false
+    },
+    {
+      "scene": "mid",
+      "script": "tight",
+      "sign": 1,
+      "actions": 47,
+      "ticks": 463,
+      "last_fraction": 0.006849636421363732,
+      "last_pose": [
+        -0.2824828759089466,
+        0.26,
+        0.0
+      ],
+      "reason": "collision",
+      "budget_stop": false,
+      "beam_clearance": 0.0015740934672823226,
+      "max_error": 1.6653345369377348e-16,
+      "raw_sum": -15.824527432929791,
+      "hold": 0,
+      "gap": 0.0,
+      "zone": null,
+      "pass_tick": null,
+      "advance_tick": null,
+      "returned": false,
+      "clean": false,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "mid",
+      "script": "cutoff",
+      "sign": 1,
+      "actions": 300,
+      "ticks": 3000,
+      "last_fraction": 1.0,
+      "last_pose": [
+        -0.95,
+        1.96,
+        0.0
+      ],
+      "reason": null,
+      "budget_stop": true,
+      "beam_clearance": 0.62,
+      "max_error": 2.220446049250313e-16,
+      "raw_sum": -4.7220237887566725,
+      "hold": 0,
+      "gap": 0.62,
+      "zone": null,
+      "pass_tick": null,
+      "advance_tick": null,
+      "returned": false,
+      "clean": false,
+      "clean_zone": false,
+      "goal": false
+    },
+    {
+      "scene": "mid",
+      "script": [
+        [
+          44,
+          0,
+          0.5,
+          0
+        ],
+        [
+          4,
+          0,
+          0,
+          0
+        ],
+        [
+          76,
+          1,
+          0,
+          0
+        ],
+        [
+          5,
+          0,
+          0,
+          0
+        ],
+        [
+          44,
+          0,
+          -0.5,
+          0
+        ],
+        [
+          20,
+          0,
+          0,
+          0
+        ]
+      ],
+      "sign": 1,
+      "actions": 185,
+      "ticks": 1850,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.0,
+        0.0
+      ],
+      "reason": "goal",
+      "budget_stop": false,
+      "beam_clearance": 0.09,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": 12.833913196440777,
+      "hold": 106,
+      "gap": 0.09,
+      "zone": 1590,
+      "pass_tick": 1018,
+      "advance_tick": 1164,
+      "returned": false,
+      "clean": false,
+      "clean_zone": false,
+      "goal": true
+    },
+    {
+      "scene": "mid",
+      "script": [
+        [
+          45,
+          0,
+          0.5,
+          0
+        ],
+        [
+          4,
+          0,
+          0,
+          0
+        ],
+        [
+          76,
+          1,
+          0,
+          0
+        ],
+        [
+          5,
+          0,
+          0,
+          0
+        ],
+        [
+          45,
+          0,
+          -0.5,
+          0
+        ],
+        [
+          20,
+          0,
+          0,
+          0
+        ]
+      ],
+      "sign": 1,
+      "actions": 187,
+      "ticks": 1870,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.0,
+        0.0
+      ],
+      "reason": "goal",
+      "budget_stop": false,
+      "beam_clearance": 0.1,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": 13.049998822883616,
+      "hold": 106,
+      "gap": 0.1,
+      "zone": 1610,
+      "pass_tick": 1028,
+      "advance_tick": 1176,
+      "returned": false,
+      "clean": true,
+      "clean_zone": true,
+      "goal": true
+    },
+    {
+      "scene": "mid",
+      "script": [
+        [
+          46,
+          0,
+          0.5,
+          0
+        ],
+        [
+          4,
+          0,
+          0,
+          0
+        ],
+        [
+          76,
+          1,
+          0,
+          0
+        ],
+        [
+          5,
+          0,
+          0,
+          0
+        ],
+        [
+          46,
+          0,
+          -0.5,
+          0
+        ],
+        [
+          20,
+          0,
+          0,
+          0
+        ]
+      ],
+      "sign": 1,
+      "actions": 189,
+      "ticks": 1890,
+      "last_fraction": 1.0,
+      "last_pose": [
+        0.95,
+        0.0,
+        0.0
+      ],
+      "reason": "goal",
+      "budget_stop": false,
+      "beam_clearance": 0.11000000000000001,
+      "max_error": 1.1102230246251565e-16,
+      "raw_sum": 13.254806508281833,
+      "hold": 106,
+      "gap": 0.11,
+      "zone": 1630,
+      "pass_tick": 1038,
+      "advance_tick": 1189,
+      "returned": false,
+      "clean": true,
+      "clean_zone": true,
+      "goal": true
+    }
+  ],
+  "actions": 2664,
+  "ticks": 26598,
+  "max_gap_error": 4.440892098500626e-16,
+  "boottime": 130801.342724333,
+  "monotonic": 128109.585566336,
+  "epoch": 1797895970.0245433
+}

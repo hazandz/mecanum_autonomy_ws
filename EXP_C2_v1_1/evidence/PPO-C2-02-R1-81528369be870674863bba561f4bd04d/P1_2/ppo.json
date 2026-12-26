@@ -1,0 +1,1 @@
+{"device":"cpu","n_steps":1024,"batch_size":64,"n_epochs":10,"learning_rate":0.0003,"gamma":0.995,"gae_lambda":0.95,"clip_range":0.2,"ent_coef":0.001,"vf_coef":0.5,"max_grad_norm":0.5,"target_kl":0.02,"normalize_advantage":true,"use_sde":false,"policy_kwargs":{"net_arch":{"pi":[64,64],"vf":[64,64]},"log_std_init":-0.7},"seed":11}

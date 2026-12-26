@@ -1,0 +1,10 @@
+{
+ "job_id":"1a08863b5c02d1bc3caedd1ceee50183","request_id":"PPO-C2-04-R1-20261220-4589873f-01","lane":"PPO","sha256":"c9bb835674e29dee91c5321e8f9b15e944a96e08742f202c99b6e4d6bfa7e625",
+ "worker_start_boot":15490,"monotonic_start_conservative":12795,"stop_eval_elapsed":1800,"total_s":2700,
+ "pilot":"81528369be870674863bba561f4bd04d","seed":11,"model":"ck50/model.zip","manifest":"4589873f0dc0cbc187d22fe9ca58d217baeb238dc1d18625ebd1cf45b63db982",
+ "order":"ABC","cases":"E00..E15","attempts":48,"max_steps":14400,"cut":300,"dt":0.1,"ticks":10,
+ "mask":"10*float(obs[72])<=0.15","B":"chỉ obs[73:75], chụp ở chỉ số 0,5,10... của từng chuỗi mask liên tiếp","C":"0.5*clip(mu,-1,1) trong mask",
+ "A":"so sánh số chính xác sau JSON, atol=rtol=0, mọi trường bước trừ arm/attempt/step, mọi chỉ số ca trừ định danh nhánh/lượt và hạ tầng, toàn bộ arms.Final. 3089 bước, 16 vào, 16 stuck, 0 goal. Prefix so chính xác tới trước lần can thiệp hiệu lực đầu.",
+ "metrics":"Tất cả, trong vùng thật (target theo d đầu bước, tick theo d cuối tick), mask, cửa sổ chung từ đầu quyết định mask đầu của A đến min độ dài 3 nhánh từng ca, không lọc d trong cửa sổ chung. Góc atan2(sin,cos), tổng |delta wrap| và đảo dấu tích âm trên cặp quyết định kề cùng được chọn. Vận tốc đồng thời theo R1 ở target sau clip trước gain, target sau gain, issued cuối quyết định và issued từng tick. Giữ tính số khoảng, không đếm mẫu đầu. Quãng đường cộng các đoạn tick.",
+ "criterion":"Mạnh khi một nhánh tăng >=8 goal và nhánh kia <=2, xem thêm rủi ro và cơ chế. Cùng tăng ghi cả hai đáp ứng, chưa biết tương tác. Còn lại chưa phân xử."
+}

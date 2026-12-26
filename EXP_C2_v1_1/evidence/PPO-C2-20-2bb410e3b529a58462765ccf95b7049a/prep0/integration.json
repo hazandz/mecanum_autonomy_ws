@@ -1,0 +1,27 @@
+{
+ "cmd": [
+  "/home/hazan/ppo_experiments/EXP_C2_v1_1/.venv/bin/python",
+  "-IB",
+  "-m",
+  "pytest",
+  "-c",
+  "/dev/null",
+  "--rootdir=.",
+  "-p",
+  "no:cacheprovider",
+  "--tb=short",
+  "-sv",
+  "/home/hazan/ppo_experiments/EXP_C2_v1_1/PPO_C2_20_2bb410e3b529a58462765ccf95b7049a/src0/test_pilot.py"
+ ],
+ "cwd": "/home/hazan/ppo_experiments/EXP_C2_v1_1/PPO_C2_20_2bb410e3b529a58462765ccf95b7049a/round1",
+ "start": 368.41366462100996,
+ "end": 374.8966382300132,
+ "deadline": 548.41366462101,
+ "exit": 1,
+ "stop": null,
+ "peak_KiB_cumulative": 353360,
+ "allocated_max_free_min": [
+  1388544,
+  691732480
+ ]
+}

@@ -1,0 +1,7 @@
+# Đề xuất duy nhất để Owner cân nhắc
+
+Ưu tiên đánh giá cô lập yếu tố trước khi nghiên cứu sửa thiết kế. Nếu được duyệt riêng, đăng ký trước hai khối hình học theo cỡ G4 và bốn cấu hình mỗi khối gồm mốc, chỉ đổi phía hộp, chỉ đảo yaw đầu, chỉ tịnh tiến hộp theo x về xa đích. Giữ y đầu, y đích, kích thước, mô hình và luật như nhau trong khối. Hai luồng nhiễu ghép cố định cho từng cấu hình, kiểm tra cùng mẫu nhiễu thực tế vì seed riêng không đủ khi key đổi. Kiểm tra miền và chứng nhận trước mọi lượt, không thay ca theo kết quả. Chỉ là phương án, chưa lập tọa độ, đường, job hay quyền chạy.
+
+So sánh từng thay đổi với mốc trên cùng khối và luồng bằng khe trước chốt, thời điểm qua 100 mm, hướng lệnh và khe toàn lượt. Nếu không có chốt, báo riêng, không gán thời điểm. Chỉ xem một yếu tố là tín hiệu để nghiên cứu thêm khi chiều chênh khe trước chốt nhất quán cả bốn đối chiếu đủ dữ liệu và có đổi trạng thái qua 100 mm cùng chiều trong cả hai khối. Đảo theo luồng hoặc không đủ dữ liệu thì chưa phân biệt được. Không ước lượng tương tác đầy đủ. Giữ các cổng C41 độc lập, gồm goal và giữ, khe ≥100 mm toàn lượt, không va chạm/OOB, không mất zone hoặc clean-zone khi áp dụng, không thêm quay lại. Đóng băng applicability trước chạy. Không đề xuất sửa từ mẫu này.
+
+Dự trù 16 cặp B/H, tối đa 32 lượt, 9.600 quyết định, 96.000 tick, khoảng 20 phút và 48 MiB gồm kiểm toán riêng, cần thẩm định ngân sách và duyệt mới.

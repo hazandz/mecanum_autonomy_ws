@@ -1,0 +1,13 @@
+{
+ "seed":42,"case":"wall","start":[3.76,0,0],"goal":[2,0],
+ "initial_v_measured_issued":[0,0.1,0],"previous_u":[0,0.5,0],"gamma":0.995,
+ "stop":"Dừng ngay khi terminated hoặc truncated, tối đa 1200 bước. Sau số bước đầu, giữ lệnh thứ hai tới khi dừng. Nhiễu theo tick, case và seed của proxy.",
+ "scripts":[
+   [20,[-1,0,0],[0,0,0]],
+   [70,[-1,0,0],[0,0,0]],
+   [0,[0,0,0],[0,0,0]],
+   [0,[0,0,0],[0,0.5,0]],
+   [0,[0,0,0],[1,0.5,0]]
+ ],
+ "prefix":{"4":[100,-16.415884047434],"5":[2,-15.363090135266]}
+}

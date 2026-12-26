@@ -1,0 +1,87 @@
+Đường dẫn tương đối theo mốc	Lý do
+PPO_C2_01_R1/job.json	Hồ sơ nội bộ hoặc quyền chạy
+PPO_C2_02/authority.json	Hồ sơ nội bộ hoặc quyền chạy
+PPO_C2_20/pins.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_22/fix1.diff	Bản diff gốc
+PPO_C2_22/inputs.json	Hồ sơ nội bộ hoặc quyền chạy
+PPO_C2_22/lock.json	Hồ sơ nội bộ hoặc quyền chạy
+PPO_C2_22/lock1.json	Hồ sơ nội bộ hoặc quyền chạy
+PPO_C2_22/pins22.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_22/pre.json	Hồ sơ nội bộ hoặc quyền chạy
+PPO_C2_22/pre1.json	Hồ sơ nội bộ hoặc quyền chạy
+PPO_C2_24_R1/pins.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_26/pins.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_28/pins.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_30/pins.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_32/check.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_34/pins.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_35_R1/base.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_35_R2/base.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_36/pins.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_37/pin.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_39/pins.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_40/inventory.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_40/pins40.py	Loại phòng ngừa · phiên, riêng, khác
+PPO_C2_41/audit.py	Loại phòng ngừa · phiên, quyền
+PPO_C2_41/pins.py	Định danh phiên R2
+PPO_C2_43_R2/pins.py	Định danh phiên R2
+PPO_C2_43_R2/preparation.json	Hồ sơ nội bộ hoặc quyền chạy
+PPO_C2_44/pins.py	Định danh phiên R2
+PPO_C2_44_R1/pins.py	Định danh phiên R2
+PPO_C2_45/pins.py	Định danh phiên R2
+PPO_C2_45_R1/audit.diff	Bản diff gốc
+PPO_C2_45_R1/pins.py	Định danh phiên R2
+PPO_C2_46/harness.diff	Bản diff gốc
+PPO_C2_46/pins.py	Định danh phiên R2
+evidence/PPO-C2-01-R1/audit/round1.md	Loại phòng ngừa · riêng
+evidence/PPO-C2-01-R1/audit/round2.md	Loại phòng ngừa · riêng
+evidence/PPO-C2-01-R1/round1/changes.diff	Bản diff gốc
+evidence/PPO-C2-01-R1/round2/changes.diff	Bản diff gốc
+evidence/PPO-C2-01-R1/round2/from-round1.diff	Bản diff gốc
+evidence/PPO-C2-02-R1/audit/independent.md	Loại phòng ngừa · riêng
+evidence/PPO-C2-02-R1/round1.diff	Bản diff gốc
+evidence/PPO-C2-02-R1/round2.diff	Bản diff gốc
+evidence/PPO-C2-02/audit/verdict.md	Loại phòng ngừa · riêng
+evidence/PPO-C2-05/REPORT.md	Loại phòng ngừa · khác
+evidence/PPO-C2-18/pins.py	Loại phòng ngừa · phiên, khác
+evidence/PPO-C2-18/round1.diff	Bản diff gốc
+evidence/PPO-C2-18-R1/pins.py	Loại phòng ngừa · phiên, riêng, khác
+evidence/PPO-C2-18-R1/round1.diff	Bản diff gốc
+evidence/PPO-C2-20/round1.diff	Bản diff gốc
+evidence/PPO-C2-24-R1/repair1.diff	Bản diff gốc
+evidence/PPO-C2-35-R2/changes.diff	Bản diff gốc
+evidence/PPO-C2-40/audit.py	Loại phòng ngừa · phiên, riêng, khác
+evidence/PPO-C2-40/report.md	Loại phòng ngừa · phiên
+evidence/PPO-C2-41/audit_result.json	Loại phòng ngừa · phiên, quyền
+evidence/PPO-C2-41/final.json	Loại phòng ngừa · quyền
+evidence/PPO-C2-41/report.md	Loại phòng ngừa · phiên, quyền
+evidence/PPO-C2-42/independent.py	Loại phòng ngừa · phiên, riêng, khác
+evidence/PPO-C2-42/integrity.py	Định danh phiên R2
+evidence/PPO-C2-43-R2/audit_result.json	Loại phòng ngừa · phiên, quyền
+evidence/PPO-C2-43-R2/final.json	Loại phòng ngừa · phiên, riêng, khác
+evidence/PPO-C2-43-R2/report.md	Loại phòng ngừa · phiên, quyền
+evidence/PPO-C2-44/audit_result.json	Loại phòng ngừa · phiên, quyền
+evidence/PPO-C2-44/final.json	Loại phòng ngừa · phiên, quyền, riêng, khác
+evidence/PPO-C2-44/report.md	Loại phòng ngừa · quyền
+evidence/PPO-C2-44-R1/report.md	Loại phòng ngừa · phiên, quyền
+evidence/PPO-C2-44-R1/result.json	Loại phòng ngừa · phiên, quyền
+evidence/PPO-C2-45/report.md	Loại phòng ngừa · phiên, quyền
+evidence/PPO-C2-45/result.json	Loại phòng ngừa · quyền
+evidence/PPO-C2-45-R1/config.diff	Bản diff gốc
+evidence/PPO-C2-45-R1/patch.diff	Bản diff gốc
+evidence/PPO-C2-45-R1/records.json	Loại phòng ngừa · phiên, quyền, riêng, khác
+evidence/PPO-C2-45-R1/report.md	Loại phòng ngừa · phiên
+evidence/PPO-C2-45-R1/result.json	Loại phòng ngừa · quyền
+evidence/PPO-C2-47-R1/C46_REFERENCE_LOCK.md	Hồ sơ nội bộ hoặc quyền chạy
+evidence/PPO-C2-47-R1/DECISION_PACKET.md	Hồ sơ nội bộ hoặc quyền chạy
+evidence/PPO-C2-48/DELIVERY.md	Hồ sơ nội bộ hoặc quyền chạy
+evidence/PPO-C2-48/INPUT_LOCK.md	Hồ sơ nội bộ hoặc quyền chạy
+evidence/PPO-C2-48/MONITOR.tsv	Hồ sơ nội bộ hoặc quyền chạy
+evidence/PPO-C2-48/PINS.tsv	Loại phòng ngừa · riêng, khác
+evidence/PPO-C2-48/RESOURCE.md	Hồ sơ nội bộ hoặc quyền chạy
+evidence/R1-PPO-C2-40/report.md	Loại phòng ngừa · khác
+evidence/R2-PPO-C2-40/auditor.py	Định danh phiên R2
+evidence/R2-PPO-C2-40/report.md	Loại phòng ngừa · phiên, quyền
+ros2_ws/src/mecanum_nav_rl/README.md	Loại phòng ngừa · riêng
+ros2_ws/src/mecanum_nav_rl/package.xml	Loại phòng ngừa · riêng
+ros2_ws/src/mecanum_nav_rl/setup.py	Loại phòng ngừa · riêng
