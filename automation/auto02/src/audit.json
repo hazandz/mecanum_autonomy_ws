@@ -1,0 +1,132 @@
+{
+  "type": "object",
+  "properties": {
+    "task": {
+      "type": "string"
+    },
+    "nonce": {
+      "type": "string"
+    },
+    "snapshot": {
+      "type": "string"
+    },
+    "policy": {
+      "type": "string"
+    },
+    "candidate": {
+      "type": "string"
+    },
+    "implementation_session": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "AUDITOR"
+      ]
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "REVISE",
+        "BLOCKED",
+        "PASS_WITH_LIMITATIONS"
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "witnesses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "cases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "candidate": {
+            "type": "string"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "expected": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cases",
+          "candidate",
+          "complete",
+          "expected"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "MAJOR",
+              "BLOCKER",
+              "MINOR",
+              "OBSERVATION"
+            ]
+          },
+          "behavior": {
+            "type": "string"
+          },
+          "example": {
+            "type": "integer"
+          },
+          "correction": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "behavior",
+          "example",
+          "correction"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "task",
+    "nonce",
+    "snapshot",
+    "policy",
+    "candidate",
+    "implementation_session",
+    "evidence",
+    "role",
+    "verdict",
+    "checks",
+    "witnesses",
+    "findings",
+    "limitations"
+  ],
+  "additionalProperties": false
+}

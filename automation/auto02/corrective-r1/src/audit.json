@@ -1,0 +1,204 @@
+{
+  "type": "object",
+  "properties": {
+    "task": {
+      "type": "string"
+    },
+    "nonce": {
+      "type": "string"
+    },
+    "snapshot": {
+      "type": "string"
+    },
+    "policy": {
+      "type": "string"
+    },
+    "candidate": {
+      "type": "string"
+    },
+    "implementation_session": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "AUDITOR"
+      ]
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "REVISE",
+        "BLOCKED",
+        "PASS_WITH_LIMITATIONS"
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "witnesses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "cases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "candidate": {
+            "type": "string"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "expected": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cases",
+          "candidate",
+          "complete",
+          "expected"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "MAJOR",
+              "BLOCKER",
+              "MINOR",
+              "OBSERVATION"
+            ]
+          },
+          "behavior": {
+            "type": "string"
+          },
+          "example": {
+            "type": "integer"
+          },
+          "correction": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "behavior",
+          "example",
+          "correction"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "limitation_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "SEMANTICS",
+              "BOOLEAN",
+              "SCHEMA",
+              "CANDIDATE",
+              "SNAPSHOT",
+              "POLICY",
+              "IDENTITY",
+              "INDEPENDENCE",
+              "EVIDENCE",
+              "HIDDEN",
+              "ISOLATION",
+              "UNKNOWN"
+            ]
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "logic",
+              "non_boolean_inputs",
+              "audit_schema",
+              "validator.py",
+              "fixture_snapshot",
+              "controller_policy",
+              "audit_session",
+              "role_separation",
+              "transcripts",
+              "private_checks",
+              "mcp_network_credentials",
+              "other"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "OPEN"
+            ]
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "source",
+                "binding",
+                "public",
+                "spec"
+              ]
+            }
+          }
+        },
+        "required": [
+          "limitation_id",
+          "code",
+          "scope",
+          "status",
+          "evidence_refs"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "schema_version": {
+      "type": "string",
+      "enum": [
+        "auto02.audit.v2"
+      ]
+    }
+  },
+  "required": [
+    "task",
+    "nonce",
+    "snapshot",
+    "policy",
+    "candidate",
+    "implementation_session",
+    "evidence",
+    "role",
+    "verdict",
+    "checks",
+    "witnesses",
+    "findings",
+    "limitations",
+    "schema_version"
+  ],
+  "additionalProperties": false
+}

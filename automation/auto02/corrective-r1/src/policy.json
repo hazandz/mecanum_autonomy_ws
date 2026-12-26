@@ -1,0 +1,34 @@
+{
+  "version": "R1.1",
+  "label": "SYNTHETIC_AUTO02_ONLY NO_RUNTIME_AUTHORITY NO_B23_ACCEPTANCE",
+  "mode": "MODEL_PROPOSAL_MEDIATED_WRITE",
+  "cli": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+  "runtime": false,
+  "allowed": [
+    "start",
+    "resume",
+    "status"
+  ],
+  "exception": "2bf973042d0ac33cc9bef16b979a1f28f5b65ec5502b5fb0cc361a31e74944a8",
+  "max_dispatch": {
+    "IMPLEMENTATION": 1,
+    "AUDITOR": 1
+  },
+  "nonblocking": [
+    "ISOLATION"
+  ],
+  "scopes": {
+    "SEMANTICS": "logic",
+    "BOOLEAN": "non_boolean_inputs",
+    "SCHEMA": "audit_schema",
+    "CANDIDATE": "validator.py",
+    "SNAPSHOT": "fixture_snapshot",
+    "POLICY": "controller_policy",
+    "IDENTITY": "audit_session",
+    "INDEPENDENCE": "role_separation",
+    "EVIDENCE": "transcripts",
+    "HIDDEN": "private_checks",
+    "ISOLATION": "mcp_network_credentials",
+    "UNKNOWN": "other"
+  }
+}

@@ -1,0 +1,10 @@
+runtime:
+  runtime_profile: sim_train
+  use_sim_time: true
+  allowed_navigation_modes: [LOCAL_TRAINING]
+motion_limits:
+  source_class: SIM_BASELINE
+  source_id: ROADMAP_B_SIMULATION_LIMITS
+  max_vx_mps: 0.25
+  max_vy_mps: 0.20
+  max_wz_radps: 0.80

@@ -1,0 +1,9 @@
+frames_tf:
+  map_frame: map
+  odom_frame: odom
+  base_frame: base_link
+  lidar_frame: lidar_frame
+  map_to_odom_authority: AMCL_Omni
+  odom_to_base_link_authority: EKF
+  base_link_to_lidar_authority: robot_state_publisher
+  ground_truth_isolation_policy_id: ARCHITECTURE_D13_HIDDEN_GROUND_TRUTH_POLICY

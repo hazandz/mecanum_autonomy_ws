@@ -1,0 +1,55 @@
+{
+  "version": 3,
+  "scope": "OWNER-AUTO-02-V1.0",
+  "label": "SYNTHETIC_AUTO02_ONLY NO_RUNTIME_AUTHORITY NO_B23_ACCEPTANCE",
+  "mode": "MODEL_PROPOSAL_MEDIATED_WRITE",
+  "runtime": false,
+  "allowed": [
+    "status",
+    "preflight",
+    "verify",
+    "self-test",
+    "fixture",
+    "resume",
+    "report",
+    "audit-status",
+    "runner",
+    "process",
+    "selected",
+    "regression01",
+    "build-plan",
+    "isolation"
+  ],
+  "roles": [
+    "IMPLEMENTATION",
+    "AUDITOR"
+  ],
+  "budget": {
+    "wall": 14400,
+    "stale": 5400,
+    "blocker": 14400,
+    "corrective": 2,
+    "infrastructure": 2
+  },
+  "cli": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+  "disable": [
+    "shell_tool",
+    "unified_exec",
+    "shell_snapshot",
+    "apps",
+    "plugins",
+    "memories",
+    "hooks",
+    "view_image",
+    "browser_use",
+    "computer_use",
+    "in_app_browser",
+    "image_generation",
+    "code_mode_host",
+    "mcp_connection_sharing",
+    "skill_mcp_dependency_install",
+    "daemon_auto_start",
+    "unbounded_connection_retries",
+    "external_agent_memory_import"
+  ]
+}

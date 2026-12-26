@@ -1,0 +1,85 @@
+{
+  "type": "object",
+  "properties": {
+    "task": {
+      "type": "string"
+    },
+    "nonce": {
+      "type": "string"
+    },
+    "snapshot": {
+      "type": "string"
+    },
+    "policy": {
+      "type": "string"
+    },
+    "candidate": {
+      "type": "string"
+    },
+    "implementation_session": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "IMPLEMENTATION"
+      ]
+    },
+    "file": {
+      "type": "string",
+      "enum": [
+        "validator.py"
+      ]
+    },
+    "changes": {
+      "type": "object",
+      "properties": {
+        "case_rule": {
+          "type": "string",
+          "enum": [
+            "subset",
+            "set",
+            "exact_multiset"
+          ]
+        },
+        "candidate_rule": {
+          "type": "string",
+          "enum": [
+            "pinned",
+            "any"
+          ]
+        },
+        "status_rule": {
+          "type": "string",
+          "enum": [
+            "strict_true",
+            "truthy",
+            "any"
+          ]
+        }
+      },
+      "required": [
+        "case_rule",
+        "candidate_rule",
+        "status_rule"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "task",
+    "nonce",
+    "snapshot",
+    "policy",
+    "candidate",
+    "implementation_session",
+    "evidence",
+    "role",
+    "file",
+    "changes"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "authority": "OWNER-AUTO-01-V1.0",
+  "enabled": [
+    "READ_ONLY",
+    "SUPERVISOR_IMPLEMENTATION",
+    "SUPERVISOR_OFFLINE_TEST",
+    "B23_SOURCE_CLONE",
+    "B23_BUILD",
+    "B23_OFFLINE_TEST"
+  ],
+  "disabled": [
+    "B23_SOURCE_MODIFICATION",
+    "GIT_COMMIT",
+    "GIT_PUSH",
+    "RUNTIME_PREPARE",
+    "RUNTIME_LAUNCH",
+    "RUNTIME_CLEANUP",
+    "EVIDENCE_ARCHIVE",
+    "EVIDENCE_DELETE",
+    "HARDWARE",
+    "TRAINING"
+  ],
+  "reserve_gib": 8,
+  "min_runtime_ram_gib": 8,
+  "workers": 2,
+  "compiler_jobs": 4,
+  "corrective_limit": 2,
+  "roles": {
+    "IMPLEMENTATION_AGENT": [
+      "propose"
+    ],
+    "AUDIT_AGENT": [
+      "review"
+    ],
+    "SUPERVISOR": [
+      "status",
+      "preflight",
+      "self-test",
+      "dry-run",
+      "audit-status",
+      "resume",
+      "report"
+    ]
+  }
+}
