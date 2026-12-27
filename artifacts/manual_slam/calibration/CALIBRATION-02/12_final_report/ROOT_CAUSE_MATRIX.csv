@@ -1,0 +1,16 @@
+ID,Giả thuyết,Ủng hộ,Phản bác hoặc giới hạn,Phép kiểm,Kết luận
+A,Đảo trái/phải trên /scan Pi,"D03 đối chiếu D02, cặp trước +5,88°, bìa trái −93,13° theo bố trí Owner mô tả sau đo.","D03 ngoài dải chốt, khoảng cách ước lượng và chưa đo lắp.","D04 kiểm vật phải mới. D03 −93° sang D04 +94° với tấm trái, cặp trước gần +X.",SUPPORTED
+B,"Extrinsic, camera hoặc model","TF cũ yaw 0, IMU trùng tâm. Xacro khác track.",Log khớp YAML. Viewer loại nhánh LiDAR trong model.,"Đo chuẩn thân và pose cả hai sensor, đối chiếu graph, màn hình và CDR.",INCONCLUSIVE
+C,Yaw odometry thật sai dấu hoặc tỷ lệ,Owner mô tả trôi khi quay.,"C và Python đúng sáu dấu lý tưởng. K=0,203 m.","So mốc góc ngoài với tick, gyro, EKF, TF cùng epoch.",INCONCLUSIVE
+D,"IMU sai đơn vị, dấu hoặc trục",P1 và TF đơn vị chưa có xác nhận hướng lắp.,"Driver đặt 0x83, chia gyro cho 900. Đứng yên không kiểm được dấu.",Quay thụ động hai chiều có mốc và clock.,INCONCLUSIVE
+E,"CPR, kênh hoặc dấu encoder","906 khác 937,2. Dấu chỉ OWNER_REPORTED.","Dữ liệu tổng hợp đúng, chưa có raw thật.","CONFIG-only theo điều kiện A1, 4 bánh, đánh dấu vòng, 3 lượt mỗi chiều.",INCONCLUSIVE
+F,WheelOdometry bản Pi dùng sai K gấp đôi,Emulator cũ chia cho toàn tổng.,"wheel_odometry.py và C chia cho nửa tổng, oracle 506 mẫu.","Đã đối chiếu source, không suy ra MCU.",NOT_SUPPORTED
+G,TF hoặc timestamp thiếu đồng bộ gây map chồng,Có queue full trên Pi và extrapolation trên viewer.,Không có chuỗi đồng thời lúc quay.,"Ghi TF tại scan và thống kê clock, lookup, epoch, gap.",INCONCLUSIVE
+H,Scan matching hoặc loop closure,"Owner quan sát tường nhân bản, matcher và loop bật theo mặc định.",Thiếu pose graph và scan đồng thời.,"I01–06 sau khi kiểm tra upstream, không tune trước.",INCONCLUSIVE
+I,Trượt bánh,"Owner báo sai nhiều hướng, đặc biệt cần xét ngang.","Không có chuẩn pose, tải, sàn.","Tách vận tốc lăn và vận tốc thân, so mốc độc lập.",INCONCLUSIVE
+J,"Gián đoạn UART, DDS, Wi-Fi hay tải Pi gây lỗi SLAM",Có ghi nhận thay mẫu viewer và đầy hàng đợi.,"Relay chỉ hiển thị, chưa có liên hệ với thời điểm lỗi, không có loss counter UART.","So stamp, seq, DDS status và tải cùng khoảng.",INCONCLUSIVE
+J1,Gián đoạn hiển thị từng xảy ra,"Laptop báo extrapolation 4,115 ms, lỗi GLSL và 1348 mục bị thay.",Không thể quy số thay thế cho riêng scan.,Log RViz và receiver 19:51.,CONFIRMED
+J2,Có scan bị loại ở SLAM,Message Filter queue full tại 1798375851.896.,Không chỉ ra tỷ lệ hoặc ảnh hưởng trong lúc quay.,Log async_slam_toolbox_node_1493.,CONFIRMED
+FW,Hai ELF sao lưu khác hash của manifest phiên cũ,Đọc symbol 32 byte cả hai ELF.,Không xác nhận ELF đang nạp.,Đối chiếu RFC8785 và ELF.,CONFIRMED
+A2,SDK cắt điểm khi fixed_resolution bật,"945 cảnh báo D02 và 210 D03, đúng nhánh resize.","Không chứng minh mất từng tia hợp lệ, chưa thiết lập nguyên nhân chồng tường.","So log, kích thước và scan_time/time_increment.",CONFIRMED
+A3,Bản tạm inverted=true cho đúng thứ tự ba hướng tĩnh D04,"Hai nửa đều đúng. 200/200 trước và trái, 159/200 phải với ít nhất ba tia.","Chưa kiểm bias, extrinsic, ảnh hưởng khi chuyển động.",D04 và kiểm CDR độc lập.,CONFIRMED

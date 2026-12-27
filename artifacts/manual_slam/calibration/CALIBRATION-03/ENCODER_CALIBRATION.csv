@@ -1,0 +1,5 @@
+trial,wheel,forward_n,reverse_n,turns,delta_ticks,measured_cpr,sd,polarity,manifest_cpr,error_pct,validity,reason
+F02,FL,0,0,,,,,,937.2,,BLOCKED,preconfig_telemetry_received
+F02,FR,0,0,,,,,,937.2,,BLOCKED,preconfig_telemetry_received
+F02,RL,0,0,,,,,,937.2,,BLOCKED,preconfig_telemetry_received
+F02,RR,0,0,,,,,,937.2,,BLOCKED,preconfig_telemetry_received

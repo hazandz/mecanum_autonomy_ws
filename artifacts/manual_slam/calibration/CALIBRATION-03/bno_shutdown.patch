@@ -1,0 +1,5 @@
+--- bno055.py
++++ bno055.py
+@@ -168 +168 @@
+-        rclpy.shutdown()
++        rclpy.try_shutdown()

@@ -1,0 +1,8 @@
+stm32_uart_runtime_bench.elf
+    49: 080072f8    32 OBJECT  LOCAL  DEFAULT    3 mecanum_hardware_config_hash
+  [ 3] .rodata           PROGBITS        08007288 008288 0000a8 00   A  0   0  4
+stm32_uart_runtime.elf
+    54: 0800c0a4    32 OBJECT  LOCAL  DEFAULT    3 mecanum_hardware_config_hash
+  [ 3] .rodata           PROGBITS        0800c040 00d040 000108 00   A  0   0  4
+c0e4941d638366d1011bc451aa52d20e77591015bcae5c870dcb359dae3b028d
+c0e4941d638366d1011bc451aa52d20e77591015bcae5c870dcb359dae3b028d

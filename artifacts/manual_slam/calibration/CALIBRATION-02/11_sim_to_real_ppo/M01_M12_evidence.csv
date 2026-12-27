@@ -1,0 +1,13 @@
+ID,canonical,mục đích,phụ thuộc,phạm vi phiên,giới hạn,đường dẫn
+M01,PENDING,Miền tốc độ và gia tốc thực tế,"M08, M07, M11, M09, nguồn và dấu bánh",BLOCKED,"Chưa có vận tốc chuẩn ngoài, mức Joy là mục tiêu.",03_safety/
+M02,PENDING,Độ trễ và jitter xuyên chuỗi,"M12, marker chung",MEASURED_LIMITED,"Không có marker acquisition chung, chỉ thống kê cục bộ và dữ liệu lịch sử tách riêng.",06_imu_tf/timing_statistics.csv
+M03,PENDING,Quãng đường dừng và vùng quét theo hướng,"M01, M02, M07, M08, M09, M10, M11",BLOCKED,"G11 chưa chạy, thiếu phép đo quãng đường ngoài.",07_odometry/protocol.md
+M04,PENDING,LiDAR,"M09, M12, vật chuẩn",MEASURED_LIMITED,"D04 kiểm ba hướng tĩnh sau đổi inverted. Chưa kiểm động, bias hoặc chuẩn mét. Không dùng làm phân phối DR.",04_lidar/
+M05,PENDING,Độ chính xác định vị,"M04, M06, M09, M12",INCONCLUSIVE,Thiếu pose ngoài và bản đồ có provenance cùng profile.,12_final_report/ROOT_CAUSE_MATRIX.csv
+M06,PENDING,Đáp ứng bánh và độ trượt,"M08, M07, M11, M09 và dấu",BLOCKED,"Thiếu tải, tachometer, raw tick và pose thân đồng bộ.",05_encoder/oracle.txt
+M07,PENDING,Watchdog và safe stop,"M08, firmware và fixture xác định",BLOCKED,"Profile source tắt expiry, không có xác nhận firmware.",03_safety/derived_config.h
+M08,PENDING,Ngắt vật lý độc lập,Sơ đồ và đường năng lượng,INCONCLUSIVE,"Owner cách ly cả hai driver khi thu nền. Chưa đo ngắt hai nhánh, backfeed, thời gian dừng.",03_safety/owner_D01B.json
+M09,PENDING,"Hình học, cảm biến và khối lượng",Datum và tải xác định,INCONCLUSIVE,Manifest và CAD khác track. Chưa đo robot và datum.,01_inventory/manifest_digest.txt
+M10,PENDING,"Tải, pin, sàn và nhiệt","BOM, rating, M08, M07, đo điện",INCONCLUSIVE,"Có nhiệt Pi trong lúc kiểm kê, thiếu điện áp, tải, sàn và nhiệt driver.",01_inventory/pi_update.txt
+M11,PENDING,"Heartbeat, reset, reconnect và restart","M08, clock, fixture, transport",BLOCKED,"Chưa thu boot MCU, epoch, sequence, không thử reset.",01_inventory/elf.txt
+M12,PENDING,TF và căn chỉnh thời gian,"M09, hướng sensor, clock",MEASURED_LIMITED,"Có log TF lịch sử, không có TF đồng thời và drift clock đã đo.",06_imu_tf/

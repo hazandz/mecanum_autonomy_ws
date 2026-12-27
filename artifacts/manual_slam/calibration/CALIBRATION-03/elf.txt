@@ -1,0 +1,34 @@
+stm32_uart_runtime_bench.elf
+    49: 080072f8    32 OBJECT  LOCAL  DEFAULT    3 mecanum_hardware_config_hash
+   276: 20002258    12 OBJECT  LOCAL  DEFAULT   10 watchdog
+   297: 00000000     0 FILE    LOCAL  DEFAULT  ABS command_watchdog.c
+   696: 08002c91    24 FUNC    GLOBAL DEFAULT    2 command_watchdog_accept
+   730: 08002c89     8 FUNC    GLOBAL DEFAULT    2 command_watchdog_disarm
+   800: 08002c7d    12 FUNC    GLOBAL DEFAULT    2 command_watchdog_init
+   803: 08002ca9    26 FUNC    GLOBAL DEFAULT    2 command_watchdog_expired
+   822: 08003ec5   324 FUNC    GLOBAL DEFAULT    2 HAL_TIM_Encoder_Init
+   832: 080005ed   772 FUNC    GLOBAL DEFAULT    2 main
+   904: 08002841    42 FUNC    GLOBAL DEFAULT    2 control_safety_session_handle_watchdog_expired
+12: 80005f8:	f7ff ffaa 	bl	8000550 <SystemClock_Config>
+91: 80006cc:	f003 fef2 	bl	80044b4 <HAL_TIMEx_MasterConfigSynchronization>
+119: 8000714:	f003 fece 	bl	80044b4 <HAL_TIMEx_MasterConfigSynchronization>
+141: 8000750:	f003 feb0 	bl	80044b4 <HAL_TIMEx_MasterConfigSynchronization>
+152: 800076a:	f003 fd0d 	bl	8004188 <HAL_TIM_PWM_ConfigChannel>
+158: 8000778:	f003 fd06 	bl	8004188 <HAL_TIM_PWM_ConfigChannel>
+164: 8000786:	f003 fcff 	bl	8004188 <HAL_TIM_PWM_ConfigChannel>
+170: 8000794:	f003 fcf8 	bl	8004188 <HAL_TIM_PWM_ConfigChannel>
+204: 80007ec:	f003 fe62 	bl	80044b4 <HAL_TIMEx_MasterConfigSynchronization>
+232: 8000834:	f003 fe3e 	bl	80044b4 <HAL_TIMEx_MasterConfigSynchronization>
+stm32_uart_runtime.elf
+    54: 0800c0a4    32 OBJECT  LOCAL  DEFAULT    3 mecanum_hardware_config_hash
+   399: 20001a60    12 OBJECT  LOCAL  DEFAULT   10 watchdog
+   420: 08005199    80 FUNC    LOCAL  DEFAULT    2 watchdog_expiry_check
+   437: 00000000     0 FILE    LOCAL  DEFAULT  ABS command_watchdog.c
+   951: 0800566b    70 FUNC    GLOBAL DEFAULT    2 command_watchdog_accept
+   986: 0800564b    32 FUNC    GLOBAL DEFAULT    2 command_watchdog_disarm
+  1072: 08005621    42 FUNC    GLOBAL DEFAULT    2 command_watchdog_init
+  1075: 080056b1    64 FUNC    GLOBAL DEFAULT    2 command_watchdog_expired
+  1096: 08007149   332 FUNC    GLOBAL DEFAULT    2 HAL_TIM_Encoder_Init
+  1110: 08000d49   184 FUNC    GLOBAL DEFAULT    2 main
+  1192: 08005027    64 FUNC    GLOBAL DEFAULT    2 control_safety_session_handle_watchdog_expired
+11: 8000d50:	f000 f856 	bl	8000e00 <SystemClock_Config>

@@ -1,0 +1,132 @@
+{
+  "SOURCE_CONFIGURATION": {
+    "branch": "slam-real-manual-test",
+    "head": "148fe4c4d812ee05670a15e2ed89348f5d3a86e5",
+    "dirty": "status_before",
+    "source_install_comparison": "matrix.csv",
+    "manual_audit": "cec44a66697b6370cd3b2d720f68924b9058699e",
+    "s2r": "72d70fbe028f07beb6f500abf0c41e4b0e34aea5",
+    "driver": "4ef70d3f32a85704ade0be54b214f3763b1ab3e8",
+    "sdk": "e008f32ed7477c6351b49e2215f8fc5a797b8959"
+  },
+  "INSTALLED_CONFIGURATION": {
+    "backup": "02_backup/original_hashes.sha256",
+    "pi_git": null,
+    "manifest_file": "d5dd706cb74c55a52b91f064d57edcdee83c026c1a6809a21c0cf0e263d92a3e",
+    "hardware_config_hash": "f8b8c4f6037be045df431b7dc0f42ccae9ce3d3d2ed671fe655ddc8fc0a3c8ce",
+    "ELF_hashes_embedded": [
+      "c0e4941d638366d1011bc451aa52d20e77591015bcae5c870dcb359dae3b028d",
+      "c0e4941d638366d1011bc451aa52d20e77591015bcae5c870dcb359dae3b028d"
+    ],
+    "generated_reconstruction": "03_safety/derived_config.h",
+    "mcu_firmware": null,
+    "mcu_boot": null,
+    "reset_epoch": null,
+    "telemetry_sequence": null,
+    "x3_after": {
+      "path": "/home/hazan/ydlidar_ros2_ws/config/x3_real.yaml",
+      "sha256": "06f7b763877ea6a9ea497f59a4304da68677ca4d551d8d734ee32c088f46d46a",
+      "readback_verified": true,
+      "restarted": false
+    }
+  },
+  "HISTORICAL_RUNTIME": {
+    "start": "2026-12-27T19:50:25+07:00",
+    "params": "02_backup/params/tmp",
+    "logs": "02_backup/pi/home/hazan/.ros/log",
+    "full_config_verified": false,
+    "relay_domain": 0,
+    "discovery": "LOCALHOST",
+    "static_base_to_lidar_xyz_m": [
+      -0.031765,
+      0,
+      0.14
+    ],
+    "static_base_to_lidar_xyzw": [
+      0,
+      0,
+      0,
+      1
+    ],
+    "static_imu_xyz_rpy": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "ACTIVE_RUNTIME_CONFIGURATION": {
+    "D01B": {
+      "state": "ENDED",
+      "domain": 0,
+      "discovery": "LOCALHOST",
+      "rmw": "rmw_cyclonedds_cpp",
+      "GZ_PARTITION": null,
+      "params_sha256": [
+        "ec3a91fdf903d3f86641bf042be72d99a900a03a4198786e42b9c05625cbde22",
+        "a248df8d679c2e4a279da4a10af7c5a8490c2f3f05aadddd26e3e52c846c8d06"
+      ],
+      "driver_sha256": "8429fe34ce1bd947cbb77869410d18349bb74a4189951917554523d16f657d76",
+      "graph": "04_lidar/bg_raw/end.json",
+      "cmd": "04_lidar/bg.sh",
+      "firmware_session": null,
+      "tf": null
+    },
+    "D02": {
+      "state": "ENDED",
+      "domain": 0,
+      "rmw": "rmw_cyclonedds_cpp",
+      "discovery": "LOCALHOST",
+      "GZ_PARTITION": null,
+      "params_sha256": "ec3a91fdf903d3f86641bf042be72d99a900a03a4198786e42b9c05625cbde22",
+      "driver_sha256": "8429fe34ce1bd947cbb77869410d18349bb74a4189951917554523d16f657d76",
+      "graph": "04_lidar/d02_raw/end.json",
+      "firmware_session": null,
+      "tf": null
+    },
+    "D03": {
+      "state": "ENDED",
+      "domain": 0,
+      "rmw": "rmw_cyclonedds_cpp",
+      "discovery": "LOCALHOST",
+      "GZ_PARTITION": null,
+      "params_sha256": "ec3a91fdf903d3f86641bf042be72d99a900a03a4198786e42b9c05625cbde22",
+      "driver_sha256": "8429fe34ce1bd947cbb77869410d18349bb74a4189951917554523d16f657d76",
+      "graph": "04_lidar/d03_raw/graph210.json",
+      "firmware_session": null,
+      "tf": null
+    },
+    "D04": {
+      "state": "ENDED",
+      "domain": 0,
+      "rmw": "rmw_cyclonedds_cpp",
+      "discovery": "LOCALHOST",
+      "GZ_PARTITION": null,
+      "params_sha256": "06f7b763877ea6a9ea497f59a4304da68677ca4d551d8d734ee32c088f46d46a",
+      "driver_sha256": "8429fe34ce1bd947cbb77869410d18349bb74a4189951917554523d16f657d76",
+      "graph": "04_lidar/d04_raw/graph210.json",
+      "firmware_session": null,
+      "tf": null
+    }
+  },
+  "PHYSICAL_MEASUREMENT": {
+    "D01B": "04_lidar/metrics_bg/summary.json",
+    "external_targets": null,
+    "geometry": null,
+    "power_isolation": "Owner xác nhận, không đo điện",
+    "D02": {
+      "targets": "Chưa kịp đặt vật",
+      "data": "04_lidar/d02_raw/bag"
+    },
+    "D03": {
+      "targets": "Sau đo Owner báo trước cặp khoảng 44 cm, trái bìa khoảng 40 cm, xe đứng yên. Khác dự kiến.",
+      "data": "04_lidar/d03_raw/bag"
+    },
+    "D04": {
+      "data": "04_lidar/d04_events/independent.log",
+      "targets": "Ba vật theo Owner, không chuẩn mét."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+# Đối chứng chiều góc X3
+
+D03 không thỏa dải khoảng cách đã chốt. Phân tích khám phá sau khi trừ nền D02 và đối chiếu mô tả vật thực có bằng chứng ủng hộ trục Y bị đảo ngay ở LaserScan trên Pi. Tấm bìa trái khoảng 40 cm tương ứng bề mặt dài ở −Y và cặp trước khoảng 44 cm tương ứng bề mặt ngắn phía +X. Không lấy hai khoảng ước lượng này làm chuẩn bias. Cần kiểm tra bằng vật phải độc lập.
+
+Bản sao tham chiếu 02_backup/pi/home/hazan/ydlidar_ros2_ws/config/x3_real.yaml SHA-256 ec3a91fdf903d3f86641bf042be72d99a900a03a4198786e42b9c05625cbde22. Bản 08_calibration_candidate/x3_inverted_only.yaml SHA-256 06f7b763877ea6a9ea497f59a4304da68677ca4d551d8d734ee32c088f46d46a. Chỉ đổi inverted false thành true. Xem inverted_only.patch. Không kết hợp với thay đổi fixed_resolution. Kiểm YAML đúng một khóa, SDK đổi θ thành 2π−θ trước chuẩn hóa, không cộng π. Tác động đến hướng vật cản, vùng quan sát, khả năng matching và thứ tự thời gian. Không đưa vào đường Safety, SLAM hoặc PPO khi chưa duyệt và kiểm chứng riêng. Không thay hash MCU. Chỉ dùng bản tạm trong thư mục evidence Pi sau duyệt D04. Dừng driver và đối chiếu SHA bản gốc khi kết thúc, không tự ghi đè bản cài.

@@ -1,0 +1,146 @@
+[
+  {
+    "trial": "F02",
+    "consumed": "2026-12-27T20:53:28.577385+07:00",
+    "approval_sha256": "b2bdb528e24b9b73c0ddd4d6230cb4f6d25f379a09df7b76af3c89b9da233ef0",
+    "packet_sha256": "509dbcd1bbcca2fca646f3f1ff9092946e4d7435b7d35acbd00a32484b3abcc4",
+    "packet": {
+      "trial": "F02",
+      "capacity": 1,
+      "command": "python3 -B tools/once.py F02 <sha256>",
+      "shell": "tools/f02.sh",
+      "program": "tools/f02.py",
+      "timeout": 325,
+      "pins": {
+        "tools/once.py": "253a90bde99fe40f54fdc5da955a1f0a135e60223268a712bf135e51a5cc6254",
+        "tools/f02.sh": "36f0b45305367ac17e9b6a838a6354648e6670b43548866940bb61fde711c0d6",
+        "tools/f02.py": "6fbf92062aff596e2bb5824dac9e169caec248400b41cb831a0102eb9582904f"
+      },
+      "scope": "Pi /dev/ttyAMA0 exclusive 115200 8N1, duy nhất run_bench cài sẵn 913394b0… kiểm A1 một giây sau xác nhận boot chưa CONFIG. Tối đa một CONFIG_REQUEST seq 1 epoch 2026122703 digest f8b8c4f6037be045df431b7dc0f42ccae9ce3d3d2ed671fe655ddc8fc0a3c8ce, không ROS. 290 giây, timeout 300+6. Sau khi kết thúc MCU có thể còn phát, không tự mở lại.",
+      "guard": "O_EXCL trên laptop, mkdir riêng trên Pi, flock, không chạy lại",
+      "criteria": "Chấp nhận đúng status và hash, telemetry liên tục, cùng boot/epoch, 100 mẫu tĩnh, không fault/command. Tách từng kênh bằng khoảng nghỉ 2 s trở lên, 5 vòng có đánh dấu, FL FR RL RR, mỗi bánh thuận rồi ngược, mục tiêu 3 cặp. Cần xác nhận số vòng. Không nội suy nếu thiếu.",
+      "abort": "Dừng nếu bất thường, mất cách ly, sai hash, nguồn dữ liệu xung đột, lỗi thời gian, thiết bị, dung lượng, truyền tin hoặc giới hạn. Giữ raw. Không phát COMMAND, không rearm, không bật động lực. Owner cạnh xe, xác nhận trước khi ghi. Mất SSH coi lượt không hợp lệ, timeout tại Pi độc lập."
+    },
+    "isolated_both_owner_confirmed": true
+  },
+  {
+    "trial": "F04a",
+    "consumed": "2026-12-27T20:54:27.798761+07:00",
+    "approval_sha256": "c7a839389ed6f406d7d0e253b94dacc379c876b772ea1aa882f04aabcbc9847b",
+    "packet_sha256": "68e5b66e50d92c4e23ca90b4c33b7a6f6870af9e5380f91c426b6b41152c3a6f",
+    "packet": {
+      "trial": "F04a",
+      "capacity": 1,
+      "command": "python3 -B tools/once.py F04a <sha256>",
+      "shell": "tools/F04a.sh",
+      "program": "tools/f04.py",
+      "timeout": 145,
+      "pins": {
+        "tools/once.py": "253a90bde99fe40f54fdc5da955a1f0a135e60223268a712bf135e51a5cc6254",
+        "tools/F04a.sh": "50f45c935b2a86b509da8ca3e12a22044c0efb396cc2391414ba73d036d801f0",
+        "tools/f04.py": "7063890b9539299cf919b743cf3b6db54811a6f2d80a3a057002c0612b9b85af"
+      },
+      "scope": "Chỉ BNO055 0.5.0 trên Pi, I2C 1/0x29, YAML a248df8d679c2e4a279da4a10af7c5a8490c2f3f05aadddd26e3e52c846c8d06. CDR imu_raw, imu, calib_status. ROS 0 Cyclone localhost. Không mở UART, X3, EKF. Xoay tay 90 độ theo mốc ngoài. Tối đa 95 s, 24 MiB, SIGINT rồi chụp stack nếu còn sống, có thể TERM/KILL.",
+      "guard": "O_EXCL trên laptop, mkdir riêng trên Pi, flock, không chạy lại",
+      "criteria": "150 mẫu tĩnh. Chuyển động >0,075 rad/s trên trục bất kỳ hơn 10 mẫu, dừng 4 s, có status. Ghi trước khi quay, kiểm từng lượt, từ chối mốc mơ hồ hoặc gap ≥1s, stamp lỗi, mất DDS báo, frame sai. Đánh giá dấu và sai số theo xác nhận Owner. Không tự nghiệm thu.",
+      "abort": "Dừng nếu bất thường, mất cách ly, sai hash, nguồn dữ liệu xung đột, lỗi thời gian, thiết bị, dung lượng, truyền tin hoặc giới hạn. Giữ raw. Không phát COMMAND, không rearm, không bật động lực. Owner cạnh xe, xác nhận trước khi ghi. Mất SSH coi lượt không hợp lệ, timeout tại Pi độc lập."
+    },
+    "isolated_both_owner_confirmed": true
+  },
+  {
+    "trial": "F04b",
+    "consumed": "2026-12-27T20:56:15.424628+07:00",
+    "approval_sha256": "c6857c1d79aefdaa7f98032f8ccad888075056bb7dbef2e7e29cdd6363dc3e5e",
+    "packet_sha256": "5d6277287b02b619d11c2d682b6f3453da1d6bfa9a86e95a4867663b60abe091",
+    "packet": {
+      "trial": "F04b",
+      "capacity": 1,
+      "command": "python3 -B tools/once.py F04b <sha256>",
+      "shell": "tools/F04b.sh",
+      "program": "tools/f04.py",
+      "timeout": 145,
+      "pins": {
+        "tools/once.py": "253a90bde99fe40f54fdc5da955a1f0a135e60223268a712bf135e51a5cc6254",
+        "tools/F04b.sh": "36aae99fc899faadf5957328f47aac757fd6d98d0299d4b55f99084fef313bed",
+        "tools/f04.py": "7063890b9539299cf919b743cf3b6db54811a6f2d80a3a057002c0612b9b85af"
+      },
+      "scope": "Chỉ BNO055 0.5.0 trên Pi, I2C 1/0x29, YAML a248df8d679c2e4a279da4a10af7c5a8490c2f3f05aadddd26e3e52c846c8d06. CDR imu_raw, imu, calib_status. ROS 0 Cyclone localhost. Không mở UART, X3, EKF. Xoay tay -90 độ theo mốc ngoài. Tối đa 95 s, 24 MiB, SIGINT rồi chụp stack nếu còn sống, có thể TERM/KILL.",
+      "guard": "O_EXCL trên laptop, mkdir riêng trên Pi, flock, không chạy lại",
+      "criteria": "150 mẫu tĩnh. Chuyển động >0,075 rad/s trên trục bất kỳ hơn 10 mẫu, dừng 4 s, có status. Ghi trước khi quay, kiểm từng lượt, từ chối mốc mơ hồ hoặc gap ≥1s, stamp lỗi, mất DDS báo, frame sai. Đánh giá dấu và sai số theo xác nhận Owner. Không tự nghiệm thu.",
+      "abort": "Dừng nếu bất thường, mất cách ly, sai hash, nguồn dữ liệu xung đột, lỗi thời gian, thiết bị, dung lượng, truyền tin hoặc giới hạn. Giữ raw. Không phát COMMAND, không rearm, không bật động lực. Owner cạnh xe, xác nhận trước khi ghi. Mất SSH coi lượt không hợp lệ, timeout tại Pi độc lập."
+    },
+    "isolated_both_owner_confirmed": true
+  },
+  {
+    "trial": "F04c",
+    "consumed": "2026-12-27T20:57:43.709969+07:00",
+    "approval_sha256": "92ad8634a103caf3cba85a9bbe3674ac47074f3a9af37162cb6c2f1fcc1acb4a",
+    "packet_sha256": "7d32c21f1871abd1b537817a0a80e7b049a2543270fb73f5ed0501dc7a64283b",
+    "packet": {
+      "trial": "F04c",
+      "capacity": 1,
+      "command": "python3 -B tools/once.py F04c <sha256>",
+      "shell": "tools/F04c.sh",
+      "program": "tools/f04.py",
+      "timeout": 145,
+      "pins": {
+        "tools/once.py": "253a90bde99fe40f54fdc5da955a1f0a135e60223268a712bf135e51a5cc6254",
+        "tools/F04c.sh": "0aed2ff442c17649ca3d71e4e5fd960779fbbdc058dc49878ee26f3f80f9ec34",
+        "tools/f04.py": "7063890b9539299cf919b743cf3b6db54811a6f2d80a3a057002c0612b9b85af"
+      },
+      "scope": "Chỉ BNO055 0.5.0 trên Pi, I2C 1/0x29, YAML a248df8d679c2e4a279da4a10af7c5a8490c2f3f05aadddd26e3e52c846c8d06. CDR imu_raw, imu, calib_status. ROS 0 Cyclone localhost. Không mở UART, X3, EKF. Xoay tay 180 độ theo mốc ngoài. Tối đa 95 s, 24 MiB, SIGINT rồi chụp stack nếu còn sống, có thể TERM/KILL.",
+      "guard": "O_EXCL trên laptop, mkdir riêng trên Pi, flock, không chạy lại",
+      "criteria": "150 mẫu tĩnh. Chuyển động >0,075 rad/s trên trục bất kỳ hơn 10 mẫu, dừng 4 s, có status. Ghi trước khi quay, kiểm từng lượt, từ chối mốc mơ hồ hoặc gap ≥1s, stamp lỗi, mất DDS báo, frame sai. Đánh giá dấu và sai số theo xác nhận Owner. Không tự nghiệm thu.",
+      "abort": "Dừng nếu bất thường, mất cách ly, sai hash, nguồn dữ liệu xung đột, lỗi thời gian, thiết bị, dung lượng, truyền tin hoặc giới hạn. Giữ raw. Không phát COMMAND, không rearm, không bật động lực. Owner cạnh xe, xác nhận trước khi ghi. Mất SSH coi lượt không hợp lệ, timeout tại Pi độc lập."
+    },
+    "isolated_both_owner_confirmed": true
+  },
+  {
+    "trial": "F04d",
+    "consumed": "2026-12-27T21:01:00.815655+07:00",
+    "approval_sha256": "fa5d23ad87ad16f0efdea04f1c505082886c187c4fe6e6d86603bac8b58ecb15",
+    "packet_sha256": "8154825721a0c99eb0f1cc89bc3898af481e4553c0a193d3463f16622c1bcd78",
+    "packet": {
+      "trial": "F04d",
+      "capacity": 1,
+      "command": "python3 -B tools/once.py F04d <sha256>",
+      "shell": "tools/F04d.sh",
+      "program": "tools/f04.py",
+      "timeout": 145,
+      "pins": {
+        "tools/once.py": "253a90bde99fe40f54fdc5da955a1f0a135e60223268a712bf135e51a5cc6254",
+        "tools/F04d.sh": "2ec9ca8b05dfe83bcfbe160013c308dad211745f448d6ad752d6d103c451caad",
+        "tools/f04.py": "7063890b9539299cf919b743cf3b6db54811a6f2d80a3a057002c0612b9b85af"
+      },
+      "scope": "Chỉ BNO055 0.5.0 trên Pi, I2C 1/0x29, YAML a248df8d679c2e4a279da4a10af7c5a8490c2f3f05aadddd26e3e52c846c8d06. CDR imu_raw, imu, calib_status. ROS 0 Cyclone localhost. Không mở UART, X3, EKF. Xoay tay -180 độ theo mốc ngoài. Tối đa 95 s, 24 MiB, SIGINT rồi chụp stack nếu còn sống, có thể TERM/KILL.",
+      "guard": "O_EXCL trên laptop, mkdir riêng trên Pi, flock, không chạy lại",
+      "criteria": "150 mẫu tĩnh. Chuyển động >0,075 rad/s trên trục bất kỳ hơn 10 mẫu, dừng 4 s, có status. Ghi trước khi quay, kiểm từng lượt, từ chối mốc mơ hồ hoặc gap ≥1s, stamp lỗi, mất DDS báo, frame sai. Đánh giá dấu và sai số theo xác nhận Owner. Không tự nghiệm thu.",
+      "abort": "Dừng nếu bất thường, mất cách ly, sai hash, nguồn dữ liệu xung đột, lỗi thời gian, thiết bị, dung lượng, truyền tin hoặc giới hạn. Giữ raw. Không phát COMMAND, không rearm, không bật động lực. Owner cạnh xe, xác nhận trước khi ghi. Mất SSH coi lượt không hợp lệ, timeout tại Pi độc lập."
+    },
+    "isolated_both_owner_confirmed": true
+  },
+  {
+    "trial": "F04e",
+    "consumed": "2026-12-27T21:03:40.630390+07:00",
+    "approval_sha256": "86522563291c182b90c9f3e2bfa108f3f3067cbe4e366e74a985df8281dd9383",
+    "packet_sha256": "eb013a1091535ec6d0366a0b220e927b208f8da27fdf651ebaf60eb033140c5e",
+    "packet": {
+      "trial": "F04e",
+      "capacity": 1,
+      "command": "python3 -B tools/once.py F04e <sha256>",
+      "shell": "tools/F04e.sh",
+      "program": "tools/f04.py",
+      "timeout": 145,
+      "pins": {
+        "tools/once.py": "253a90bde99fe40f54fdc5da955a1f0a135e60223268a712bf135e51a5cc6254",
+        "tools/F04e.sh": "73d5773513bf6bfd160ce546fb7ed08439b0a531fa1528e76d220c1080afeec1",
+        "tools/f04.py": "7063890b9539299cf919b743cf3b6db54811a6f2d80a3a057002c0612b9b85af"
+      },
+      "scope": "Chỉ BNO055 0.5.0 trên Pi, I2C 1/0x29, YAML a248df8d679c2e4a279da4a10af7c5a8490c2f3f05aadddd26e3e52c846c8d06. CDR imu_raw, imu, calib_status. ROS 0 Cyclone localhost. Không mở UART, X3, EKF. Xoay tay 360 độ theo mốc ngoài. Tối đa 95 s, 24 MiB, SIGINT rồi chụp stack nếu còn sống, có thể TERM/KILL.",
+      "guard": "O_EXCL trên laptop, mkdir riêng trên Pi, flock, không chạy lại",
+      "criteria": "150 mẫu tĩnh. Chuyển động >0,075 rad/s trên trục bất kỳ hơn 10 mẫu, dừng 4 s, có status. Ghi trước khi quay, kiểm từng lượt, từ chối mốc mơ hồ hoặc gap ≥1s, stamp lỗi, mất DDS báo, frame sai. Đánh giá dấu và sai số theo xác nhận Owner. Không tự nghiệm thu.",
+      "abort": "Dừng nếu bất thường, mất cách ly, sai hash, nguồn dữ liệu xung đột, lỗi thời gian, thiết bị, dung lượng, truyền tin hoặc giới hạn. Giữ raw. Không phát COMMAND, không rearm, không bật động lực. Owner cạnh xe, xác nhận trước khi ghi. Mất SSH coi lượt không hợp lệ, timeout tại Pi độc lập."
+    },
+    "isolated_both_owner_confirmed": true
+  }
+]

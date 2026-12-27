@@ -1,0 +1,18 @@
+{
+  "status": "MEASURED_LIMITED",
+  "fit_samples": 0,
+  "validation_samples": 0,
+  "changes": [
+    {
+      "path": "~/ydlidar_ros2_ws/config/x3_real.yaml",
+      "key": "inverted",
+      "old": false,
+      "new": true,
+      "owner_approved": true,
+      "applied": true,
+      "verified_trial": "D04",
+      "restarted": false
+    }
+  ],
+  "reason": "Kiểm tra hướng tĩnh. Không fit thông số liên tục. Không đổi geometry, CPR, EKF, SLAM, TF, giới hạn hay fixed_resolution."
+}

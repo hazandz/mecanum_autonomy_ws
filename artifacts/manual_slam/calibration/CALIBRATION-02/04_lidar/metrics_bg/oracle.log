@@ -1,0 +1,22 @@
+Counter({'/bno055/imu': 6016, '/scan': 1389, '/bno055/calib_status': 12})
+invalid 13474 first/last 0 1362
+deg -1.41303476560766 gyro mean -0.00020814864066193853 std 0.00534844144923895
+calib Counter({'{"sys": 0, "gyro": 3, "accel": 0, "mag": 0}': 12})
+/bno055/imu seq None 6016 min median p95 p99 max ms: callback-rmw_rx,rmw_rx-source,callback-source [[0.014556   0.180782   0.20056   ]
+ [0.0252575  0.231716   0.257235  ]
+ [0.0363065  0.37899975 0.413367  ]
+ [0.0849694  1.5175841  1.5969883 ]
+ [0.491235   3.774962   3.798426  ]]
+/scan seq None 1389 min median p95 p99 max ms: callback-rmw_rx,rmw_rx-source,callback-source [[0.019686   0.206116   0.230543  ]
+ [0.028501   0.255557   0.284819  ]
+ [0.0443872  0.8029414  0.8308538 ]
+ [0.07400688 2.30010148 2.43558208]
+ [0.38462    4.67191    4.719892  ]]
+/bno055/calib_status seq None 12 min median p95 p99 max ms: callback-rmw_rx,rmw_rx-source,callback-source [[0.01626    0.193301   0.211875  ]
+ [0.0214065  0.2684925  0.2886035 ]
+ [0.0295744  0.9676814  0.99475165]
+ [0.03535248 1.03066828 1.06551993]
+ [0.036797   1.046415   1.083212  ]]
+count SDK ước tính theo dt Counter({343: 883, 344: 303, 342: 190, 345: 2, 341: 1})
+ms (N-1)dt - scan_time [1.00010503 1.49994326 1.75175801 1.76621275 2.00309578]
+endpoint rad -3.725290298461914e-08 columns {'id': '1388', 'wall_ns': '1798377426089005374', 'steady_ns': '2120794572941', 'header_ns': '1798377426002892000', 'frame': 'lidar_frame', 'n': '350', 'angle_min': '-3.1415927410125732', 'angle_max': '3.1415927410125732', 'angle_increment': '0.018003396689891815', 'time_increment': '0.0002500845293980092', 'scan_time': '0.08577899634838104', 'range_min': '0.10000000149011612', 'range_max': '8.0', 'n_intensities': '350', 'zero': '9', 'nan': '0', 'inf': '0', 'invalid': '9', 'last_minus_max': '-3.725290298461914e-08'}

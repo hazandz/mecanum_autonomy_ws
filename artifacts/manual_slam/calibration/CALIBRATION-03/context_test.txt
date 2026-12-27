@@ -1,0 +1,4 @@
+shutdown True True 1
+try_shutdown True True 1
+shutdown False False 0
+try_shutdown False True 0

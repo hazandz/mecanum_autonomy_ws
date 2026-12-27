@@ -1,0 +1,52 @@
+{
+  "a1_observation": "not_started",
+  "boot_id": null,
+  "config_status": null,
+  "counter_observations": [],
+  "epoch": null,
+  "error": {
+    "code": "preconfig_telemetry_received",
+    "detail": "TELEMETRY arrived before this invocation sent CONFIG_REQUEST",
+    "phase": "a1_preconfig_observation"
+  },
+  "finished_at_utc": "2026-12-27T13:53:30.640890+00:00",
+  "hardware_config_hash": "f8b8c4f6037be045df431b7dc0f42ccae9ce3d3d2ed671fe655ddc8fc0a3c8ce",
+  "invocation": {
+    "a1_precondition_owner_confirmed": true,
+    "a1_window_seconds": 1.0,
+    "config_sequence": 1,
+    "duration_seconds": 290.0,
+    "hardware_manifest": "/home/hazan/slam_manual_ws/hardware_manifest_watchdog_bench.yaml",
+    "reset_epoch": 2026122703,
+    "serial_device": "/dev/ttyAMA0"
+  },
+  "limitations": [
+    "No wheel signs are inferred; raw cumulative counters only.",
+    "A1 is interpretable only if the owner-confirmed just-booted/no-prior-CONFIG precondition is true.",
+    "No COMMAND, ROS, motor, or odometry operation is performed."
+  ],
+  "manifest_sha256": "d5dd706cb74c55a52b91f064d57edcdee83c026c1a6809a21c0cf0e263d92a3e",
+  "result": "failed",
+  "rx_counts": {
+    "bytes": 73,
+    "complete_frames": 1,
+    "telemetry": 0,
+    "trailing_partial_bytes": 0,
+    "valid_frames": 1
+  },
+  "schema_version": "wp07_u6_config_only_bench/v1",
+  "source_fingerprint": {
+    "git_commit": null,
+    "harness_path": "/home/hazan/slam_manual_ws/ros2_ws/install/mecanum_base_bridge/lib/python3.12/site-packages/mecanum_base_bridge/uart_config_only_bench.py",
+    "harness_sha256": "913394b08b71ff6a28a8165d31a82fa0df7474b8568683d681e73882accc8be3"
+  },
+  "started_at_utc": "2026-12-27T13:53:30.591484+00:00",
+  "termination_reason": "preconfig_telemetry_received",
+  "tx_counts": {
+    "command": 0,
+    "config_request": 0,
+    "config_request_attempts": 0,
+    "write_attempts": 0,
+    "write_successes": 0
+  }
+}

@@ -1,0 +1,176 @@
+-- The C compiler identification is GNU 13.3.0
+-- The ASM compiler identification is GNU
+-- Found assembler: /usr/bin/cc
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Performing Test U3_HAS_SANITIZERS
+-- Performing Test U3_HAS_SANITIZERS - Success
+-- Found Python3: /usr/bin/python3 (found version "3.12.3") found components: Interpreter
+-- Configuring done (0.6s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/hazan/hardware_slam_evidence/HW-SLAM-CAL-02-20261227-200054/05_encoder/host
+[  2%] Building C object CMakeFiles/test_control_safety_session.dir/Test/test_control_safety_session.c.o
+[  4%] Building C object CMakeFiles/test_communication_codec.dir/Test/test_communication_codec.c.o
+[  6%] Building C object CMakeFiles/test_communication_codec.dir/Core/Src/communication.c.o
+[  8%] Building C object CMakeFiles/test_control_safety_session.dir/Core/Src/control_safety_session.c.o
+[ 10%] Building C object CMakeFiles/test_control_safety_session.dir/Core/Src/communication.c.o
+[ 13%] Linking C executable test_communication_codec
+[ 15%] Linking C executable test_control_safety_session
+[ 15%] Built target test_communication_codec
+[ 17%] Building C object CMakeFiles/test_watchdog.dir/Test/test_watchdog.c.o
+[ 19%] Building C object CMakeFiles/test_watchdog.dir/Core/Src/command_watchdog.c.o
+[ 19%] Built target test_control_safety_session
+[ 21%] Building C object CMakeFiles/test_slam_manual_profile.dir/Test/test_slam_manual_profile.c.o
+[ 23%] Linking C executable test_watchdog
+[ 26%] Building C object CMakeFiles/test_slam_manual_profile.dir/Core/Src/slam_manual_slam_profile.c.o
+[ 26%] Built target test_watchdog
+[ 28%] Building C object CMakeFiles/test_slam_pid4_guard.dir/Test/test_slam_pid4_guard.c.o
+[ 30%] Building C object CMakeFiles/test_slam_manual_profile.dir/Core/Src/pid_controller.c.o
+[ 32%] Building C object CMakeFiles/test_slam_pid4_guard.dir/Core/Src/slam_pid4_guard.c.o
+[ 34%] Building C object CMakeFiles/test_slam_manual_profile.dir/Core/Src/slam_pid4_guard.c.o
+[ 39%] Linking C executable test_slam_pid4_guard
+[ 39%] Linking C executable test_slam_manual_profile
+[ 39%] Built target test_slam_manual_profile
+[ 39%] Built target test_slam_pid4_guard
+[ 41%] Building C object CMakeFiles/test_boot_id.dir/Test/test_boot_id.c.o
+[ 43%] Building C object CMakeFiles/test_slam_bench_motor_runtime.dir/Test/test_slam_bench_motor_runtime.c.o
+[ 45%] Building C object CMakeFiles/test_boot_id.dir/Core/Src/boot_id.c.o
+[ 47%] Building C object CMakeFiles/test_slam_bench_motor_runtime.dir/Core/Src/slam_bench_motor_runtime.c.o
+[ 50%] Linking C executable test_boot_id
+[ 50%] Built target test_boot_id
+[ 52%] Building C object CMakeFiles/test_encoder.dir/Test/test_encoder.c.o
+[ 54%] Building C object CMakeFiles/test_slam_bench_motor_runtime.dir/Core/Src/slam_manual_slam_profile.c.o
+[ 56%] Building C object CMakeFiles/test_slam_bench_motor_runtime.dir/Core/Src/mecanum_kinematics.c.o
+[ 58%] Building C object CMakeFiles/test_encoder.dir/Core/Src/encoder.c.o
+[ 60%] Building C object CMakeFiles/test_slam_bench_motor_runtime.dir/Core/Src/pid_controller.c.o
+[ 63%] Linking C executable test_encoder
+[ 65%] Building C object CMakeFiles/test_slam_bench_motor_runtime.dir/Core/Src/slam_pid4_guard.c.o
+[ 65%] Built target test_encoder
+[ 67%] Building C object CMakeFiles/test_telemetry.dir/Test/test_telemetry.c.o
+[ 69%] Linking C executable test_slam_bench_motor_runtime
+[ 71%] Building C object CMakeFiles/test_telemetry.dir/Core/Src/telemetry.c.o
+[ 71%] Built target test_slam_bench_motor_runtime
+[ 73%] Building C object CMakeFiles/test_telemetry.dir/Test/slam_motor_runtime_host_stub.c.o
+[ 76%] Building C object CMakeFiles/test_communication_runtime.dir/Test/test_communication_runtime.c.o
+[ 78%] Linking C executable test_telemetry
+[ 78%] Built target test_telemetry
+[ 80%] Building C object CMakeFiles/test_communication_runtime.dir/Core/Src/communication_runtime.c.o
+[ 82%] Building C object CMakeFiles/test_communication_runtime.dir/Core/Src/communication.c.o
+[ 84%] Building C object CMakeFiles/test_communication_runtime.dir/Core/Src/control_safety_session.c.o
+[ 86%] Building C object CMakeFiles/test_communication_runtime.dir/Core/Src/control_safety_runtime.c.o
+[ 89%] Building C object CMakeFiles/test_communication_runtime.dir/Test/slam_motor_runtime_host_stub.c.o
+[ 91%] Building C object CMakeFiles/test_communication_runtime.dir/Core/Src/command_watchdog.c.o
+[ 93%] Building C object CMakeFiles/test_communication_runtime.dir/Core/Src/boot_id.c.o
+[ 95%] Building C object CMakeFiles/test_communication_runtime.dir/Core/Src/encoder.c.o
+[ 97%] Building C object CMakeFiles/test_communication_runtime.dir/Core/Src/telemetry.c.o
+[100%] Linking C executable test_communication_runtime
+[100%] Built target test_communication_runtime
+Internal ctest changing into directory: /home/hazan/hardware_slam_evidence/HW-SLAM-CAL-02-20261227-200054/05_encoder/host
+Test project /home/hazan/hardware_slam_evidence/HW-SLAM-CAL-02-20261227-200054/05_encoder/host
+      Start  1: communication_codec
+ 1/39 Test  #1: communication_codec ...................................   Passed    0.02 sec
+      Start  2: control_safety_session
+ 2/39 Test  #2: control_safety_session ................................   Passed    0.01 sec
+      Start  3: watchdog
+ 3/39 Test  #3: watchdog ..............................................   Passed    0.01 sec
+      Start  4: slam_manual_profile_enabled
+ 4/39 Test  #4: slam_manual_profile_enabled ...........................   Passed    0.01 sec
+      Start  5: slam_pid4_guard
+ 5/39 Test  #5: slam_pid4_guard .......................................   Passed    0.01 sec
+      Start  6: slam_bench_motor_runtime
+ 6/39 Test  #6: slam_bench_motor_runtime ..............................   Passed    0.01 sec
+      Start  7: boot_id
+ 7/39 Test  #7: boot_id ...............................................   Passed    0.02 sec
+      Start  8: encoder
+ 8/39 Test  #8: encoder ...............................................   Passed    0.01 sec
+      Start  9: encoder_start_failure
+ 9/39 Test  #9: encoder_start_failure .................................   Passed    0.01 sec
+      Start 10: encoder_int64_overflow
+10/39 Test #10: encoder_int64_overflow ................................   Passed    0.01 sec
+      Start 11: telemetry
+11/39 Test #11: telemetry .............................................   Passed    0.01 sec
+      Start 12: communication_runtime
+12/39 Test #12: communication_runtime .................................   Passed    0.02 sec
+      Start 13: control_safety_runtime
+13/39 Test #13: control_safety_runtime ................................   Passed    0.01 sec
+      Start 14: control_safety_runtime_manual_no_watchdog
+14/39 Test #14: control_safety_runtime_manual_no_watchdog .............   Passed    0.01 sec
+      Start 15: control_safety_runtime_pid4_fault
+15/39 Test #15: control_safety_runtime_pid4_fault .....................   Passed    0.01 sec
+      Start 16: control_safety_runtime_pid4_fault_no_watchdog
+16/39 Test #16: control_safety_runtime_pid4_fault_no_watchdog .........   Passed    0.01 sec
+      Start 17: telemetry_runtime_revision
+17/39 Test #17: telemetry_runtime_revision ............................   Passed    0.01 sec
+      Start 18: telemetry_runtime_config-ticks
+18/39 Test #18: telemetry_runtime_config-ticks ........................   Passed    0.01 sec
+      Start 19: telemetry_runtime_recovery
+19/39 Test #19: telemetry_runtime_recovery ............................   Passed    0.01 sec
+      Start 20: telemetry_runtime_invalid-input
+20/39 Test #20: telemetry_runtime_invalid-input .......................   Passed    0.01 sec
+      Start 21: communication_runtime_rearm-busy
+21/39 Test #21: communication_runtime_rearm-busy ......................   Passed    0.01 sec
+      Start 22: communication_runtime_rearm-error
+22/39 Test #22: communication_runtime_rearm-error .....................   Passed    0.01 sec
+      Start 23: communication_runtime_invalid-size
+23/39 Test #23: communication_runtime_invalid-size ....................   Passed    0.01 sec
+      Start 24: communication_runtime_rx-error-pe
+24/39 Test #24: communication_runtime_rx-error-pe .....................   Passed    0.01 sec
+      Start 25: communication_runtime_rx-error-fe
+25/39 Test #25: communication_runtime_rx-error-fe .....................   Passed    0.01 sec
+      Start 26: communication_runtime_rx-error-ne
+26/39 Test #26: communication_runtime_rx-error-ne .....................   Passed    0.01 sec
+      Start 27: communication_runtime_rx-error-ore
+27/39 Test #27: communication_runtime_rx-error-ore ....................   Passed    0.01 sec
+      Start 28: communication_runtime_tx-timeout
+28/39 Test #28: communication_runtime_tx-timeout ......................   Passed    0.01 sec
+      Start 29: communication_runtime_tx-error
+29/39 Test #29: communication_runtime_tx-error ........................   Passed    0.01 sec
+      Start 30: communication_runtime_tx-full
+30/39 Test #30: communication_runtime_tx-full .........................   Passed    0.01 sec
+      Start 31: communication_runtime_rx-full
+31/39 Test #31: communication_runtime_rx-full .........................   Passed    0.01 sec
+      Start 32: communication_runtime_candidate-full
+32/39 Test #32: communication_runtime_candidate-full ..................   Passed    0.01 sec
+      Start 33: communication_runtime_fault-after-tx-dequeue
+33/39 Test #33: communication_runtime_fault-after-tx-dequeue ..........   Passed    0.01 sec
+      Start 34: communication_runtime_fault-after-candidate-dequeue
+34/39 Test #34: communication_runtime_fault-after-candidate-dequeue ...   Passed    0.01 sec
+      Start 35: communication_runtime_fault-during-tx
+35/39 Test #35: communication_runtime_fault-during-tx .................   Passed    0.01 sec
+      Start 36: communication_runtime_fault-after-status-enqueue
+36/39 Test #36: communication_runtime_fault-after-status-enqueue ......   Passed    0.01 sec
+      Start 37: communication_runtime_fault-after-telemetry-enqueue
+37/39 Test #37: communication_runtime_fault-after-telemetry-enqueue ...   Passed    0.01 sec
+      Start 38: communication_runtime_isr-public-apis
+38/39 Test #38: communication_runtime_isr-public-apis .................   Passed    0.01 sec
+      Start 39: uart_session_interop
+39/39 Test #39: uart_session_interop ..................................***Failed    0.18 sec
+
+==================================== ERRORS ====================================
+_ ERROR collecting mecanum_autonomy_ws_slam_test/firmware_STM32/Test/test_uart_session_interop.py _
+ImportError while importing test module '/home/hazan/mecanum_autonomy_ws_slam_test/firmware_STM32/Test/test_uart_session_interop.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+/home/hazan/mecanum_autonomy_ws_slam_test/firmware_STM32/Test/test_uart_session_interop.py:17: in <module>
+    from mecanum_base_bridge.hardware_config import load_manifest, manifest_digest
+/home/hazan/mecanum_autonomy_ws_slam_test/ros2_ws/src/mecanum_base_bridge/mecanum_base_bridge/hardware_config.py:10: in <module>
+    import rfc8785
+E   ModuleNotFoundError: No module named 'rfc8785'
+=========================== short test summary info ============================
+ERROR ../../../../mecanum_autonomy_ws_slam_test/firmware_STM32/Test/test_uart_session_interop.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.04s
+
+
+97% tests passed, 1 tests failed out of 39
+
+Total Test time (real) =   0.63 sec
+
+The following tests FAILED:
+	 39 - uart_session_interop (Failed)
+Errors while running CTest

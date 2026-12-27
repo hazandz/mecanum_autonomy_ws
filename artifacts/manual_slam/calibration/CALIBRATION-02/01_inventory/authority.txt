@@ -1,0 +1,208 @@
+docs/MECANUM_NAV_DRL_Architecture.docx 1306 432eeac363a595cfcf7e81c4b66054fb674dba140a2ef3cffecd617ab8136204
+14 SLAM Toolbox mapping; AMCL Omni; Nav2 global planning; Nav2 baseline; PPO hybrid local
+16 Raspberry Pi 5 + STM32; wheel odometry -> EKF; hardware watchdog/E-stop
+47 34. Stopping distance và E-stop
+113 Cây TF chính map->odom->base_link->lidar; GT chỉ là topic evaluator
+116 mecanum_base_bridge tạo wheel odometry; chỉ EKF phát odom->base_link
+143 Physical E-stop độc lập Linux/ROS/DDS/Python
+153 mecanum_nav_bringup -> ConfigCompiler -> ResolvedConfig + AgentSpec  -> EKF | SLAM/AMCL | Nav2 Planner | Nav2 baseline controller  -> Trainer | Evaluator | HybridNavigationManager | DeploymentRuntimewheel telemetry -> mecanum_base_bridge -> /wheel/odometry_raw -> EKFmap->odom -> odom->base_link -> base_link->lidar_frameglobal path -> LocalReference -> PPO local controllertyped command sources -> CommandEnvelope -> SafetySupervisor -> /cmd_velphys
+159 ~/mecanum_autonomy_ws/ros2_ws/├── src/│   ├── ROBOT_URDF_final_description/              // Package robot/Gazebo hiện có│   │   ├── package.xml                             ✔│   │   ├── CMakeLists.txt                          ✔│   │   ├── launch/                                 ✔│   │   ├── urdf/                                   ✔│   │   ├── meshes/                                 ✔│   │   ├── worlds/│   │   ├── models/│   │   ├── config/
+219 Hard envelope, collision shield, safe-stop decision
+244 Command envelope, hard limits, shield, stop and E-stop
+345 Safety process độc lập policy/Gym để policy treo không chặn safe stop.
+352 Watchdog/TTL/wall-time recovery deadline
+475 reject snapshot or safe stop
+481 EKF unhealthy and safe stop
+484 reject/safe stop
+499 independent zero timer + MCU watchdog
+505 HYBRID: SAFE_STOP on missing/stale/mismatch/permit=false
+579 StartupQoSProbe đọc endpoint offered/requested policies; mismatch trả lỗi gồm topic, endpoint GID, offered và required QoS. Required train/eval topic fail-fast; deploy chuyển SAFE_STOP.
+587 base_link->sim_lidar; no new odom->base_link publisher in MVP
+588 robot_state_publisher; sim_train odom->base_link authority deferred to reconciliation
+591 map->odom; odom->base_link; base_link->sim_lidar
+595 map->odom; odom->base_link; base_link->sim_lidar
+599 map->odom; odom->base_link; base_link->real_lidar
+632 SAFE_STOP + diagnostic
+635 Startup inhibit / SAFE_STOP
+638 SAFE_STOP
+641 SAFE_STOP + clock fault
+644 SAFE_STOP
+647 Static TF base_link->lidar_frame phải khớp URDF của từng profile và do robot_state_publisher sở hữu duy nhất; deploy_real dùng đúng extrinsic đã đo của YDLIDAR X3.
+689 Timeout train/eval ném SyncTimeout trước khi tạo transition; deployment SafetySensorNode chuyển SAFE_STOP.
+797 min/mean clearance, intervention rate, stop/E-stop count
+840 Policy/Nav2/teleop -> source adapters -> CommandEnvelope ROS messages  -> CommandValidator -> CommandArbiter -> SafetySupervisor  -> FinalTwistPublisher -> /cmd_velhardware E-stop / critical fault > safe stop > allowed source for NavigationMode > zero fallback
+845 hardware E-stop/critical fault
+867 SafetySupervisor là chủ sở hữu hard velocity/acceleration/jerk envelope và final stop. Controller có soft feasibility limits nhưng baseline đầu không chạy Nav2 Velocity Smoother. E-stop/critical fault không bị trì hoãn bởi normal ramp.
+871 Kiểm tra physical/software E-stop và MCU fault latch.
+876 Tính swept footprint/TTC; chọn PASS, LIMIT, SLOW, STOP hoặc E_STOP.
+884 u = [vx, vy, wz]for t in [0, horizon] with validated integration step:    pose_t = integrate_SE2(u, t)    footprint_t = transform(verified_footprint, pose_t)swept_region = union(footprint_t) + uncertainty_inflationTTC = first intersection(swept_region(t), lidar_obstacle_points)TTC <= stop_ttc -> STOP/E_STOPstop_ttc < TTC <= slow_ttc -> continuous scaleotherwise -> pass to normal dynamic limiter
+888 RPLiDAR 2D có blind plane; bumper/MCU/hardware E-stop là lớp bổ sung, không được shield phần mềm thay thế.
+889 34. Stopping distance và physical E-stop
+890 d_stop(direction, speed, payload, surface, battery) =    speed * (latency_p99 + jitter_p99 + sensor_age_bound)  + braking_distance_measured(direction, speed, payload, surface, battery)  + sensor_localization_uncertainty_bound  + engineering_reservephysical E-stop button -> safety relay/MCU -> motor driver enable/power contactor                      # independent of Linux, ROS 2, DDS and Pythonauxiliary contact -> MCU/IO -> Heartbeat/Safety diagno
+893 E-stop/fault latched, manual reset và không auto-resume. Fault injection phải chứng minh motor disable khi OS/DDS/safety node chết.
+960 ValidationError:  code: str  severity: FATAL | SAFE_STOP | WARNING  component: str  expected: object  actual: object  profile: str  remediation: strValidationReport:  passed: bool  errors: tuple[ValidationError, ...]  resolved_config_hash: str
+961 Validator không trả `False` đơn độc. Train/eval required-contract error là fatal; deploy sensor/runtime error sau startup là SAFE_STOP.
+977 latency/jitter/loss/slip/localization/MCU reboot/watchdog/E-stop/stopping distance
+979 Per-commit: unit/schema/short launch smoke. Nightly: Gazebo endurance/fuzz/recovery. Hardware lane: HIL and E-stop fault injection.
+992 No TBD_MEASURED; footprint/stopping envelope VALID; HIL/staged tests pass; physical E-stop independent; no unsafe bypass
+1001 Status
+1033 watchdog/safe-stop end-to-end
+1038 physical E-stop independence
+1064 Status chỉ `TBD_MEASURED | VALID | STALE | REJECTED`. ConfigCompiler chỉ resolve từ VALID record matching target hardware profile.
+1136 robot_localization EKF fuse /wheel/odometry_raw và /imu/data, dùng two_d_mode=true, publish /odometry/filtered và là authority duy nhất odom->base_link trong integration/deployment profiles.
+1142 sim_eval/deploy_sim target: encoder emulator -> simulated /wheel/odometry_raw equivalent -> EKF -> /odometry/filtered. deploy_real target: STM32 encoder ticks -> /wheel/odometry_raw -> EKF. EKF là odom->base_link authority duy nhất trong integration/deployment profiles.
+1163 Navigation V1 dùng Map Server + AMCL với robot_model_type=nav2_amcl::OmniMotionModel. SLAM Toolbox chỉ chạy trong MAPPING; không tuyên bố hoặc cấu hình backend SLAM localization trong NAV2_BASELINE/HYBRID_AI_LOCAL.
+1192 TF/estimation: single map->odom, single odom->base_link theo profile integration/deployment, no world->base_link GT TF, wheel order/sign/counter wrap/packet loss/MCU reboot tests; sim_train MVP không tạo TF authority mới và policy không dùng GT measured twist.
+1195 Command/safety: only one /cmd_vel publisher, mode/source/epoch/generation/instance/sequence/TTL/finite checks, holonomic vx/vy/wz swept footprint, watchdog and physical E-stop independence.
+1216 # config/profiles/sim_train.yamlruntime: {profile: sim_train, navigation_mode: local_training, use_sim_time: true}policy_pose_source: noisy_simulated_odometryground_truth_policy_access: falseground_truth_task_oracle_access: truesimulated_odometry: {output: internal_typed_snapshot, public_topic: none, tf_publisher: none, reset: episode_seed, parameter_manifest: required}lidar: {model: RPLIDAR_A1M8_SIM, frame: RPLiDAR_A1M8_1, sectors: 72}# deploy_r
+1219 # Heartbeat.msguint8 SOURCE_UNKNOWN=0uint8 SOURCE_POLICY=1uint8 SOURCE_MCU=2uint32 FAULT_NONE=0uint32 FAULT_TRANSPORT=1uint32 FAULT_ESTOP_ACTIVE=2uint32 FAULT_POLICY_INFERENCE=4uint32 FAULT_POLICY_COMMAND_INVALID=8uint32 FAULT_POLICY_CONTROL_LOOP=16uint32 FAULT_POLICY_MODEL_CONTRACT=32uint32 FAULT_MCU_COMMAND_TIMEOUT=256uint32 FAULT_MCU_COMMAND_INVALID=512uint32 FAULT_MCU_CONTROL_LOOP=1024uint32 FAULT_MOTOR_DRIVER=2048uint32 FAULT_ENCODER=4096uin
+1235 Command TTL, watchdog timeout, source heartbeat timeout, stop/slow TTC và engineering reserve.
+1236 Physical footprint/collision geometry và E-stop/MCU restart end-to-end behavior.
+1248 Verified footprint source/vertices và static base_link->lidar_frame geometry cho cả RPLiDAR simulation và YDLIDAR X3 thật.
+1285 SLAM Toolbox - mapping, serialization and localization
+AGENTS.md 389 7217029d0acbf7decafaff54e010cefa1053529d1f834836509a533ffe56e412
+20 4. Tài liệu chính thức đúng version của Gazebo Sim 8/Harmonic, SDFormat 1.11, ROS 2 Jazzy, `ros_gz`, Nav2, SLAM Toolbox và source/API cài đặt cục bộ, khi cần xác minh API hoặc hành vi.
+70 - TF chính là `map -> odom -> base_link -> lidar`.
+72 - EKF là authority duy nhất được phép phát `odom -> base_link` trong kiến trúc chính thức.
+115 - E-stop vật lý phải độc lập với Linux, ROS 2, DDS và Python.
+docs/governance/PROJECT_EXECUTION_PLAN.md 1005 9ebfc6e3c3ce473f5776b74f89ac3ec0167d7e185155ee1505ebe5b84b4dd5ab
+133 ## WP-02 closure status transition — PEP-001 rev.0.3.0
+164 status is recorded separately above; WP-03/WP-04 status and dependencies are
+168 ## WP-03 contract-closure status transition — PEP-001 rev.0.4.0
+307 ### WP-04 Gate A structural-primitives status transition — PEP-001 rev.0.6.0
+572 ### Historical PEP-001 rev.0.10.2 snapshot — status before integration 3fc3e2e
+587 ### WP04-ACR3-STATUS-RECONCILIATION — PEP-001 rev.0.10.3
+631 ### WP04-OIC-V3-BOUNDED-FAIL-CLOSED-IMPLEMENTATION-AUTHORIZATION — PEP-001 rev.0.10.8 status correction
+698 At exact source base `de71ae4d4ecb86724b1a02bdccad6f70315de7bc`, the shared L2 candidate records the User-supplied decision that literal `lidar_frame` is the public frame identity and `robot_state_publisher` is sole target owner of `base_link → lidar_frame`. Before exact-candidate independent audit PASS, separate User authorization, fast-forward, and remote-ref verification, it remains review-only. Those conditions would activate only `ACTIVE_L2_
+705 At exact base `fa862f26eed6cfa30a553ccf6f1befcad532a1f9`, this candidate records conditional authorization for a later canonical robot-description source within the integrated L2 `base_link → lidar_frame` semantics. It is review-only pending independent audit PASS for this exact candidate, separate User authorization, fast-forward, and remote-ref verification. If integrated after those conditions, it permits only the four future source paths in t
+717 ## WP00 — post-integration static status reconciliation at `9f2762d875024df927aa581580e746bc35436e80`
+732 ### WP05 warehouse_map2 sim_eval static approval evidence — Candidate 4A routing
+749 ### WP05 warehouse_map2 static approval metadata activation — candidate routing
+758 This remains a pure offline decision core and offline test candidate. Only after independent audit PASS for the exact commit, separate User authorization for that exact commit, integration, and remote-ref verification may the status be recorded as `WP06_COMMAND_SAFETY_CORE: IMPLEMENTED_OFFLINE_ONLY`. No runtime SafetySupervisor, ROS node/graph, `FinalTwistPublisher`, `/cmd_vel` publisher, receipt runtime, collision/TTC, physical E-stop integratio
+845 Evidence ceiling for this correction is source, offline tests and build only. Historical Runtime Run 001 passed ROS `/scan` existence/type, one data publisher, non-empty ranges, and clean teardown; `/parameter_events` and `/rosout` are standard ROS node endpoints. Its sole audited failure was source-owned `LaserScan.header.frame_id` (`ROBOT_URDF_final/base_link/YDLIDAR_X3_PRO` instead of `lidar_frame`). Runtime Run 002 remains `WP06_6E_RUNTIME_FR
+855 The integrated source is `8bd998d6c118239d70f1d4a7b73e145795e8f921`. Independent read-only audit of external Run 003 raw evidence passed for the scan-bridge scope: ROS `/scan` type `sensor_msgs/msg/LaserScan`, one data publisher, bridge-node publishers `/scan`, `/parameter_events`, `/rosout`, no forbidden odometry/command/TF/map publishers, `header.frame_id=lidar_frame`, 129 non-empty ranges, and clean teardown with no live/zombie process members
+888 ## WP06-6C Run 003 runtime evidence disposition — bounded ingress status
+893 ## WP06-6F Run006 topology false-negative correction — bounded candidate status
+931 At review parent `d8db18aa3a5819b42d130221904281cec3360cae`, the corrective candidate updates only the authorized existing L2 allowlist. It adds deterministic absolute canonical-map input validation, Owner-bound local Fuel-cache structure preflight, explicit lifecycle reset/rearm barriers, fail-closed sim-only E-stop release, YAML-driven immutable safety limits/freshness, and correct V3 source ownership for `/imu/data` and `/wheel/odometry_raw`.
+938 At parent `04a2ba5332ea56feb24dc3cf393114d8158bcb62`, the offline corrective is limited to the exact 14-path allowlist. It delegates managed lifecycle publisher transitions to the standard lifecycle parent callbacks; adds `episode_generation` to `CommandEnvelope`; binds NAV2 final publication to matching episode/reset/runtime identity; and records exactly one receipt after successful `/cmd_vel` publication, including zero safe-stop, with no recei
+docs/governance/CANONICAL_SOURCE_REGISTRY.md 924 60c8c80752a818555451ab8667ada1aff0981c79b3a6ab2d7322865c982e73a3
+141 status. At the source-parent snapshot, this correction successor itself
+384 ## Historical WP-04 ObservationInputProfileV3 pre-activation candidate status at 410d9cb
+421 ## ACR revision-3 activation event at integration 8c3de26 — historical event; current status through 3fc3e2e
+427 ## WP-04 OIC V3 static reference manifest — source-base snapshot and target status
+437 At exact source base `7e72998c7bc8f9fb0a042672a9444879cd9baedd`, this candidate’s `ACR-OBSERVATION-RUNTIME-BINDING-V3` record revision `1`, together with its companion runtime-binding contract, semantic manifest, and decision, is a review-candidate snapshot. At that base, `docs/architecture/ARCH_CHANGE_RECORD_OBSERVATION_INPUT_PROFILE_V3.md` is Record revision `8`; `docs/OBSERVATION_V3_SPECIFICATION.md` revision `9` is Specification provenance on
+443 ## WP04 OIC V3 bounded fail-closed implementation authorization — status lifecycle and bounded scope
+460 The five target groups remain limited to: canonical map-artifact-root binding; AMCL Omni as the `NAV2_BASELINE` localization target (`map → odom`) with SLAM Toolbox MAPPING-only; EKF target ownership of `odom → base_link`; `/scan` LaserScan with exact `lidar_frame` and robot-description target ownership of `base_link → lidar_frame`; and Architecture health-gated lifecycle/startup. `warehouse_map2` remains draft, not approved, not selected for nav
+470 The recorded target input claims are `/scan` `sensor_msgs/msg/LaserScan` with exact `lidar_frame`; prevalidated/transformed Nav2 global-path LocalReference; `/odometry/filtered` `nav_msgs/msg/Odometry`; and already-valid typed receipt/lifecycle context. No alias, ROS graph, TF operation, source/package/version pin, profile, measurement, global `config_hash`, map approval, or runtime evidence is introduced. Missing or mismatched input remains fail
+480 At this exact base the records are review-candidate snapshots. Only after independent audit PASS for the exact candidate, separate exact-commit User authorization, fast-forward, and remote-ref verification are they integrated L1 implementation-source-pin governance records. This does not change active L2 semantics, target TF ownership, status, or authorization. AMCL remains target owner of `map → odom`; EKF of `odom → base_link`; RSP of `base_lin
+495 The proposed future owner of Navigation V1 bringup sources is `mecanum_nav_bringup`; no such package exists at this base. The enumerated source layout is a bounded future allowlist, not present content. `mecanum_nav_rl` retains DRL/pure-core/observation-adapter ownership; `mecanum_base_bridge` retains Pi–STM32 transport/raw wheel-odometry ownership and emits no TF; `ROBOT_URDF_final_description` retains geometry and future robot-description owner
+532 At exact source base `de71ae4d4ecb86724b1a02bdccad6f70315de7bc`, the decision `docs/governance/decisions/WP-04_WP-05_SHARED_LIDAR_FRAME_TF_RSP_OWNERSHIP_DECISION.md`, shared contract, ACR, and semantic manifest are review-only records derived from `USER_SUPPLIED_ARCHITECT_OWNER_DECISION`. The specified Architecture Git blob at this base has SHA-256 `432eeac363a595cfcf7e81c4b66054fb674dba140a2ef3cffecd617ab8136204`.
+534 The new L2 governance record selects literal `lidar_frame` as the public LiDAR frame for Navigation V1 `/scan` and Observation V3, and `robot_state_publisher` as sole target owner of the direct fixed edge `base_link → lidar_frame`. `RPLiDAR_A1M8_1` remains `LEGACY_GEOMETRY_PROVENANCE_ONLY`; it is not an alias, canonical frame, runtime target, or source pin. Legacy fixed-joint geometry remains `PENDING_MEASUREMENT_AND_CANONICAL_SOURCE_SELECTION`.
+539 At exact source base `fa862f26eed6cfa30a553ccf6f1befcad532a1f9`, `docs/governance/decisions/WP-04_WP-05_CANONICAL_RSP_DESCRIPTION_SOURCE_CREATION_AUTHORIZATION.md` and its manifest are a review-only L1 conditional source-creation authorization, based on `USER_SUPPLIED_ARCHITECT_OWNER_DECISION`. It is bounded by the integrated L2 shared-frame decision: literal `lidar_frame` and `robot_state_publisher` sole target ownership of direct edge `base_lin
+549 The provenance pin does not create a runtime source pin for the LiDAR driver, `/scan`, AMCL, EKF, map, or runtime package. The source's CAD nominal extrinsic is linked to Owner packet fingerprint `40fe44cb3647376b3b1f793761091e101051d7e141e4687e67e2f03632e430de`; hardware-as-built verification remains pending. `robot_state_publisher` remains the sole target owner of direct edge `base_link → lidar_frame`, with literal public frame `lidar_frame`. T
+558 The future source must retain `lidar_frame` and `robot_state_publisher` sole ownership of `base_link → lidar_frame`; `RPLiDAR_A1M8_1` remains legacy provenance only. Gazebo transport `scan` is not ROS `/scan` or `sensor_msgs/msg/LaserScan`. All listed runtime source pins and measurements remain pending. The candidate does not create source, bridge, profile, `config_hash`, runtime evidence, map approval, Gate B transition, or runtime authorization
+561 ## WP00 post-integration status reconciliation — base `9f2762d875024df927aa581580e746bc35436e80`
+563 At this integration snapshot, `origin/integration/implementation` is `9f2762d875024df927aa581580e746bc35436e80`. WP-04 commit `e9695d21fb2d9c76fe7e35f0081f648bc401fe51` is the direct parent of WP-05 integration commit `9f2762d875024df927aa581580e746bc35436e80`. The WP-04 record is `INTEGRATED_L1_STATIC_SIMULATION_SCAN_SOURCE_CREATION_AUTHORIZATION_ONLY`: it conditionally permits only a later static Gazebo LiDAR source candidate under `ros2_ws/src
+586 ## WP05 warehouse_map2 sim_eval static approval evidence — review candidate
+593 ## WP05 warehouse_map2 static approval metadata activation — review candidate
+622 The candidate is `L2_COMMAND_SAFETY_CORE_JERK_ENVELOPE_CORRECTED_PURE_LOGIC_IMPLEMENTATION` and remains review-only. Only after independent audit PASS for this exact candidate, separate exact-commit User authorization, integration, and remote-ref verification may the status be recorded as `WP06_COMMAND_SAFETY_CORE: IMPLEMENTED_OFFLINE_ONLY`. Evidence is limited to pure-core source and offline unit tests. No runtime SafetySupervisor, ROS graph, `F
+720 Status: bridge source and this frame correction are source/offline-test/build evidence only; runtime compatibility remains `NOT_VALIDATED` and `RUNTIME_APPROVED: NOT_APPROVED`. Historical Run 001 passed ROS `/scan` existence/type, one data publisher, non-empty ranges, and clean teardown; `/parameter_events` and `/rosout` are standard ROS node endpoints. Its sole audited failure was the sensor-source `LaserScan.header.frame_id` mismatch (`ROBOT_UR
+732 At integrated source commit `8bd998d6c118239d70f1d4a7b73e145795e8f921`, independent review of the externally stored Run 003 raw evidence passed for the scan-bridge boundary only. Raw hashes were recalculated and ROS transcripts independently parsed: `/scan` is `sensor_msgs/msg/LaserScan`, has one data publisher, bridge-node publishers are exactly `/scan`, `/parameter_events`, and `/rosout`, no forbidden odometry/command/TF/map publisher was obser
+743 Status: `IMPLEMENTED_OFFLINE_BRIDGE_AND_INGRESS_SOURCE_ONLY`; `runtime_eligible: false`; runtime evidence `NOT_CREATED`. No `/odom`, `/ground_truth/odom`, `/tf`, `/tf_static`, EKF, Nav2, AMCL, Map Server, or command publisher is added/launched by this candidate. WP-04 `BLOCKED_BY_CONTRACT`, WP-05 `OPEN`, `RUNTIME_APPROVED: NOT_APPROVED`, and `GATE_B: NOT_STARTED` remain unchanged. No runtime authorization or navigation-ready assertion is made.
+764 ## WP06-6C Run 003 runtime evidence disposition — current bounded status
+769 ## WP06-6F Run006 topology false-negative correction — current bounded status
+805 The corrective candidate is based on parent `d8db18aa3a5819b42d130221904281cec3360cae`; its exact source/config/test pins are in the current `source_pins` array of `docs/governance/evidence/ROADMAP_STEP4_STEP5_STEP6_CONSOLIDATED_CLOSURE.json`. It binds the selected map root and hashes at launch, checks the exact Owner-bound Fuel cache layout before Gazebo launch actions, removes constructor lifecycle auto-transitions, provides explicit reset/rear
+docs/governance/PROJECT_PROGRESS_LEDGER.md 1837 c10c1d1d9cc4281061395db24bf505cddc45986945130c28f7fe81f73022a4c8
+227 ### WP-05-FOUNDATION-ACTIVATION-STATUS-CORRECTION
+313 ### WP-04-STRUCTURAL-SCHEMA-REGISTRY-STATUS-RECONCILIATION-CANDIDATE
+346 ### WP-04-GATE-A-STATUS-TRANSITION-BASE-REFRESH
+364 ### WP-05-MAP-METADATA-ACTIVATION-STATUS-BASE-REFRESH-572DA88
+500 ### PROJECT-GOVERNANCE-RECONCILIATION-WP04-WP05-ACR-STATUS-CORRECTION
+570 ### WP04-ACR-REV3-ACTIVATION-STATUS-RECONCILIATION
+586 ### WP04-ACR3-STATUS-RECONCILIATION-POST-INTEGRATION-CORRECTION
+609 | User-supplied decisions | Navigation V1 target is Map Server + AMCL `nav2_amcl::OmniMotionModel`; SLAM Toolbox is MAPPING-only; intended global frame is `map`; the map/SDF SLAM association is User-supplied provenance, not independently Git-proved. |
+657 | Owner decision provenance | Owner decisions in the current work-package request: receipt v2/QoS6 pins remain established; exact LiDAR target `lidar_frame` with no implicit aliases; LocalReference is navigation/global path in `base_link`; measured twist source semantics are one EKF fused-odometry publisher; TF target ownership is localization/EKF/robot description; preserve lifecycle/barrier/fail-closed semantics. This is user-supplied decision
+667 ### WP04-GATE-B-TARGET-CONTRACT-POST-INTEGRATION-STATUS-CORRECTION
+700 ### WP04-GATE-B-SOURCE-DISPOSITION-POST-INTEGRATION-STATUS-CORRECTION
+782 | Owner-selected target | LiDAR `/scan` LaserScan exact `lidar_frame`; LocalReference from successful ComputePathToPose Path in `map` to `base_link`; measured twist `/odometry/filtered` Odometry in `odom`/`base_link` from one target EKF; TF ownership localization/EKF/robot_state_publisher for the three specified edges; SafetyLifecycle action/reset barrier and lifecycle tuple with unchanged receipt v2/QoS6/internal typed ingress context. |
+817 ### WP04-OIC-V3-BOUNDED-CODE-AUTHORIZATION-STATUS-CORRECTION
+973 | Scope | L2 public frame identity/TF ownership governance only. Literal `lidar_frame` is the shared public frame; `robot_state_publisher` is sole target owner of direct edge `base_link → lidar_frame`. `RPLiDAR_A1M8_1` is `LEGACY_GEOMETRY_PROVENANCE_ONLY`; legacy transform remains `PENDING_MEASUREMENT_AND_CANONICAL_SOURCE_SELECTION`. |
+985 | Scope | L1 conditional authorization for a later canonical RSP description-source candidate within integrated L2 `base_link → lidar_frame` semantics; future allowlist is exactly four paths under `ROBOT_URDF_final_description`. This candidate creates no source. |
+1013 | Future allowlist | Exactly the Gazebo description and `test_navigation_v1_lidar_frame_tf_contract.py`; no source file is changed by this governance candidate. |
+1022 ### WP00-POST-INTEGRATION-STATUS-RECONCILIATION — review snapshot at `9f2762d875024df927aa581580e746bc35436e80`
+1050 ### WP05_SIM_EVAL_WAREHOUSE_MAP2_STATIC_APPROVAL_EVIDENCE_PACKET — review candidate
+1064 ### WP05_WAREHOUSE_MAP2_STATIC_APPROVAL_METADATA_ACTIVATION — review candidate
+1117 | Corrections | F-01 exact `uint32` reset epoch/runtime generation and `uint64` sequence/source-instance domains; F-02 latched E-stop/critical fault, explicit manual reset and changed epoch, zero release cycle/no auto-resume; F-03 zero/cache barriers for reset, identity changes and handovers; F-04 per-axis intersection of hard-velocity-derived, acceleration, and prior-acceleration-centered jerk intervals, empty intersection `FAULT` + zero + cache
+1120 | Boundary | Unpublished `SafetyCommandDecision`; no runtime SafetySupervisor, ROS node/graph, `/cmd_vel` publisher, FinalTwistPublisher, receipt runtime, collision/TTC, physical E-stop integration, profile/config hash, runtime evidence, Gate B transition, or runtime authorization. `RUNTIME_APPROVED: NOT_APPROVED`. WP-04/WP-05 and Gate A/Gate B remain unchanged. |
+1354 ### WP06_6E_LIDAR_FRAME_SOURCE_CONTRACT_CORRECTION — corrective review candidate
+1359 | Finding | Historical Run 001 passed ROS `/scan` type, one data publisher, non-empty ranges and teardown. `/parameter_events` and `/rosout` are standard endpoints. Its sole audited failure was observed `header.frame_id=ROBOT_URDF_final/base_link/YDLIDAR_X3_PRO` instead of `lidar_frame`. Historical runtime evidence is unchanged and not a full pass. |
+1360 | Correction | Add source-owned `<frame_id>lidar_frame</frame_id>` to the existing Gazebo LiDAR sensor and update the `gazebo_lidar_source` SHA-256 in the three current static descriptors. No bridge header rewrite, TF publisher, adapter, remap or ROS node. |
+1371 | Source correction | Preserve the existing direct sensor child `<frame_id>lidar_frame</frame_id>` and add exactly one direct child `<gz_frame_id>lidar_frame</gz_frame_id>` to the `YDLIDAR_X3_PRO` `gpu_lidar` under `gazebo reference="lidar_frame"`. Current Gazebo source SHA-256: `9ff2dd9578b069cc492c9ff05e7f7f0d952c8bad0c5ecd9710ccea63d9fb1bbd`. |
+1386 | Bounded acceptance | ROS `/scan` type `sensor_msgs/msg/LaserScan`; one data publisher; bridge publishers `/scan`, `/parameter_events`, `/rosout`; no forbidden odom/command/TF/map publishers; frame `lidar_frame`; 129 non-empty ranges; teardown clean with no live/zombie members. |
+1466 | TF ownership | EKF is intended sole dynamic owner of `odom -> base_link`; bootstrap RSP retains static `base_link -> lidar_frame`; no `map -> odom`. Runtime ownership remains unvalidated. |
+1488 | Corrective design | New `ament_cmake` C++ observer consumes `rclcpp::MessageInfo` and underlying RMW publisher GID, maps each dynamic `odom -> base_link` edge GID to exactly one graph endpoint owned by the configured EKF endpoint, and fails closed with `TF_EDGE_PUBLISHER_GID_UNMAPPABLE` when mapping is unavailable. No node-name fallback or global `/tf` publisher count. Python is offline JSON parsing/validation only. |
+1672 | Lifecycle/safety closure | Lifecycle configure/activate remain `NON_READY` until explicit rearm; reset/rearm services and generation transitions are unit-tested. Safety limits/freshness are parsed from YAML-backed parameters; sim E-stop defaults active and release requires explicit launch authorization plus fresh valid inputs and READY barrier. |
+1694 | Lifecycle and receipt contract | Lifecycle parent callbacks manage publisher activation/deactivation; activation remains NON_READY until explicit rearm. `CommandEnvelope` carries `episode_generation`; NAV2 final publication requires matching episode/reset/runtime identity. Each successful final Twist publish is followed by one identity-matching receipt, including zero safe-stop; command-publish exceptions produce no receipt. |
+docs/ACR_S1_Simulated_Odometry_And_Ground_Truth_Isolation.md 117 dc508237bc53cbd4e4d1d9df79708f75708ddf5544fee6a22bc273553c062cd6
+3 Status: APPROVED
+86 Only EKF is the `odom -> base_link` authority in integration and deployment profiles. The `sim_train` MVP creates no new TF authority; the profile-specific TF authority must be reconciled before adding a public simulator odometry/TF runtime.
+99 ## Migration Status
+docs/ACR_S2_Snapshot_Synchronization_Temporal_Contract.md 127 6b2de7b54f8ec92eb2bb0a73f6a0e186ce492994042fd94a7a5e19a4fa367093
+3 Status: DRAFT — PENDING_USER_APPROVAL
+docs/ACR_V3_OBSERVATION_BOUNDARY_CLOSURE.md 201 03fef021f6b9731f811f83a5e53aae1c430bdc2ea76815a8ada416f1a5bf772c
+docs/architecture/ACR_MAP_ARTIFACT_SCHEMA_AND_ACTIVATION.md 171 cee2136174939769ae7f06c0199566b77aa17691695770affd3acd7a52cc25c9
+87 ### 3.5 Custody and approval
+docs/architecture/ACR_NAVIGATION_V1_DEPENDENCY_LOCK_PROVENANCE_ENVELOPE.md 37 b56144e159aae97a6b6ad86dca91901caefc54f6944e34a07c802a59d4bb83b7
+docs/architecture/ACR_NAVIGATION_V1_RUNTIME_BINDING.md 52 3e74cdcb6136f60a6ad2822a853f2ae9926cf971059f3c2470c874802d6fae0d
+29 | Localization / AMCL | `NAV2_BASELINE` uses AMCL as the sole target owner of `map → odom`, with motion model `nav2_amcl::OmniMotionModel`. SLAM Toolbox belongs to `MAPPING` only and must not concurrently publish `map → odom` in `NAV2_BASELINE`. No AMCL parameter file, package version, launch source, covariance, tolerance, or particle count is selected. |
+30 | EKF odometry | `robot_localization` EKF is the sole target owner of `odom → base_link`. Target inputs are `/wheel/odometry_raw` and `/imu/data`; target output is `/odometry/filtered`, type `nav_msgs/msg/Odometry`, `header.frame_id=odom`, `child_frame_id=base_link`. Gazebo `/odom`, simulated odometry, and Ground Truth are not canonical runtime inputs. No EKF YAML, package version, covariance/timing value, or launch source is selected. |
+31 | LiDAR / TF / remap | Target scan is `/scan`, type `sensor_msgs/msg/LaserScan`, with exact `header.frame_id=lidar_frame`. `robot_state_publisher` is the sole target owner of `base_link → lidar_frame`. `RPLiDAR_A1M8_1`, `base_scan`, `rplidar_link`, and legacy variants are not aliases; no static-transform workaround is allowed. Namespace/remap policy is a later profile-specific pinned decision. |
+44 ## 4. Evidence and independent status boundaries
+docs/architecture/ACR_OBSERVATION_RUNTIME_BINDING_V3.md 54 6dd5d250bbd7a89ea2a3cff4daa50c19699593bd85c759aed840b6b99cc81269
+36 | LiDAR | ROS type `sensor_msgs/msg/LaserScan`; topic `/scan`; exact header frame `lidar_frame`; future owner `LidarIngressAdapterV3`. `RPLiDAR_A1M8_1`, `base_scan`, `lidar_link`, and legacy variants are `REFERENCE_ONLY_LEGACY`, not aliases. Raw angular scan precedes sectorization; output policy representation remains exactly 72 finite sectors. |
+39 | TF ownership | Localization solely owns `map -> odom`; EKF solely owns `odom -> base_link`; `robot_state_publisher` solely owns `base_link -> lidar_frame`. No static-transform workaround between legacy LiDAR aliases. |
+docs/architecture/ACR_SHARED_LIDAR_FRAME_TF_OWNERSHIP_V1.md 32 2d7285736cdf88a44a700ba629ca98494e350758a777c9f49249a95ce5b277da
+3 ## Record status and scope
+16 `lidar_frame` is the sole canonical public LiDAR frame identity for Navigation V1 `/scan`, Observation Input Contract V3, and Observation Runtime Binding V3. The target direct fixed edge is `base_link → lidar_frame`; `robot_state_publisher` is its sole target owner.
+22 `RPLiDAR_A1M8_1` is `LEGACY_GEOMETRY_PROVENANCE_ONLY`. It is not the canonical frame, an alias of `lidar_frame`, a target runtime frame, a source pin, or evidence that `/scan` uses the required frame ID.
+28 The following are prohibited: `static_transform_publisher`; alias/remap that treats `RPLiDAR_A1M8_1` as `lidar_frame`; a TF bridge from `RPLiDAR_A1M8_1` to `lidar_frame`; multiple publishers of `base_link → lidar_frame`; and use of legacy Xacro geometry as measurement-verified geometry.
+30 If the canonical robot-state-publisher source pin or verified extrinsic evidence is missing, the frame ID differs from literal `lidar_frame`, an alias/bridge/static-transform workaround exists, or ownership conflicts, fail closed: do not resolve the Navigation V1 profile or Observation V3 profile; do not resolve global `config_hash`; do not run Nav2 baseline; do not create an Observation V3 runtime vector; and do not start or pass Gate B.
+docs/governance/decisions/ACR-MANUAL-SLAM-DIRECT-JOY-CMD-VEL.md 160 8141c5c12a5f2b3ef0a5b97a807ddd81af9f296ce32342fdc69dc087d2745d3b
+1 # ACR candidate: MANUAL_SLAM direct Joy command route
+10 The Owner explicitly approves a mode-specific exception for `MANUAL_SLAM`:
+16 `MANUAL_SLAM` does not route Joy through `SafetySupervisor` or
+26 `MANUAL_SLAM` launch and Joy mapper configuration. Any integration or broader
+31 - MANUAL_SLAM target candidate ceiling: `2000 tick/s`; this is an offline
+40 - Encoder scale for mapper, wheel odometry, and the MANUAL_SLAM firmware profile:
+45 - The MANUAL_SLAM bench manifest records encoder tick signs `+1` for FL/FR/RL/RR
+68   protocol and command validation remain in use; command-watchdog expiry is explicitly disabled for the validated MANUAL_SLAM bench profile. No Joy callback
+71   approved terminal-2 mapping launch may configure/activate SLAM Toolbox and
+81   best-effort; this is not a physical E-stop or main-switch substitute.
+85 This Owner-approved implementation candidate adds a second, MANUAL_SLAM-only
+90 exclusivity, physical E-stop protection, UART correctness on the robot, or
+92 - E-stop auxiliary remains `UNKNOWN` when firmware cannot read a validated
+94   drivers and is not treated as an E-stop.
+96 ### MANUAL_SLAM bench auxiliary E-stop scope
+98 The Owner confirms no auxiliary E-stop circuit is installed on this bench and
+102 explicitly configured with `manual_slam_bench_unmonitored_estop=true` only in
+103 the MANUAL_SLAM bench launch: this suppresses unhealthy status caused solely
+106 the validated MANUAL_SLAM bench firmware profile, command-watchdog expiry is
+109 fault handling remain separate stopping paths. No IWDG/WWDG hardware watchdog
+111 one from the command watchdog. Invalid/non-bench profile builds enable command
+112 watchdog expiry. Other modes retain their own strict E-stop and watchdog
+115 physical E-stop and does not establish robot readiness.
+116 - The MANUAL_SLAM firmware candidate enables the PID4 experimental numerical
+122   remain fatal and follow their existing SAFE_STOP/fault paths. Launch does not
+126   selected MANUAL_SLAM bench profile only, wrong-direction, stall and
+128   they do not set `MECANUM_FAULT_MOTOR_DRIVER` or put the session in SAFE_STOP.
+131   MANUAL_SLAM bench parameter is set. The heartbeat can therefore remain
+142 - The MANUAL_SLAM tracking exception means a jammed or wrongly rotating wheel,
+158 hash agreement on the installed MCU, watchdog response on hardware, sensor
+159 mounting, E-stop behavior, mapping quality, or robot readiness. No hardware,
+docs/governance/decisions/QOS_REVISION_5_ACR_REVISION_7_BUNDLE_APPROVAL.md 51 8058273e144a2cc8703ea43ab544b854e1caa66f0785301e52b90027256acdd4
+1 # QoS Revision 5 / ACR Revision 7 Bundled Approval Record
+28 ## Status disposition and historical approvals
+36 ## Remaining implementation gates and status
+docs/governance/decisions/QOS_REVISION_6_ACR_REVISION_8_BUNDLE_APPROVAL.md 60 4d740559f850f179387db802df845748068f75a21266fd1edb52402b2c72c529
+1 # QoS Revision 6 / ACR Revision 8 Bundled Approval Record
+34 ## Canonical source selection and status effect

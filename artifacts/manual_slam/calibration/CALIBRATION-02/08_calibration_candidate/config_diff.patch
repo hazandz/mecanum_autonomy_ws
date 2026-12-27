@@ -1,0 +1,11 @@
+--- x3_real.yaml
++++ x3_diagnostic_only.yaml
+@@ -11,7 +11,7 @@
+     intensity: false
+     intensity_bit: 0
+     abnormal_check_count: 4
+-    fixed_resolution: true
++    fixed_resolution: false
+     reversion: false
+     inverted: false
+     auto_reconnect: false
