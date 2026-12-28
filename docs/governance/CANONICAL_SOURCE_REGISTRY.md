@@ -1050,3 +1050,15 @@ Codex.
 Điểm tra cứu ngoại lệ trong Roadmap B là [ACR Roadmap B, §19](../architecture/ACR_ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2.md), mã cha `ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2`.
 
 Roadmap B · B2.3 · `ROADMAP_B_S2A_NORMAL_MOTION_ENVELOPE_L2` được tra cứu trong ACR `ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2`, mục S2a–G1 v1.1.1. Quyết định nội dung của Owner ngày 16/12/2026 chỉ áp dụng cho normal POLICY đúng profile sim_train/LOCAL_TRAINING. Bản trên nhánh công việc là ứng viên tài liệu. Sau kiểm toán tập trung, Owner phê duyệt đúng commit, tích hợp fast-forward và xác minh ref từ xa, mục này chỉ xác lập nghĩa hợp đồng. Không thay phân loại evidence, trạng thái WP, quyền runtime hoặc profile khác. Lịch sử WP-06 và hợp đồng cũ vẫn được bảo toàn ngoài ngoại lệ.
+
+## Simple 2D · Điều phối nguồn nghiên cứu Python
+
+Tra cứu `ACR-SIMPLE-2D-RESEARCH-01` v0.2 tại [ACR Roadmap B](../architecture/ACR_ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2.md)
+§20, thuộc `ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2`. Dùng đúng hai
+digest tại §20 để nhận diện DP và prompt M1. Kiểm hiệu lực riêng theo
+§20.3 và `SIMPLE-2D-L2-ACTIVATION` trong PEP-001. Không dùng bản nhánh
+công việc hay các bản ghim lịch sử để xác lập quyền hiện hành.
+
+Chỉ `RESEARCH_PY2D_V1` trong M1–M3 theo quyền từng mốc. Đây là tuyến tra
+cứu tài liệu, không chọn nguồn thực thi, không thay cấu hình hoặc checkpoint
+chính thức và không kích hoạt §19, B2.3 hoặc bất kỳ adapter triển khai nào.

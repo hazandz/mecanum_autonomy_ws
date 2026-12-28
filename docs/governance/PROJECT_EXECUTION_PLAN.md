@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Plan ID | `PEP-001` |
-| Revision | `0.10.18` WP-07 U6 corrective UART telemetry closure |
+| Revision | `0.10.19` Ngoại lệ nghiên cứu Python 2D theo ACR Roadmap B §20 |
 | Architecture status | `ARCHITECTURE_FROZEN`, `IMPLEMENTATION_READY`, `NOT_YET_REAL_ROBOT_VALIDATED` |
 | Immutable baseline | `baseline/architecture-frozen-20261002` at `86beff623dba3683f643c851a4a1374c635178b3` |
 | Integration line | `integration/implementation` |
@@ -126,6 +126,10 @@ requires separate user approval and code authorization.
 - Do not use mecanum_env.py as architecture/runtime evidence.
 - Do not use train_ai.py as a canonical entrypoint until its legacy status is explicitly decided.
 - Do not create Gymnasium/PPO training before WP-04 and WP-09.
+  Quy tắc này giữ nguyên cho lộ trình chính thức. Chỉ khi ngoại lệ L2
+  `ACR-SIMPLE-2D-RESEARCH-01` v0.2 có hiệu lực, WP-04 và WP-09 mới được
+  tách khỏi điều kiện bắt đầu M1–M3 của riêng `RESEARCH_PY2D_V1` theo
+  đúng quyền từng mốc. Xem bản ghi `SIMPLE-2D-L2-ACTIVATION` cuối bản sửa 0.10.19.
 - Do not treat test/build/static evidence as Gazebo, HIL or real-robot evidence.
 - Do not enable deploy_real before required measurement, HIL, Gate 4 and explicit approval.
 ## Plan change control
@@ -1183,3 +1187,15 @@ remote ref is verified.
 | Integration commit SHA | Resolved from canonical Git history after this record is committed; not self-embedded. |
 | Owner authorization | This exact change-control and U6 telemetry-scope transition are authorized by the current Owner instruction. |
 | Next action | Any remaining WP-07/U7, wheel-sign, odometry, motor-control, HIL, or real-readiness work remains separately scoped and gated. |
+
+## SIMPLE-2D-L2-ACTIVATION — PEP-001 rev.0.10.19
+
+| Trường | Nội dung |
+|---|---|
+| Kế hoạch | `PEP-001` từ `0.10.18` lên `0.10.19` theo chỉ thị Owner “KÍCH HOẠT SIMPLE 2D V0.2” ngày 28/12/2026. |
+| Ứng viên | Nhánh `simple-2d-l2-v02` từ `integration/implementation` tại `da3eea71477c463add20227cfaad63fe122b737c`. SHA ứng viên là commit trực tiếp bổ sung bản ghi này, xác định từ Git và đối chiếu với quyết định tích hợp. |
+| Phạm vi kiến trúc | Ngoại lệ L2 `ACR-SIMPLE-2D-RESEARCH-01` v0.2 tại [ACR Roadmap B](../architecture/ACR_ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2.md) §20. PEP chỉ ghi thứ tự và điều kiện áp dụng. |
+| Chuyển trạng thái | Chỉ `RESEARCH_PY2D_V1` chuyển `PENDING_ACTIVATION → ACTIVE_RESEARCH_ONLY` khi đủ §20.3. Không thay trạng thái WP, Gate hoặc cấp quyền thực thi. |
+| Phụ thuộc | Riêng nghiên cứu cô lập M1–M3 không chờ WP-04, WP-09, Gate 1, B2 (gồm B2.3) hay B3. M1 kiểm môi trường bằng lệnh mẫu. M2 cần M1 PASS và audit độc lập PASS. M3 cần M2 PASS. Mỗi mốc phải có quyền và ngân sách riêng. Hết M3 hoặc bị thu hồi thì ngoại lệ hết hiệu lực. |
+| Bằng chứng | Giữ trình tự, tiêu chí và bằng chứng chính thức. Không tính kết quả này cho Gate, B2.3, đánh giá B chính thức hoặc triển khai. Không thay lịch sử U6 hoặc các job chờ duyệt. |
+| Ledger | Bổ sung `SIMPLE-2D-L2-ACTIVATION-20261228`. Trước tích hợp phải kiểm toán tập trung đạt và Owner duyệt riêng đúng commit. Chỉ fast-forward và kiểm tra lại ref từ xa theo Activation rule. |

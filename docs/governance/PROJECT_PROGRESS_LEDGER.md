@@ -1993,3 +1993,15 @@ The exact active Run003 scope test now includes the Owner-authorized Run002 hist
 | Preserved status | PEP WP-07 umbrella remains `BLOCKED_BY_DEPENDENCY` with dependencies 03 and 05 unchanged. U7, `/wheel/odometry_raw` runtime, PID/KIN, motor-control, HIL, independent physical E-stop, and `REAL_READY` are not established. |
 | Architecture/Registry impact | No Architecture, ACR, or Registry change. This record does not promote firmware to production integration or satisfy HIL evidence. |
 | Integration activation | Effective only when PEP-001 rev.0.10.18 and this append-only record are committed on `integration/implementation` and the live remote ref is verified. Integration base is `c035d95be8631cba87daf788a36d47cc47b8fe07`; intended method is exact-parent fast-forward without a merge commit. |
+
+### SIMPLE-2D-L2-ACTIVATION-20261228 — 2026-12-28
+
+| Trường | Bản ghi |
+|---|---|
+| Supersedes | Không. Thêm sự kiện phê duyệt nội dung, giữ toàn bộ lịch sử. |
+| Quyết định | Owner, chỉ thị “KÍCH HOẠT SIMPLE 2D V0.2” ngày 28/12/2026. Duyệt Q21–Q26, điều khoản L2 `ACR-SIMPLE-2D-RESEARCH-01` v0.2 tại ACR Roadmap B §20 và nội dung prompt M1. |
+| Định danh | DP-SIMPLE-2D v0.2 Markdown SHA-256 `a0edf36be708417db52a89f26d3108b09192a86481d5cc51b378c22081a0eac6`. Prompt M1 SHA-256 `a90981093faa8910fd17ed36c098f0baf1bfae244d6e16a56d8515199e5e71fc`. |
+| Evidence | Owner xác nhận `DESIGN_PASS` và `M1_EXECUTION_PROMPT_PASS`. Ứng viên tài liệu `IMPLEMENTED_OFFLINE_ONLY`. Chưa ghi nhận nghiệm thu M1, tích hợp hay thực thi. |
+| WP và kế hoạch | `SIMPLE-2D-L2-ACTIVATION`, PEP-001 `0.10.18 → 0.10.19`. Nhánh `simple-2d-l2-v02` từ `integration/implementation` tại `da3eea71477c463add20227cfaad63fe122b737c`. SHA ứng viên tra từ commit thêm mục này. |
+| Hiệu lực có điều kiện | `RESEARCH_PY2D_V1` giữ `PENDING_ACTIVATION` đến khi kiểm toán tập trung đạt, Owner duyệt riêng đúng commit và xác minh ref từ xa sau fast-forward. Khi đó chỉ chuyển sang `ACTIVE_RESEARCH_ONLY` theo §20.3. |
+| Ranh giới | Chỉ nghiên cứu M1–M3 theo quyền từng mốc. Không thay Gate, B2.3, D1, AD-01/02/03, R4 đóng băng, 29 ca, 38 GAP, hai job chờ, quyền runtime hay phần cứng. |

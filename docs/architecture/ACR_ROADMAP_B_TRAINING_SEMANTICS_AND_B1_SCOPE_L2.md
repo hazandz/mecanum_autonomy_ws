@@ -952,3 +952,64 @@ Giữ riêng braking jerk 2 m/s³ và giảm tốc đề xuất 0,50 m/s². Cầ
 Giữ root 3.0 và 3.1 cũ, giữ hash và API v1. Đề xuất v2 ở training.local_training.schema_id = `mecanum.local_training/v2` ghép duy nhất với `B2_LOCAL_TRAINING_S2A_G1_V1` tại command_safety.safety_policy_id, guarantee point Safety accepted theo §3.2, numeric ID xác định, normal jerk reference và braking descriptor tách biệt. Giữ SHA-256/JCS và phép chiếu bỏ riêng provenance.config_hash. Gắn đúng version ngoại lệ vào nội dung có hash, không sửa digest DOCX lịch sử.
 
 Cấm ghép chéo v1/v2, profile lạ, thiếu trường, policy ID hoặc numeric ID không hỗ trợ. Consumer cũ không được kích hoạt v2 dựa trên khóa cũ. Kiểm cả [model](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/config/v3_models.py#L595), [validator](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/config/v3_validators.py#L86), [compiler](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/config/v3_compiler.py#L251), [Safety](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/runtime_safety/safety_supervisor_node.py#L1010), [worker JSON trực tiếp](https://github.com/hazandz/mecanum_autonomy_ws/blob/e9e1cc0244e0026d36d6957ee98b175b567da573/ros2_ws/src/mecanum_nav_rl/mecanum_nav_rl/runtime_simulation/b23_runner.py#L16365) và launch. Chỉ xem xét root 3.2 khi có bằng chứng giải pháp nhỏ hơn không thể từ chối an toàn. Không sinh config mới trong vòng này.
+
+## 20. ACR-SIMPLE-2D-RESEARCH-01 v0.2
+
+**Quyết định L2 của Owner ngày 28/12/2026** thuộc hồ sơ mẹ
+`ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2`. Chỉ thị “KÍCH HOẠT SIMPLE 2D
+V0.2” phê duyệt Q21–Q26 và điều khoản dưới đây cho `RESEARCH_PY2D_V1`.
+Owner xác nhận `DESIGN_PASS` và `M1_EXECUTION_PROMPT_PASS`. Hai kết quả
+này xác nhận nội dung thiết kế và prompt. Việc thực thi từng mốc cần quyền riêng.
+
+- Nguồn quyết định và các số trang dưới đây thuộc `DP_SIMPLE_2D_FIRST_v0.2_2026-12-28.md`,
+  SHA-256 `a0edf36be708417db52a89f26d3108b09192a86481d5cc51b378c22081a0eac6`.
+- Prompt M1 đã duyệt là `PPO_SIMPLE_2D_M1_PROMPT_v0.2.md`,
+  SHA-256 `a90981093faa8910fd17ed36c098f0baf1bfae244d6e16a56d8515199e5e71fc`. Đây là mã của nội dung prompt, không cấp quyền chạy job.
+
+### 20.1. Ngoại lệ được phê duyệt
+
+Đây là sửa đổi tường minh, có giới hạn đối với các mục của Architecture
+và ACR này (G03) được chỉ ra trong §2 của DP. Bản DOCX đóng băng vẫn giữ
+nguyên. Nguyên văn điều khoản đã duyệt như sau.
+
+Cho phép duy nhất profile RESEARCH_PY2D_V1, Python cục bộ cách ly, thực hiện M1 kiểm môi trường bằng lệnh mẫu, M2 huấn luyện thử và đánh giá độc lập, M3 nghiên cứu checkpoint, train và đánh giá trong ngân sách từng mốc được duyệt. Miễn riêng điều kiện phải hoàn thành Gate 1, B2 và B3 trước các hoạt động đó. M2 cần M1 đạt và M3 cần M2 đạt. Cho phép M1 dùng Gym cô lập và M2–M3 học cục bộ theo đúng mốc đã duyệt, không áp guard runtime cho thí nghiệm này. Không miễn cổng nào cho lộ trình chính thức.
+
+| Điều khoản chịu tác động | Thay đổi chỉ trong profile này |
+| --- | --- |
+| DOCX §38, §51 và kết luận. G03 §2.1–2.3, §4 | Cho phép train và eval nghiên cứu trước Gate 1. Không nhận tín chỉ Gate, B3, B5 hoặc đánh giá B chính thức. Không mở final_test niêm phong. |
+| DOCX §16–23, §31–34, §41.1, §47. G03 §2.7, §3, §5 | Đồng hồ giả lập, lệnh cục bộ, zero reset, vòng đời và đo tại tr. 5–7 thay đường ROS, receipt và Safety phân tán. Q23 chỉ dùng trong mô hình. Không công bố topic hay giả chứng từ. |
+| DOCX §25–26. G03 §2.3–2.5 | Ở mốc 256 giữ nguyên trạng thái ảo giữa hai rollout. Không tích phân khi cập nhật. Chỉ dùng hồ sơ nghiên cứu tr. 8–10. Cho nhập riêng trọng số cũ theo điều kiện tr. 10. |
+| Hết phạm vi | Kết thúc tại M3 hoặc khi bị thu hồi. Thay phiên bản, mở đầu ra thật, mở B2.3, M4 hay M5 đều ngoài ngoại lệ. Dừng phần xung đột. |
+
+### 20.2. Phạm vi Q21–Q26 của DP v0.2
+
+- **Q21** — Điều khoản L2 tr. 2 cho M1–M3 nghiên cứu độc lập ngoài Gate 1.
+- **Q22** — Cho phép ghi issued cục bộ, tick đồng bộ, giữ trạng thái khi PPO cập nhật.
+- **Q23** — Một limiter dự phòng trên lưới nguyên, đúng h cố định, tr. 3–4.
+- **Q24** — Chốt góc, độ phủ, terminal, thưởng, thời gian giữ và phân tầng tương thích.
+- **Q25** — Phân quyền theo milestone. M1 không có train. M2 đúng 512 bước và 2 rollout.
+- **Q26** — Giữ hai job ngoài đường găng, R4 đóng băng, D1 và AD-01/02/03 giữ nguyên.
+
+Trong M1 chỉ kiểm môi trường bằng lệnh mẫu, không tải, đánh giá hay huấn
+luyện mô hình. Chỉ đề xuất M2 sau khi M1 đạt đủ tám nhóm và kiểm toán
+độc lập đạt trên đúng bản khóa. M2 và M3 vẫn cần phê duyệt riêng theo mốc.
+Lệnh mô phỏng chỉ cập nhật trạng thái cục bộ, `runtime_eligible=false`.
+Không đưa Ground Truth vào observation, không bỏ kiểm tra va chạm và
+không tạo mẫu hoặc phần thưởng giả.
+
+Ngưỡng STOP cố định 0,92 m của §19 không áp dụng cho vòng nghiên cứu
+cô lập này. Giữ nguyên §19, D1, AD-01/02/03, R4 đóng băng, 29 ca B2.3
+và 38 GAP. Không đổi Safety, quyền STOP, ROS 2, Gazebo, UART, HIL hay phần
+cứng. Giữ nguyên Gate 1 chính thức, gồm kiểm hợp đồng, bơm lỗi, 30 reset
+giao dịch thành công và 1.000 lệnh. Không chuyển kết quả nghiên cứu thành
+bằng chứng nghiệm thu hoặc quyền triển khai.
+
+### 20.3. Hiệu lực
+
+Trên nhánh công việc, ngoại lệ ở trạng thái `PENDING_ACTIVATION`. Chỉ chuyển
+sang `ACTIVE_RESEARCH_ONLY` sau kiểm toán tập trung đạt, Owner duyệt riêng
+đúng SHA commit, tích hợp fast-forward vào `integration/implementation` và
+xác minh ref từ xa trùng commit đó tại thời điểm tích hợp theo PEP-001.
+Trước mỗi lần giao việc, kiểm tra bản tích hợp vẫn chứa quyết định này
+và ngoại lệ còn hiệu lực. Thiếu căn cứ thì dừng. Tích hợp tài liệu không
+tự cấp quyền tạo hoặc chạy job.
