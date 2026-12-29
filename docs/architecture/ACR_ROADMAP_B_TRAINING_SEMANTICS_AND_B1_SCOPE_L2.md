@@ -1013,3 +1013,18 @@ xác minh ref từ xa trùng commit đó tại thời điểm tích hợp theo P
 Trước mỗi lần giao việc, kiểm tra bản tích hợp vẫn chứa quyết định này
 và ngoại lệ còn hiệu lực. Thiếu căn cứ thì dừng. Tích hợp tài liệu không
 tự cấp quyền tạo hoặc chạy job.
+
+### 20.4. Q24-M3-T5-1M · phụ lục có điều kiện cho nghiên cứu Pure PPO
+
+Quyết định bổ sung giới hạn trong M3 của RESEARCH_PY2D_V1. Trên nhánh công việc là PENDING_ACTIVATION. Phải thỏa riêng §20.3 cho SHA bổ sung trước ACTIVE_RESEARCH_ONLY. Hết hiệu lực khi hoàn tất phạm vi, hết hạn được cấp hay bị thu hồi, tùy điều kiện đến trước. Không thay đổi DOCX, mục tiêu hoặc cửa nghiệm thu chính thức.
+
+Thay riêng phần nhiệm vụ, kết thúc, thưởng, phân tầng cảnh Q24 tại §20.2 và DP 2D tr.5–7 bằng GOAL_SETTLING_T5_V1, GOAL_SETTLING_REWARD_V1, C0 mở 65–120 mm và C1–C2. Ngoại lệ duy nhất với độ dài 256 của §20.1 (DOCX §§25–26, G03 §§2.3–2.5, DP tr.8–10) là năm đuôi tại mốc đánh giá dưới đây. Giữ đóng băng trạng thái ảo trong cập nhật. Giữ Q21–23, Q25–26, M1, M2-R1, không mở M3b, C3, Gate 1, B2.3, M4, B3 hay phần cứng.
+
+Áp dụng thiết kế hợp nhất v0.2 §§12–14 (SHA-256 212f339bf1594a7522109331050cda557bb64b5c4c0400794f17dcfcd6b49f9a), đặc tả A0–A7 (SHA-256 ead3654d632b3b37b0d2d09d325a8ca10edaa54aa41d5534fdd85d4640b9aaef) và phụ lục PPO_1M_Ke_hoach_v0.2_2026-12-29.md (SHA-256 aeec3362d9349466f1c915f58e2dcb2e2350b86d7d337bb7ffd298f1728bbe08). Ưu tiên phụ lục ở đúng các khác biệt liệt kê sau. Không dùng lịch kín cũ.
+
+- B gốc thuần trên V 48 lượt. Không Hybrid kể cả đối chứng. Pilot A (M1+T5), B (V1+T5), C (V1+T5 và curriculum) × 271101, 271102. Xác nhận đúng nhánh đạt × 271201–271203. Từng model bắt đầu từ B gốc, tối đa 1.000.000 bước. Tổng tối đa 9.000.000 bước học, 35.181 rollout, 281.268 cập nhật Adam. Chỉ dùng ngân sách theo từng model và pha.
+- V 48 cảnh theo A5, sau cập nhật ở 25.000, 100.000, 300.000, 500.000 và 1.000.000 bước. Mỗi đoạn dùng rollout 256, riêng đuôi lần lượt 168, 248, 64, 64, 32 mẫu. Minibatch 64 và phần dư thật, 2 epoch, không đệm, giữ GAE, bootstrap, RNG và trạng thái. V cách ly. Không phải xin lại từng mốc. Tối đa 2.208 lượt mở cộng 400 lượt T200 bên ngoài, 3.129.600 bước đánh giá, 12.129.600 bước tổng.
+- Pilot xét mốc 1M theo thứ tự A6. Không qua thì dừng trước xác nhận. C xác nhận phải đủ điều kiện vào C2 muộn nhất tại 500k, đã xong khối C2 trước khi được chọn. Xét mốc chung đạt đủ A6 cả ba seed, xếp giảm theo T5 V1+V2 của seed yếu và tổng T5 toàn V, tăng theo số mất giữ rồi mốc. Khóa seed trung vị V1+V2, hòa lấy ID nhỏ nhất trong nhóm trung vị. Dừng sớm và chẩn đoán đình trệ theo phụ lục §3. Không sửa theo kết quả kín.
+- T5 liên tục ít nhất 1 s trong 50 mm, v phẳng ≤0,030 m/s, |ω| ≤0,050 rad/s, health hợp lệ, không va hay dừng cưỡng bức, kiểm giữa tick. Mốc 15 cm chỉ ghi nhận. So số SI binary64 sát biên theo phụ lục §4, không epsilon. Không thay nghĩa số nguyên nguồn hoặc Q23. Giữ 81D/3D, nhịp 100/20/10 ms, đích cục bộ cố định, không GT vào policy, không bộ điều khiển hỗ trợ.
+- Sổ bổ sung 1M tối đa 144 giờ tổng (12 chuẩn bị, 120 học và đánh giá kể cả chấm ngoài, 12 kiểm và đóng), RAM nhóm 3 GiB, ghi cộng dồn 48 GiB, đỉnh 8 GiB, giữ dự phòng ngoài nhóm. Chỉ sử dụng theo quyền job, tính gộp mọi phần, không hoàn trả lượt cũ. Tiếp tục từ đúng trạng thái bền chưa tiêu thụ, không lặp khi không rõ trạng thái.
+- Xác minh M1, M2-R1, nghiệm thu độc lập R1, P0-01 ở đúng writer/reader, M3, quyền model, A0/A4/A5, bên giữ và đánh giá kín tách khỏi worker. Trước thí nghiệm phải khóa lại miền toàn lịch mới, lịch sử, R3, V, tám cảnh M4 và có biên nhận cam kết. T200 một lần sau khóa model theo A5/A7, không cấp seed hoặc cảnh cho worker. Cổng §20.3 và quyền từng job độc lập. Không chuyển điểm kỹ thuật thành kết quả hành vi.

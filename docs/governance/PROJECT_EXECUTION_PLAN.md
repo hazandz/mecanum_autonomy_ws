@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Plan ID | `PEP-001` |
-| Revision | `0.10.19` Ngoại lệ nghiên cứu Python 2D theo ACR Roadmap B §20 |
+| Revision | `0.10.20` Q24-M3-T5-1M theo ACR Roadmap B §20.4 |
 | Architecture status | `ARCHITECTURE_FROZEN`, `IMPLEMENTATION_READY`, `NOT_YET_REAL_ROBOT_VALIDATED` |
 | Immutable baseline | `baseline/architecture-frozen-20261002` at `86beff623dba3683f643c851a4a1374c635178b3` |
 | Integration line | `integration/implementation` |
@@ -1199,3 +1199,13 @@ remote ref is verified.
 | Phụ thuộc | Riêng nghiên cứu cô lập M1–M3 không chờ WP-04, WP-09, Gate 1, B2 (gồm B2.3) hay B3. M1 kiểm môi trường bằng lệnh mẫu. M2 cần M1 PASS và audit độc lập PASS. M3 cần M2 PASS. Mỗi mốc phải có quyền và ngân sách riêng. Hết M3 hoặc bị thu hồi thì ngoại lệ hết hiệu lực. |
 | Bằng chứng | Giữ trình tự, tiêu chí và bằng chứng chính thức. Không tính kết quả này cho Gate, B2.3, đánh giá B chính thức hoặc triển khai. Không thay lịch sử U6 hoặc các job chờ duyệt. |
 | Ledger | Bổ sung `SIMPLE-2D-L2-ACTIVATION-20261228`. Trước tích hợp phải kiểm toán tập trung đạt và Owner duyệt riêng đúng commit. Chỉ fast-forward và kiểm tra lại ref từ xa theo Activation rule. |
+
+## Q24-M3-T5-1M · PEP-001 rev.0.10.20
+
+| Mục | Nội dung |
+|---|---|
+| Thay đổi | 0.10.19 → 0.10.20. Phụ lục [ACR Roadmap B](../architecture/ACR_ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2.md) §20.4. Chỉ nghiên cứu Pure PPO M3, 1.000.000 bước mỗi model, tối đa 6+3 model. |
+| Nhánh | q24-m3-t5-1m-v02 từ integration/implementation tại bb4f2884e2290c72159dce99fe673de76149c0a1. Xác định SHA bằng commit thêm mục này. |
+| Hiệu lực | PENDING_ACTIVATION. Chỉ ACTIVE_RESEARCH_ONLY sau kiểm toán tập trung, Owner duyệt riêng đúng SHA, fast-forward trong gói tích hợp riêng và xác minh ref từ xa theo §20.3. |
+| Điều kiện | Xác minh nghiệm thu M1, M2-R1, quyền M3, model, P0-01, A5 và sổ tài nguyên theo §20.4. Không kế thừa lượt cũ. M4.1 và S0–S1 ngoại tuyến có quyền riêng. Không thay quyền thực tế. |
+| Ledger | Thêm Q24-M3-T5-1M-PROPOSAL-20261229. Không công nhận kết quả hoặc runtime. |

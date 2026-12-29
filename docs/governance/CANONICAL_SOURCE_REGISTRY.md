@@ -1062,3 +1062,7 @@ công việc hay các bản ghim lịch sử để xác lập quyền hiện hà
 Chỉ `RESEARCH_PY2D_V1` trong M1–M3 theo quyền từng mốc. Đây là tuyến tra
 cứu tài liệu, không chọn nguồn thực thi, không thay cấu hình hoặc checkpoint
 chính thức và không kích hoạt §19, B2.3 hoặc bất kỳ adapter triển khai nào.
+
+## Q24-M3-T5-1M · chỉ dẫn tra cứu nghiên cứu
+
+Tra [ACR Roadmap B](../architecture/ACR_ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2.md) §§20.3–20.4, PEP-001 rev.0.10.20 và Ledger Q24-M3-T5-1M-PROPOSAL-20261229. Kiểm ba SHA tài liệu tại §20.4. Chỉ trong M3, chưa hiệu lực trước khi kích hoạt riêng. Không đổi nguồn thực thi chính thức, model hay cấu hình triển khai.

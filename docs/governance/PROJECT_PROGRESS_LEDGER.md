@@ -2005,3 +2005,12 @@ The exact active Run003 scope test now includes the Owner-authorized Run002 hist
 | WP và kế hoạch | `SIMPLE-2D-L2-ACTIVATION`, PEP-001 `0.10.18 → 0.10.19`. Nhánh `simple-2d-l2-v02` từ `integration/implementation` tại `da3eea71477c463add20227cfaad63fe122b737c`. SHA ứng viên tra từ commit thêm mục này. |
 | Hiệu lực có điều kiện | `RESEARCH_PY2D_V1` giữ `PENDING_ACTIVATION` đến khi kiểm toán tập trung đạt, Owner duyệt riêng đúng commit và xác minh ref từ xa sau fast-forward. Khi đó chỉ chuyển sang `ACTIVE_RESEARCH_ONLY` theo §20.3. |
 | Ranh giới | Chỉ nghiên cứu M1–M3 theo quyền từng mốc. Không thay Gate, B2.3, D1, AD-01/02/03, R4 đóng băng, 29 ca, 38 GAP, hai job chờ, quyền runtime hay phần cứng. |
+
+### Q24-M3-T5-1M-PROPOSAL-20261229
+
+| Mục | Bản ghi |
+|---|---|
+| Supersedes | Không thay bản ghi đã tích hợp. Thay đề xuất ngoài Git Q24-M3-T5 chưa kích hoạt ngày 28/12. |
+| Căn cứ | Chỉ thị Owner 29/12/2026 tăng lên 1.000.000 bước mỗi model với năm mốc V. |
+| WP | Q24-M3-T5-1M, nhánh q24-m3-t5-1m-v02 từ bb4f2884e2290c72159dce99fe673de76149c0a1, PEP-001 0.10.19 → 0.10.20. SHA ứng viên tra commit thêm mục này. |
+| Trạng thái | PENDING_ACTIVATION. Chưa ghi nhận duyệt SHA, tích hợp, chạy hoặc nghiệm thu. Giữ nguyên các quyết định lịch sử và quyền B, C. |
