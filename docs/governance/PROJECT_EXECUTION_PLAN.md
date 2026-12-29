@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Plan ID | `PEP-001` |
-| Revision | `0.10.20` Q24-M3-T5-1M theo ACR Roadmap B §20.4 |
+| Revision | `0.10.21` Q24 TRAIN-FIRST theo ACR Roadmap B §20.5 |
 | Architecture status | `ARCHITECTURE_FROZEN`, `IMPLEMENTATION_READY`, `NOT_YET_REAL_ROBOT_VALIDATED` |
 | Immutable baseline | `baseline/architecture-frozen-20261002` at `86beff623dba3683f643c851a4a1374c635178b3` |
 | Integration line | `integration/implementation` |
@@ -1209,3 +1209,12 @@ remote ref is verified.
 | Hiệu lực | PENDING_ACTIVATION. Chỉ ACTIVE_RESEARCH_ONLY sau kiểm toán tập trung, Owner duyệt riêng đúng SHA, fast-forward trong gói tích hợp riêng và xác minh ref từ xa theo §20.3. |
 | Điều kiện | Xác minh nghiệm thu M1, M2-R1, quyền M3, model, P0-01, A5 và sổ tài nguyên theo §20.4. Không kế thừa lượt cũ. M4.1 và S0–S1 ngoại tuyến có quyền riêng. Không thay quyền thực tế. |
 | Ledger | Thêm Q24-M3-T5-1M-PROPOSAL-20261229. Không công nhận kết quả hoặc runtime. |
+
+## Q24 · TRAIN-FIRST · PEP-001 rev.0.10.21
+
+| Mục | Phạm vi |
+|---|---|
+| Thay đổi | Chỉ §20.5 của ACR Roadmap B cho M3 Python 2D. Tận dụng runner hiện có, checkpoint và dấu cục bộ. Khóa giao thức trước train, tách cam kết nội dung kín khỏi điều kiện bắt đầu. |
+| Nguồn | Nhánh q24-ppo-2d-train-first từ integration/implementation tại b4616b24bffc4e52a248dd48dc3b9e988d5d3a44. Xác định SHA bằng commit chứa mục này. |
+| Hiệu lực | PENDING_ACTIVATION tới khi đủ §20.3 riêng. Không tự cấp quyền model, học, đánh giá, tích hợp hoặc tăng hạn mức. |
+| Theo dõi | Ledger Q24-TRAIN-FIRST-PROPOSAL-20261229. B và C giữ quyền riêng. |

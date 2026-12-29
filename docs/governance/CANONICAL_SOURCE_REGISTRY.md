@@ -1066,3 +1066,7 @@ chính thức và không kích hoạt §19, B2.3 hoặc bất kỳ adapter tri�
 ## Q24-M3-T5-1M · chỉ dẫn tra cứu nghiên cứu
 
 Tra [ACR Roadmap B](../architecture/ACR_ROADMAP_B_TRAINING_SEMANTICS_AND_B1_SCOPE_L2.md) §§20.3–20.4, PEP-001 rev.0.10.20 và Ledger Q24-M3-T5-1M-PROPOSAL-20261229. Kiểm ba SHA tài liệu tại §20.4. Chỉ trong M3, chưa hiệu lực trước khi kích hoạt riêng. Không đổi nguồn thực thi chính thức, model hay cấu hình triển khai.
+
+## Q24 · TRAIN-FIRST
+
+Tra ACR Roadmap B §§20.3–20.5, PEP-001 rev.0.10.21 và Ledger Q24-TRAIN-FIRST-PROPOSAL-20261229. Chỉ M3 Python 2D khi đã kích hoạt riêng. Giữ nguồn runtime, triển khai và năm fingerprint.

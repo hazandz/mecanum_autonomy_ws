@@ -2014,3 +2014,11 @@ The exact active Run003 scope test now includes the Owner-authorized Run002 hist
 | Căn cứ | Chỉ thị Owner 29/12/2026 tăng lên 1.000.000 bước mỗi model với năm mốc V. |
 | WP | Q24-M3-T5-1M, nhánh q24-m3-t5-1m-v02 từ bb4f2884e2290c72159dce99fe673de76149c0a1, PEP-001 0.10.19 → 0.10.20. SHA ứng viên tra commit thêm mục này. |
 | Trạng thái | PENDING_ACTIVATION. Chưa ghi nhận duyệt SHA, tích hợp, chạy hoặc nghiệm thu. Giữ nguyên các quyết định lịch sử và quyền B, C. |
+
+## Q24-TRAIN-FIRST-PROPOSAL-20261229
+
+| Mục | Giá trị |
+|---|---|
+| WP | Q24 · TRAIN-FIRST, nhánh q24-ppo-2d-train-first từ b4616b24bffc4e52a248dd48dc3b9e988d5d3a44. SHA là commit thêm mục này. |
+| Phạm vi | Chỉ thay mô hình lỗi cục bộ và trình tự kiểm chứng theo ACR Roadmap B §20.5 cùng PEP-001 rev.0.10.21. |
+| Trạng thái | PENDING_ACTIVATION. Chưa ghi nhận duyệt SHA, tích hợp, nghiệm thu hoặc mở M3. Không đặt lại hạn mức hay thay quyền B, C. |
