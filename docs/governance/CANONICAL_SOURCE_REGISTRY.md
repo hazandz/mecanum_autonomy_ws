@@ -1074,3 +1074,7 @@ Tra ACR Roadmap B §§20.3–20.5, PEP-001 rev.0.10.21 và Ledger Q24-TRAIN-FIRS
 ## LITE-3D-EVAL · chỉ dẫn tra cứu
 
 RESEARCH_GZ3D_LITE_V1 theo ACR Roadmap B §21, PEP-001 rev.0.10.22 và Ledger LITE-3D-L2-PROPOSAL-20261229. Kiểm SHA-256 đặc tả tại §21.1 và hiệu lực riêng. Không chọn nguồn runtime canonical, model hoặc bản vá ứng viên.
+
+## LITE-PPO-TRAIN · DEV_ONLY
+
+Tra ACR Roadmap B §22, §§20.1–20.5, PEP-001 rev.0.10.23 và Ledger LPT-01. Chỉ có hiệu lực theo §20.3. Không thay đổi nguồn chuẩn của M3.

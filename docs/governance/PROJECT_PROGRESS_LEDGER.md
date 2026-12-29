@@ -2028,3 +2028,7 @@ The exact active Run003 scope test now includes the Owner-authorized Run002 hist
 - Ngày 29/12/2026. Owner chọn hướng LITE-3D-EVAL v1.0. Cơ sở integration/implementation tại e3fa05ec5a6a3d612cf8011135880160d87946f3.
 - Đề xuất ngoại lệ nghiên cứu RESEARCH_GZ3D_LITE_V1 theo ACR Roadmap B §21 và PEP-001 rev.0.10.22. PENDING_ACTIVATION tới khi đủ §21.1 riêng trên đúng commit.
 - Chỉ hồ sơ tài liệu. RUNTIME_NOT_APPROVED. Không đổi trạng thái WP, B2.3, S1 hoặc M3. Chưa có kết quả kiểm kết nối hoặc hành vi.
+
+## LPT-01
+
+M3-R2 e40a8b054e812e3f9dfc1044d4a45ce6, SHA-256 báo cáo Bridge aa9bcc68eaad93b56f137fd1b99b948150a7aa6d7d9244af75e5e087dd8bafa0. PRETRAIN_PASS=false, 0 bước học. Giữ P0-01, A5/PPO-05, cận lưu trữ và hạn cũ. Đề xuất DEV_ONLY riêng theo ACR Roadmap B §22 từ 3f55d985a0e98dbd75688eede02b3824a8dcefbc. PENDING_ACTIVATION. Chưa có kết quả train hoặc chuyển giao.
