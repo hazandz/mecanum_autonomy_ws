@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Plan ID | `PEP-001` |
-| Revision | `0.10.23` LITE-PPO-TRAIN theo ACR Roadmap B §22 |
+| Revision | `0.10.24` LPT-100K-PROPOSAL R2 theo ACR Roadmap B §22.1 và §23 |
 | Architecture status | `ARCHITECTURE_FROZEN`, `IMPLEMENTATION_READY`, `NOT_YET_REAL_ROBOT_VALIDATED` |
 | Immutable baseline | `baseline/architecture-frozen-20261002` at `86beff623dba3683f643c851a4a1374c635178b3` |
 | Integration line | `integration/implementation` |
@@ -1229,3 +1229,9 @@ remote ref is verified.
 
 - LPT-01, nhánh lite-ppo-train-dev từ integration/implementation tại 3f55d985a0e98dbd75688eede02b3824a8dcefbc. SHA ứng viên là commit trực tiếp duy nhất thêm mục này. Giữ nguyên DOCX, AGENTS, M3 và PRECHECK-EXT-01 chưa kích hoạt.
 - ACR Roadmap B §22 theo §20.3. PENDING_ACTIVATION tới khi kiểm độc lập, Owner duyệt đúng SHA, fast-forward riêng và đối chiếu ref từ xa. Từng job cần đúng phê duyệt Bridge. Quyền DEV_ONLY 25k tách riêng chiến dịch M3. Mọi chi phí thực dùng tính gộp trong giới hạn chung.
+
+## LPT-100K-PROPOSAL · PEP-001 rev.0.10.24
+
+- Từ rev.0.10.23, nhánh `lpt-100k-resource-r2` trên `integration/implementation` tại `0a950d7bec1c8dcb8bde83b3886f6186d36bc809`. SHA ứng viên R2 là commit con trực tiếp của base trên nhánh này. Xem ACR Roadmap B §22.1, §23 và Ledger LPT-100K-PROPOSAL.
+- PENDING_ACTIVATION theo §20.3 riêng. Cần kiểm độc lập đạt, Owner duyệt riêng đúng SHA trước fast-forward và xác minh ref từ xa. Sau đó cần job Bridge riêng cho đoạn DEV_ONLY từ CP25000 tới 100k và một lần dùng lại 48 cảnh DEV. Giữ sổ chung, hạn cũ và trạng thái các WP chính thức. RUNTIME_NOT_APPROVED.
+- Chỉ job mới sau kích hoạt áp dụng §23 về RAM động theo thứ tự PPO, LITE, S2R. Không đổi quyền, hạn mức khác hoặc job đã khóa.

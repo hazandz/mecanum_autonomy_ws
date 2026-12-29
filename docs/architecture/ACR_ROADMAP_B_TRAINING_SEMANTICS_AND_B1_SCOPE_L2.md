@@ -1072,3 +1072,59 @@ Chỉ với DEV_ONLY, thay các yêu cầu tương ứng về ma trận, thời 
 2. Tái dùng kiểm chứng đúng phiên bản và đường gọi. Cho phép tự sửa và kiểm ngoại tuyến trong job riêng trước học, dùng oracle độc lập kiểm phần thay đổi thiết yếu về đầu vào, động học, Q23, tiếp xúc, reward/T5, PPO, GAE và checkpoint. Kiểm độc lập kết quả sau chạy trước công nhận, không cần duyệt từng sửa offline. Không nối writer, .meter hoặc sổ giao dịch M3 vào DEV. P0-01 của M3 giữ mở. Một writer, một thư mục mới, khóa lượt và bộ đếm bền, log gọn, checkpoint nguyên tử gồm model, optimizer, RNG, cấu hình, seed, trạng thái tiếp diễn, steps, metrics và SHA-256. Nạp lại qua tiến trình sạch. Thiếu, hỏng, dở hoặc không rõ bước đã tiêu thì khóa lượt, không tự chạy bù.
 3. Smoke thật 512 bước đầu gồm hai rollout 256. Chỉ tiếp tục nếu gradient, loss, cập nhật trọng số và nạp lại đúng. Mốc cuối 25.000 tính cả smoke, 97 × 256 + 168, tối đa 98 rollout và 782 cập nhật Adam. Không đệm, không reset tại mốc. Đánh giá xác định sau cập nhật 25k một lần trên 48 ca DEV đã khóa, tối đa 1.200 bước/ca, tổng 57.600. Không ép chuyển cấp trước lịch. Không yêu cầu hội tụ. Bàn giao bản sao bất biến COMPLETE đã kiểm đủ kèm chuẩn hóa và hash cho LITE-3D-EVAL, tách trạng thái đánh giá. Chưa cấp 100k trở lên. Không cấp quyền chạy Gazebo, B2.3, ROS, AMCL, Nav2, HIL hoặc robot.
 4. Sổ DEV riêng, tối đa 6 giờ cộng dồn kể cả thủ tục, kiểm và đóng trong trần 144 giờ hiện hữu. Tính chi phí vật lý cả cũ lẫn mới, không cấp lại. RAM nhóm 3 GiB, đỉnh dữ liệu 8 GiB, ghi tích lũy 48 GiB kể cả M3 và dự phòng ngoài nhóm giữ nguyên. Đo trực tiếp trước, trong và sau, chừa đủ để đóng, dừng sạch trước khi vượt trần. Dừng học và đánh giá trước 21:39:22 ngày 03/01/2027 giờ Việt Nam, đóng trước 09:39:22 ngày 04/01/2027. Hết quyền khi hoàn tất lượt, hết hạn, hết ngân sách hoặc bị thu hồi.
+
+#### 22.1. LPT-100K-PROPOSAL · tiếp diễn DEV_ONLY từ CP25000
+
+**Hiệu lực.** PENDING_ACTIVATION, `runtime_eligible=false`. Chỉ sau kiểm độc lập đạt đúng commit, Owner duyệt riêng chính SHA đó trước fast-forward, tích hợp riêng vào `integration/implementation` và xác minh ref từ xa trùng SHA theo §20.3 mới chuyển sang ACTIVE_RESEARCH_ONLY. Kiểm lại hiệu lực trước giao việc. Cần job học riêng được Owner duyệt đúng cặp Bridge với quyền đọc nguồn và hạn mức cụ thể. Đề xuất, tích hợp và quyền 25k đã tiêu đều không cấp quyền chạy.
+
+**Phạm vi.** Chỉ bổ sung một đoạn tiếp diễn và một lần dùng lại bộ DEV ở 100k cho đúng model C của §22. Thay riêng giới hạn dừng tại 25k và yêu cầu bộ mới cho lần đánh giá này ở §22 điểm 1 và 3. Giữ nguyên mọi điều kiện còn lại, kể cả §§20.1–20.5 trong phạm vi §22, DOCX, §21, M1/M2-R1, Q23, Mecanum đủ vy, cảm biến, noisy odometry, LOCAL_TASK_GOAL trong odom, policy 81D/3D, 100/20/10 ms, siêu tham số PPO, GOAL_SETTLING_REWARD_V1, curriculum và GOAL_SETTLING_T5_V1. Không GT vào policy, Hybrid, trợ phanh, dừng cưỡng bức hay thành công ở 15 cm. Không thay trạng thái M3, P0-01, A5, PPO-05 hoặc PRECHECK-EXT-01.
+
+**Nguồn bất biến.** Dùng đúng OUT `/home/hazan/codex-artifacts/PPO/LPT-TRAIN-25K/318af27658c28689da28da4660ba9000/` theo cặp báo cáo trong Ledger LPT-100K-PROPOSAL. Kiểm SHA-256, kích thước, liên kết manifest và COMPLETE trước nạp và khi đóng. Không ghi đè, sửa hoặc xóa bất kỳ phần nào của nguồn, CP25000, PPO và LITE. LITE chỉ để đối chiếu nguồn gốc, không dùng để tiếp tục học.
+
+| Tệp tương đối với OUT | SHA-256 |
+|---|---|
+| `manifest.json` | `9d1122773522ee8cfa1a9c76debb4289c790fddd78e3bb31c4d744605257dcd4` |
+| `SEAL.json` | `8dbdd0eca9e32a4a3ae3b429e4c60811710d0ed6c090a1ac3a73f9af4d3d6fc6` |
+| `LOCK/manifest.json` | `8ce92eee389941b94533de8e4c09d0a21cc30000e635b2fc600a720492ed9111` |
+| `LOCK/config.json` | `65a796a199e7c1e8cf3af00d7209c6da6e6373a44f12628de387442cd9b55539` |
+| `CP25000/manifest.json` | `42657f669eb62ab529a40cd9f580d8b836c7bd5b482d9f16b2efe5cd6e747202` |
+| `CP25000/state.json` | `faa442ec14401073e4b2bbf7bacb5cd5435a1ebe74505fc795f1596dc5636c82` |
+| `CP25000/weights.pt` | `1aee01c45c7edd19600a40315d38734974ce30e90fa4f6df64281110571ae844` |
+| `CP25000/adam.pt` | `2d02c7c7f6687b118ed546ecf8afdb6af997a5dd94ab1c9d5caeeb9e2af76ac5` |
+| `LITE/manifest.json` | `b2681953a2ed0bba9aeeffa7f351024b7eb291f6e3d708d05626bb708fc43194` |
+| `LITE/actor.f32le` | `7fe817fcdf570d66c3910cf09dd8420249d988ab9a69b5cfe73b2679e7d57484` |
+
+**Tiếp diễn và điểm dừng**
+
+1. Nạp CP25000 COMPLETE trong tiến trình sạch. Đối chiếu đủ model, Adam (782 cập nhật), RNG kể cả lấy mẫu action, env, noisy odometry, Q23, observation, episode đang dở, bộ đếm, scheduler và curriculum tại C0. Giữ seed học 29122601 và luồng RNG liên tục. Không gieo lại, nạp B, khởi tạo lại Adam, reset tại biên, coi episode dở là kết thúc, ép chuyển cấp hoặc lặp smoke hay 25k.
+2. Bắt đầu bước 25.001, thêm đúng 75.000 bước nếu không gặp điều kiện dừng. Sau 292 rollout × 256 là đuôi thật 248, tổng 293 rollout mới. Minibatch 64, dư thật 56 ở đuôi, 2 epoch, giữ GAE và bootstrap, không đệm, không tích phân khi cập nhật. Tối đa 2.344 cập nhật Adam mới, 3.126 cộng dồn. Dừng học sau cập nhật mốc 100.000 tổng. Không cấp mốc 300k hay 1M.
+
+**Kiểm trước học và ghi bền**
+
+- Trong job sau, khóa authority, job, input, pin nguồn, phiên bản, cấu hình, seed, lịch, danh sách cảnh, mã thực nạp, đường gọi và kiểm thử bằng manifest có thời điểm và SHA-256. Chỉ tự sửa ngoại tuyến và kiểm lại phần thiết yếu của ứng viên mới trong phạm vi này trước học. Khóa lại bản cuối đã kiểm. Không sửa nguồn cũ hay thay thuật toán.
+- Cô lập khởi tạo Linear của checker bằng `torch.random.fork_rng(devices=[])` trên CPU, kiểm toàn snapshot và RNG trước/sau. Kiểm riêng import `boundary` của đường đánh giá trong đúng tiến trình cách ly. Kiểm cả `MARKS`, `ENDS`, bộ đếm, đuôi, nạp lại và xuất ở biên trên đường gọi thật bằng RAM/fixture trơ trước học. Đối chiếu bằng oracle độc lập theo §22 điểm 2, gồm tính liên tục của trạng thái, Q23, tiếp xúc, reward, T5, GAE và Adam. Không sinh transition thật ngoài hạn mức, kể cả để kiểm.
+- Một writer trong thư mục mới. Khóa lượt, ghi bền dấu tiêu thụ trước từng rollout và từng ca, log gọn đủ thứ tự, bộ đếm, lỗi, chi phí và provenance. Checkpoint nguyên tử ở biên rollout theo §22 điểm 2, đồng bộ tệp và thư mục, kiểm hash, COMPLETE và nạp lại sạch. Thiếu, hỏng, dở, tranh ghi hoặc không rõ đã tiêu tới đâu thì khóa lượt, giữ bằng chứng, không thử lại hay chạy bù. Không thêm hệ thống giao dịch. Kiểm độc lập kết quả trước công nhận.
+
+**Đánh giá công khai tại 100k**
+
+- Sau cập nhật cuối, chỉ một lần đánh giá DEV xác định trên đúng 48 cảnh trong `LOCK/config.json` của 25k, giữ thứ tự, ID, phân tầng 16+16+16, hình học, seed 29122602 và luồng đánh giá riêng. Tối đa 1.200 bước/ca và 57.600 bước mới. Đây là bộ validation công khai dùng lại để theo dõi giữa hai checkpoint. Không phải holdout mới, không khẳng định độc lập lịch sử. Giữ kiểm loại giao với train và ghi lịch sử để loại trừ về sau. Không lặp đánh giá 25k, đổi hoặc chọn cảnh theo kết quả, chỉnh thưởng, tiêu chí hay quy tắc chọn checkpoint. Không chọn model M3, không mở M4, V, T200 hoặc final_test.
+- T5 liên tục ít nhất 1 s trong 50 mm, tốc độ phẳng ≤ 0,030 m/s, |ω| ≤ 0,050 rad/s, health hợp lệ, không va chạm hay dừng cưỡng bức. Giữ phép so và kiểm giữa tick theo §20.4. Lưu gọn theo ca tổng hợp vật lý từng 10 ms kèm trace nội cung hoặc chứng cứ đủ để bên độc lập tái tính khoảng thỏa liên tục, cực trị và thời điểm, vào vùng, mất giữ, vượt đích theo tiêu chí gốc, health và tiếp xúc. Chỉ lưu dữ liệu cần cho kiểm chứng, không tạo rollout hoặc bản sao thừa.
+- Báo cùng chỉ tiêu 25k theo nhóm và tổng, gồm số thử, hợp lệ, invalid, T5 hình học và tự dừng trên cả hai mẫu số, vào 15/5 cm, thời gian giữ, mất giữ, vượt đích, health, va chạm, ngoài miền, kẹt, hết giờ, p50/p95 khoảng cách cuối và return. Chẩn đoán vận tốc tịnh tiến và quay khi gần nhất, trong 5 cm và cuối ca, tỷ lệ đồng thời đạt hai ngưỡng và chuỗi liên tục. Báo reward từng 5.000 bước học, số cập nhật, thời gian và bước/s. Không suy hội tụ. Chỉ xuất actor COMPLETE mới kèm chuẩn hóa, provenance và pin mới khi đạt kiểm kỹ thuật, không đòi T5 đạt ngay. Dùng với LITE cần quyền riêng theo §21. Không cấp quyền Gazebo, ROS, Nav2, HIL hoặc robot.
+
+**Sổ chung.** Giữ §22 điểm 4, 6 giờ DEV trong 144 giờ, không cấp lại. Tính trọn 30 phút audit từ 23:17:06 ngày 29/12/2026 dù Bridge đóng lúc 23:27:05 giờ Việt Nam. Đã tính bảo thủ 2 giờ 25 phút 29 giây, còn tối đa 3 giờ 34 phút 31 giây trước chi phí khác. Trừ tiếp 3 phút lượt đề xuất trước, còn tối đa 3 giờ 31 phút 31 giây trước R1 và chi phí chưa đo. R1 tối đa 22 phút trong dự trù 25 phút gồm lượt trước. Trừ thực dùng, chờ, thủ tục, kiểm và đóng, không hoàn dự trù thiếu căn cứ. Ghi còn tối đa 40.468.189.184 B trước các khoản chưa tính. RAM theo §23 khi có hiệu lực. Giữ đỉnh dữ liệu 8 GiB, ghi gộp 48 GiB và dự phòng ngoài nhóm. Đo trước, trong và sau, chừa đủ kiểm độc lập và đóng. Dừng trước khi chạm trần hoặc hết quyền. Dừng học và đánh giá trước 21:39:22 ngày 03/01/2027, đóng trước 09:39:22 ngày 04/01/2027 giờ Việt Nam.
+
+## 23. Tài nguyên động cho ba lane nghiên cứu
+
+PENDING_ACTIVATION theo §20.3 cùng §22.1. Chỉ áp dụng cho job mới sau kiểm độc lập đạt, Owner duyệt riêng đúng SHA, fast-forward và xác minh ref từ xa. Kiểm lại hiệu lực và quyền riêng trước mỗi job. Không sửa approval, không áp dụng hồi tố hay đổi giới hạn của job đã khóa hoặc đang chạy.
+
+Theo quyết định Owner ngày 30/12/2026, mục này ưu tiên thay riêng trần RAM cố định theo job hoặc lane và ngưỡng RAM khả dụng cố định trong các quy định trước đây, chỉ trong ba phạm vi sau.
+
+1. PPO, LITE-PPO-TRAIN DEV_ONLY theo §22 điểm 4 và §22.1, kể cả phần RAM kế thừa từ §20.4.
+2. LITE, LITE-3D-EVAL nghiên cứu theo §21, chỉ phần RAM đỉnh và tài nguyên bộ nhớ của worker trong đặc tả v1.0 dẫn tại §21.1. Giữ nguyên các cổng §21.1–§21.3.
+3. S2R, chỉ SIMPLE-SYNC-V1 offline và việc kiểm toán hoặc dọn đĩa được Owner cấp riêng.
+
+Không đặt lại trần RAM hoặc ngưỡng MemAvailable cố định tùy ý. Trước, trong và sau job, theo dõi MemAvailable, tổng sử dụng và giới hạn cgroup khi có, RSS và HWM từng job, swap-in/out, PSI CPU, bộ nhớ và I/O, sự kiện OOM, dung lượng đĩa và inode. RSS hoặc HWM riêng lẻ chỉ là bằng chứng, không đủ để dừng. Trước thao tác tiếp theo, ước lượng đỉnh bộ nhớ tăng thêm cùng tải đồng thời, chừa dự phòng hệ thống, Bridge, đóng sạch và lane ưu tiên. Không tính swap là RAM khả dụng, không thử gây OOM.
+
+Phân bổ trước cho PPO, tiếp đến LITE, cuối cùng S2R và dọn đĩa. Khi chịu áp lực, giảm luồng build, chia nhỏ lô thao tác, dùng I/O ưu tiên idle, hoãn việc nặng và chờ phục hồi trong hạn. Không đổi minibatch học. Nếu có nguy cơ OOM thực, thiếu dung lượng, không đủ thời gian đóng, mất toàn vẹn hoặc không bảo đảm an toàn, ngừng nhận việc mới và dừng sạch phần việc của mình. Chỉ lưu checkpoint ở biên hợp lệ nếu được phép và còn đủ dự phòng. Không kill hoặc làm gián đoạn job hợp lệ khác.
+
+Giữ mọi hạn thời gian, ghi tích lũy, đỉnh và dung lượng lưu, lượt đã tiêu, đánh giá, tiêu chí kỹ thuật, Q23, Safety, timestamp, firmware, quyền và phạm vi runtime. Không áp dụng cho B2.3 hoặc M3 chính thức, robot, HIL, các Gate hay production. Không cấp quyền chạy hay ngân sách mới.

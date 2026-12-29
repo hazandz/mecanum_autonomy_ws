@@ -2032,3 +2032,13 @@ The exact active Run003 scope test now includes the Owner-authorized Run002 hist
 ## LPT-01
 
 M3-R2 e40a8b054e812e3f9dfc1044d4a45ce6, SHA-256 báo cáo Bridge aa9bcc68eaad93b56f137fd1b99b948150a7aa6d7d9244af75e5e087dd8bafa0. PRETRAIN_PASS=false, 0 bước học. Giữ P0-01, A5/PPO-05, cận lưu trữ và hạn cũ. Đề xuất DEV_ONLY riêng theo ACR Roadmap B §22 từ 3f55d985a0e98dbd75688eede02b3824a8dcefbc. PENDING_ACTIVATION. Chưa có kết quả train hoặc chuyển giao.
+
+## LPT-100K-PROPOSAL
+
+- R2 ngày 30/12/2026 giờ Việt Nam, nhánh `lpt-100k-resource-r2` từ `integration/implementation` tại `0a950d7bec1c8dcb8bde83b3886f6186d36bc809`. SHA ứng viên là commit thêm mục này. Đề xuất ACR Roadmap B §22.1, §23 và PEP-001 rev.0.10.24. PENDING_ACTIVATION theo §20.3, RUNTIME_NOT_APPROVED.
+- TRAIN25K `318af27658c28689da28da4660ba9000`, SHA-256 gói `033b91fbf86e9a1c0be98ced3d23f8d8b9e794d2ac0cb235aeda982a9ad97ddf`, báo cáo `f5fe1b3528d40991d9d1d8013f7077abc2908239d55cb5631c6662e3427ea0b0`.
+- Audit độc lập 25k `c053cb7c71c58157082d04a57592e347`, SHA-256 gói `abb831eb3b4d5d24109c207f2646cfb862e94148e6bc785f8949287c268e78a4`, báo cáo `06aa56ef2f70332e4f5108acaadc0cbec35edbcce9350f13b5eba293aabb16ab`.
+- Theo audit, PASS kỹ thuật DEV_ONLY 25k, vào 5 cm 48/48, T5 0/48. Thiếu trace nội cung để kiểm độc lập đỉnh giữ 120 ms và 3 trong 47 ca báo vượt đích. RC1 của checker Linear làm đổi RNG Torch trong RAM sau COMPLETE, sau đó lỗi import trước chấm, đánh giá cách ly một lần. Không suy hội tụ.
+- Lượt `85ab60b24b19aff7ab381bfd74db4628` đã đóng STOPPED_PRECONDITION_FAILED do VmHWM Codex 1.312.564 KiB vượt 1 GiB, không tạo nhánh, commit hay học. Tính 3 phút theo §22.1. R1 chỉ đề xuất tài liệu, chưa kiểm độc lập SHA mới, chưa tích hợp, không cấp quyền học hay LITE.
+- R2 giữ nội dung 100k của R1 `966313c21a22fb9369e4ecf9b58e1497d5f857e7` và đề xuất RAM động theo §23 cho job mới sau kích hoạt. Không đổi job hiện hành.
+- Giữ đủ dự trù tới hết R1, còn tối đa 3:09:31 và 40.401.080.320 B ghi trước chi phí chưa đo. R2 tối đa 20 phút, 64 MiB ghi/lưu và 128 MiB scratch trong sổ cũ. Sau dự trù còn tối đa 2:49:31 và 40.333.971.456 B ghi trước chi phí chưa đo. Không hoàn hoặc trừ trùng.
