@@ -2022,3 +2022,9 @@ The exact active Run003 scope test now includes the Owner-authorized Run002 hist
 | WP | Q24 · TRAIN-FIRST, nhánh q24-ppo-2d-train-first từ b4616b24bffc4e52a248dd48dc3b9e988d5d3a44. SHA là commit thêm mục này. |
 | Phạm vi | Chỉ thay mô hình lỗi cục bộ và trình tự kiểm chứng theo ACR Roadmap B §20.5 cùng PEP-001 rev.0.10.21. |
 | Trạng thái | PENDING_ACTIVATION. Chưa ghi nhận duyệt SHA, tích hợp, nghiệm thu hoặc mở M3. Không đặt lại hạn mức hay thay quyền B, C. |
+
+## LITE-3D-L2-PROPOSAL-20261229
+
+- Ngày 29/12/2026. Owner chọn hướng LITE-3D-EVAL v1.0. Cơ sở integration/implementation tại e3fa05ec5a6a3d612cf8011135880160d87946f3.
+- Đề xuất ngoại lệ nghiên cứu RESEARCH_GZ3D_LITE_V1 theo ACR Roadmap B §21 và PEP-001 rev.0.10.22. PENDING_ACTIVATION tới khi đủ §21.1 riêng trên đúng commit.
+- Chỉ hồ sơ tài liệu. RUNTIME_NOT_APPROVED. Không đổi trạng thái WP, B2.3, S1 hoặc M3. Chưa có kết quả kiểm kết nối hoặc hành vi.

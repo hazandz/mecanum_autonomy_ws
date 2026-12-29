@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Plan ID | `PEP-001` |
-| Revision | `0.10.21` Q24 TRAIN-FIRST theo ACR Roadmap B §20.5 |
+| Revision | `0.10.22` LITE-3D-EVAL theo ACR Roadmap B §21 |
 | Architecture status | `ARCHITECTURE_FROZEN`, `IMPLEMENTATION_READY`, `NOT_YET_REAL_ROBOT_VALIDATED` |
 | Immutable baseline | `baseline/architecture-frozen-20261002` at `86beff623dba3683f643c851a4a1374c635178b3` |
 | Integration line | `integration/implementation` |
@@ -1218,3 +1218,9 @@ remote ref is verified.
 | Nguồn | Nhánh q24-ppo-2d-train-first từ integration/implementation tại b4616b24bffc4e52a248dd48dc3b9e988d5d3a44. Xác định SHA bằng commit chứa mục này. |
 | Hiệu lực | PENDING_ACTIVATION tới khi đủ §20.3 riêng. Không tự cấp quyền model, học, đánh giá, tích hợp hoặc tăng hạn mức. |
 | Theo dõi | Ledger Q24-TRAIN-FIRST-PROPOSAL-20261229. B và C giữ quyền riêng. |
+
+## LITE-3D-EVAL · PEP-001 rev.0.10.22
+
+- PEP-001 0.10.21 → 0.10.22. WP LITE-3D-L1 trên nhánh lite-3d-l1-research từ integration/implementation tại e3fa05ec5a6a3d612cf8011135880160d87946f3. SHA ứng viên là commit duy nhất thêm mục này, ghi trong biên bản kiểm.
+- Tác động kiến trúc giới hạn ở ACR Roadmap B §21, giữ DOCX frozen. PENDING_ACTIVATION → ACTIVE_RESEARCH_ONLY chỉ sau đủ §21.1, gồm kiểm độc lập và Owner duyệt riêng đúng SHA trước tích hợp. Giữ RUNTIME_NOT_APPROVED và trạng thái mọi WP chính thức.
+- Chỉ áp dụng ngoại lệ nghiên cứu tại ACR Roadmap B §21 sau kích hoạt riêng. L1 chuẩn bị ngoại lệ, kiểm độc lập phần đổi và xác minh tích hợp. L2 triển khai và kiểm offline riêng. L3 kiểm kết nối bằng lệnh mẫu. L4 đánh giá mở checkpoint chỉ đọc đủ điều kiện. Mỗi bước cần đúng quyền. L3/L4 theo §21.3 và AGENTS §7.3. Không chờ đóng B2.3 hoặc S1 nếu hợp đồng tối thiểu đã được kiểm. Bảo vệ tài nguyên PPO, không đổi TRAIN-FIRST hoặc đường chính thức. Xem Ledger LITE-3D-L2-PROPOSAL-20261229.
