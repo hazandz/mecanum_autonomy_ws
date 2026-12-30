@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Plan ID | `PEP-001` |
-| Revision | `0.10.25` PPO-REWARD-V2-AB theo ACR Roadmap B §22.2 |
+| Revision | `0.10.26` TRAIN-FIRST theo ACR Roadmap B §23.1 |
 | Architecture status | `ARCHITECTURE_FROZEN`, `IMPLEMENTATION_READY`, `NOT_YET_REAL_ROBOT_VALIDATED` |
 | Immutable baseline | `baseline/architecture-frozen-20261002` at `86beff623dba3683f643c851a4a1374c635178b3` |
 | Integration line | `integration/implementation` |
@@ -1240,3 +1240,8 @@ remote ref is verified.
 
 - Từ rev.0.10.24, nhánh đề xuất `ppo-reward-v2-ab-prep-20261230` trên base `63872508c2e7d8dc75559a7caa06ff7328b5d52b`. Xem ACR Roadmap B §22.2 và Ledger PPO-REWARD-V2-AB. Chỉ DEV_ONLY, PENDING_ACTIVATION theo §20.3, RUNTIME_NOT_APPROVED.
 - Kiểm độc lập, Owner duyệt riêng đúng SHA trước fast-forward, xác minh ref từ xa rồi mới xét job học và phân bổ riêng. Không cập nhật tiến độ WP, mở lại lượt đã tiêu hoặc thay đổi quyền hiện hành.
+
+## TRAIN-FIRST-TIME-FLEXIBLE · PEP-001 rev.0.10.26
+
+- Từ rev.0.10.25, đề xuất nhánh `research-time-flexible-20261230` trên integration/implementation tại `b35a4911057f663aee8101bcb494af004dd62f9f`. Chỉ thay ngân sách thời gian hành chính của ba lane nghiên cứu theo ACR §23.1; PENDING_ACTIVATION cho tới kiểm độc lập, Owner duyệt đúng SHA, fast-forward riêng và xác minh ref từ xa theo §20.3.
+- Giữ scope, lượt, pin, giới hạn dữ liệu, an toàn và quyền job/runtime. Không phát lại job hoặc thay các WP chính thức, không mở Gazebo hay robot từ quyết định thời gian. Theo dõi giờ thực dùng và áp dụng §23.

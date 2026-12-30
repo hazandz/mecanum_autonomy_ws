@@ -1088,3 +1088,7 @@ R2 cùng rev.0.10.24 dẫn §23 làm căn cứ ưu tiên riêng về RAM cho job
 ## PPO-REWARD-V2-AB · DEV_ONLY
 
 Tra ACR Roadmap B §22.2, §20.3, §23, PEP-001 rev.0.10.25 và Ledger PPO-REWARD-V2-AB. PENDING_ACTIVATION. Chỉ CP100000 COMPLETE theo pin §22.2 là cha đề xuất cho A/B. Giữ nguyên nguồn chuẩn M3 và quyền riêng §21.
+
+## TRAIN-FIRST · ngân sách thời gian linh hoạt
+
+Tra ACR Roadmap B §23.1 và §20.3, PEP-001 rev.0.10.26, Ledger TRAIN-FIRST-TIME-FLEXIBLE. Chỉ ba phạm vi nghiên cứu đã được chỉ định, PENDING_ACTIVATION tới khi đủ §20.3. Không đổi nguồn chuẩn hay quyền runtime.

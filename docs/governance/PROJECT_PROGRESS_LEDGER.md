@@ -2048,3 +2048,8 @@ M3-R2 e40a8b054e812e3f9dfc1044d4a45ce6, SHA-256 báo cáo Bridge aa9bcc68eaad93b
 - Nhánh `ppo-reward-v2-ab-prep-20261230`, commit con trực tiếp duy nhất thêm mục này từ `integration/implementation` tại `63872508c2e7d8dc75559a7caa06ff7328b5d52b`. ACR Roadmap B §22.2, PEP-001 rev.0.10.25, PENDING_ACTIVATION theo §20.3. DEV_ONLY, RUNTIME_NOT_APPROVED.
 - PREP `8502834525a3ba5ea420cb9128c5da69`, digest Bridge `3504e3a309493da0fe9d06d28087298072862dec3e4579f259b4163f8d97f563`, SHA-256 brief UTF-8 `c8ebeda1cb466bfa97ea60f488cdbad93887177b804c937108b25b8ac110dc2d`. Bản vá nghiên cứu rời `42a390de4b17a63492dff8e4c59e0fadd67b2bf12761b4cabd9664abe1b03fa0`, lock PREP `cfabbdcf1959057db08be9605649f5d35729dec5f81f31d2d71bf2e07d6e150c`. Cần Workspace kiểm độc lập.
 - Audit CP100000 `1523c64c1047ce45b5812bbb73e6000a`, digest `2c3d13726c5a7646c11c9dcb90cd9e920df13744c36d1d647bc42c390d301b08`, báo cáo SHA-256 `36df27c5db18d916cdebd47d440c55cf94d446df4f19c869003a0c90ed540916`. Theo audit, vào 50 mm 48/48 và T5 0/48. Không ghi nhận học A/B, thay số dư hay cấp thêm quyền.
+
+## TRAIN-FIRST-TIME-FLEXIBLE · quyết định Owner 30/12/2026 giờ Việt Nam
+
+- Owner thay quyết định bổ sung 2 giờ bằng bỏ trần giờ hành chính cho các luồng PPO DEV_ONLY, LITE-3D-EVAL và SIMPLE-SYNC-V1 offline. ACR §23.1, PEP-001 rev.0.10.26, PENDING_ACTIVATION theo §20.3. Giữ hạn an toàn và mọi tiêu chí, dữ liệu, lượt, quyền runtime.
+- Base tích hợp `b35a4911057f663aee8101bcb494af004dd62f9f`, FF trước `78778c3ee9bd30533f7836f99ce5bd3e`, digest `02aeb4a624f07dd652b61a4e0966332fabe494dbb510beb1eddb6479d664e031`. Workspace đã xác minh ref và bốn blob. Giữ nguyên lịch sử sổ DEV, không cấp lại lượt. A/B chưa bắt đầu.
