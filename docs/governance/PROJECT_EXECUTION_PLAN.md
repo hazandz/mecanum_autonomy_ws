@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Plan ID | `PEP-001` |
-| Revision | `0.10.26` TRAIN-FIRST theo ACR Roadmap B §23.1 |
+| Revision | `0.10.27` PPO AUTONOMOUS TRAINING theo ACR Roadmap B §23.2 |
 | Architecture status | `ARCHITECTURE_FROZEN`, `IMPLEMENTATION_READY`, `NOT_YET_REAL_ROBOT_VALIDATED` |
 | Immutable baseline | `baseline/architecture-frozen-20261002` at `86beff623dba3683f643c851a4a1374c635178b3` |
 | Integration line | `integration/implementation` |
@@ -1245,3 +1245,8 @@ remote ref is verified.
 
 - Từ rev.0.10.25, đề xuất nhánh `research-time-flexible-20261230` trên integration/implementation tại `b35a4911057f663aee8101bcb494af004dd62f9f`. Chỉ thay ngân sách thời gian hành chính của ba lane nghiên cứu theo ACR §23.1; PENDING_ACTIVATION cho tới kiểm độc lập, Owner duyệt đúng SHA, fast-forward riêng và xác minh ref từ xa theo §20.3.
 - Giữ scope, lượt, pin, giới hạn dữ liệu, an toàn và quyền job/runtime. Không phát lại job hoặc thay các WP chính thức, không mở Gazebo hay robot từ quyết định thời gian. Theo dõi giờ thực dùng và áp dụng §23.
+
+## PPO-AUTONOMOUS · PEP-001 rev.0.10.27
+
+- Từ rev.0.10.26, nhánh đề xuất `research-ppo-autonomous-20261230` từ integration/implementation tại `0a3ff0c07f1562026adc4bd3215f9b6d6b464176`, ACR §23.2, PENDING_ACTIVATION theo §20.3. Kích hoạt sau khi đối soát A/B §22.2 và Owner duyệt đúng SHA, một fast-forward riêng và Workspace xác minh ref. Job nghiên cứu mới phải có exact ID/digest và phân bổ riêng.
+- Trong phạm vi §23.2, tự thực thi vòng cải thiện; không audit/change-control riêng mỗi thử nghiệm nhỏ, giữ evidence, số dư và điều kiện kỹ thuật. Giữ mọi cổng runtime, dự án chính thức, T200, HIL và quyền robot. RUNTIME_NOT_APPROVED.

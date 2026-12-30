@@ -1092,3 +1092,7 @@ Tra ACR Roadmap B §22.2, §20.3, §23, PEP-001 rev.0.10.25 và Ledger PPO-REWAR
 ## TRAIN-FIRST · ngân sách thời gian linh hoạt
 
 Tra ACR Roadmap B §23.1 và §20.3, PEP-001 rev.0.10.26, Ledger TRAIN-FIRST-TIME-FLEXIBLE. Chỉ ba phạm vi nghiên cứu đã được chỉ định, PENDING_ACTIVATION tới khi đủ §20.3. Không đổi nguồn chuẩn hay quyền runtime.
+
+## PPO AUTONOMOUS TRAINING & IMPROVEMENT · DEV_ONLY
+
+Tra ACR Roadmap B §23.2, §20.3, §22.2, PEP-001 rev.0.10.27 và Ledger PPO-AUTONOMOUS. PENDING_ACTIVATION. Chỉ source/checkpoint đã khóa của chiến dịch DEV nghiên cứu sau A/B; không chọn nguồn runtime canonical.

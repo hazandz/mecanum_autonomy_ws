@@ -2053,3 +2053,8 @@ M3-R2 e40a8b054e812e3f9dfc1044d4a45ce6, SHA-256 báo cáo Bridge aa9bcc68eaad93b
 
 - Owner thay quyết định bổ sung 2 giờ bằng bỏ trần giờ hành chính cho các luồng PPO DEV_ONLY, LITE-3D-EVAL và SIMPLE-SYNC-V1 offline. ACR §23.1, PEP-001 rev.0.10.26, PENDING_ACTIVATION theo §20.3. Giữ hạn an toàn và mọi tiêu chí, dữ liệu, lượt, quyền runtime.
 - Base tích hợp `b35a4911057f663aee8101bcb494af004dd62f9f`, FF trước `78778c3ee9bd30533f7836f99ce5bd3e`, digest `02aeb4a624f07dd652b61a4e0966332fabe494dbb510beb1eddb6479d664e031`. Workspace đã xác minh ref và bốn blob. Giữ nguyên lịch sử sổ DEV, không cấp lại lượt. A/B chưa bắt đầu.
+
+## PPO-AUTONOMOUS · đề xuất ngày 30/12/2026 giờ Việt Nam
+
+- Owner yêu cầu hoàn thành A/B rồi nghiên cứu tự cải thiện reward/curriculum/hyperparameter, mô hình thuần và T5 không đổi, 25k–50k mỗi thử nghiệm ngắn. ACR §23.2, PEP-001 rev.0.10.27, PENDING_ACTIVATION. Không lặp A/B.
+- Base `0a3ff0c07f1562026adc4bd3215f9b6d6b464176`, FF `3887440bb34632923e34445335b4bd33` đã xác minh. A/B ban đầu `6f1f0c663eed516c965209da9579b7e5` dừng trước entry, 0 bước/marker; R1 `4a4f49647c8ee0155dd9e7666c7672bc` digest `acd2cd60a7bde08faca4d0e2d694604397181f39dcdb01429c0a0d2bb76a78f4` đã đăng ký để bàn giao receipt authority, chưa có kết quả. Chỉ xét phase mới sau A/B hợp lệ. Không tuyên T5 PASS, không cấp lượt, không sửa lịch sử sổ.
