@@ -1084,3 +1084,7 @@ Tra ACR Roadmap B §22, §§20.1–20.5, PEP-001 rev.0.10.23 và Ledger LPT-01. 
 Tra ACR Roadmap B §22.1 (pin CP25000, LOCK, OUT và LITE), §22, §20.3, PEP-001 rev.0.10.24 và Ledger LPT-100K-PROPOSAL. PENDING_ACTIVATION. Chỉ CP25000 COMPLETE là nguồn tiếp diễn được đề xuất. Giữ nguyên nguồn chuẩn M3 và quyền riêng §21.
 
 R2 cùng rev.0.10.24 dẫn §23 làm căn cứ ưu tiên riêng về RAM cho job mới thuộc §22 và §22.1, worker nghiên cứu §21 hoặc S2R trong phạm vi §23 sau kích hoạt theo §20.3. Giữ các pin và quyền riêng.
+
+## PPO-REWARD-V2-AB · DEV_ONLY
+
+Tra ACR Roadmap B §22.2, §20.3, §23, PEP-001 rev.0.10.25 và Ledger PPO-REWARD-V2-AB. PENDING_ACTIVATION. Chỉ CP100000 COMPLETE theo pin §22.2 là cha đề xuất cho A/B. Giữ nguyên nguồn chuẩn M3 và quyền riêng §21.

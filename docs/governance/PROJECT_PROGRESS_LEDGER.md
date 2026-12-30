@@ -2042,3 +2042,9 @@ M3-R2 e40a8b054e812e3f9dfc1044d4a45ce6, SHA-256 báo cáo Bridge aa9bcc68eaad93b
 - Lượt `85ab60b24b19aff7ab381bfd74db4628` đã đóng STOPPED_PRECONDITION_FAILED do VmHWM Codex 1.312.564 KiB vượt 1 GiB, không tạo nhánh, commit hay học. Tính 3 phút theo §22.1. R1 chỉ đề xuất tài liệu, chưa kiểm độc lập SHA mới, chưa tích hợp, không cấp quyền học hay LITE.
 - R2 giữ nội dung 100k của R1 `966313c21a22fb9369e4ecf9b58e1497d5f857e7` và đề xuất RAM động theo §23 cho job mới sau kích hoạt. Không đổi job hiện hành.
 - Giữ đủ dự trù tới hết R1, còn tối đa 3:09:31 và 40.401.080.320 B ghi trước chi phí chưa đo. R2 tối đa 20 phút, 64 MiB ghi/lưu và 128 MiB scratch trong sổ cũ. Sau dự trù còn tối đa 2:49:31 và 40.333.971.456 B ghi trước chi phí chưa đo. Không hoàn hoặc trừ trùng.
+
+## PPO-REWARD-V2-AB · đề xuất ngày 30/12/2026 giờ Việt Nam
+
+- Nhánh `ppo-reward-v2-ab-prep-20261230`, commit con trực tiếp duy nhất thêm mục này từ `integration/implementation` tại `63872508c2e7d8dc75559a7caa06ff7328b5d52b`. ACR Roadmap B §22.2, PEP-001 rev.0.10.25, PENDING_ACTIVATION theo §20.3. DEV_ONLY, RUNTIME_NOT_APPROVED.
+- PREP `8502834525a3ba5ea420cb9128c5da69`, digest Bridge `3504e3a309493da0fe9d06d28087298072862dec3e4579f259b4163f8d97f563`, SHA-256 brief UTF-8 `c8ebeda1cb466bfa97ea60f488cdbad93887177b804c937108b25b8ac110dc2d`. Bản vá nghiên cứu rời `42a390de4b17a63492dff8e4c59e0fadd67b2bf12761b4cabd9664abe1b03fa0`, lock PREP `cfabbdcf1959057db08be9605649f5d35729dec5f81f31d2d71bf2e07d6e150c`. Cần Workspace kiểm độc lập.
+- Audit CP100000 `1523c64c1047ce45b5812bbb73e6000a`, digest `2c3d13726c5a7646c11c9dcb90cd9e920df13744c36d1d647bc42c390d301b08`, báo cáo SHA-256 `36df27c5db18d916cdebd47d440c55cf94d446df4f19c869003a0c90ed540916`. Theo audit, vào 50 mm 48/48 và T5 0/48. Không ghi nhận học A/B, thay số dư hay cấp thêm quyền.

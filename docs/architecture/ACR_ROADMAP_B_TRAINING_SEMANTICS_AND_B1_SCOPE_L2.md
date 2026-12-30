@@ -1128,3 +1128,42 @@ Không đặt lại trần RAM hoặc ngưỡng MemAvailable cố định tùy �
 Phân bổ trước cho PPO, tiếp đến LITE, cuối cùng S2R và dọn đĩa. Khi chịu áp lực, giảm luồng build, chia nhỏ lô thao tác, dùng I/O ưu tiên idle, hoãn việc nặng và chờ phục hồi trong hạn. Không đổi minibatch học. Nếu có nguy cơ OOM thực, thiếu dung lượng, không đủ thời gian đóng, mất toàn vẹn hoặc không bảo đảm an toàn, ngừng nhận việc mới và dừng sạch phần việc của mình. Chỉ lưu checkpoint ở biên hợp lệ nếu được phép và còn đủ dự phòng. Không kill hoặc làm gián đoạn job hợp lệ khác.
 
 Giữ mọi hạn thời gian, ghi tích lũy, đỉnh và dung lượng lưu, lượt đã tiêu, đánh giá, tiêu chí kỹ thuật, Q23, Safety, timestamp, firmware, quyền và phạm vi runtime. Không áp dụng cho B2.3 hoặc M3 chính thức, robot, HIL, các Gate hay production. Không cấp quyền chạy hay ngân sách mới.
+
+#### 22.2. PPO-REWARD-V2-AB · so sánh DEV_ONLY từ CP100000
+
+**Hiệu lực.** PENDING_ACTIVATION, `runtime_eligible=false`. Chỉ ACTIVE_RESEARCH_ONLY sau kiểm độc lập tập trung đạt, Owner duyệt riêng đúng SHA commit trước tích hợp, fast-forward riêng vào `integration/implementation` và xác minh ref từ xa trùng SHA theo §20.3. Kiểm lại quyền trước khi giao việc. Cần Owner duyệt riêng đúng cặp ID và SHA-256 Bridge của job học, quyền đọc nguồn, sổ đã đối chiếu và phân bổ cụ thể. Đề xuất này không cấp lượt, tiền kiểm tương tác, tài nguyên hay quyền tích hợp.
+
+**Phạm vi.** Chỉ một job Python 2D nghiên cứu, A rồi B. Kế thừa §§22–22.1 và §23 ngoài các thay thế cục bộ dưới đây. Không mở lại 25k, 100k, M3, 300k hay 1M. Giữ P0-01, A5/PPO-05, PRECHECK-EXT-01, LITE và S2R nguyên trạng. Không B.zip, Hybrid, T200, tập kín, final_test, ROS, Gazebo, HIL hay robot. Không cấp quyền dùng A/B cho LITE. Chấm dứt khi tiêu xong lượt, mất điều kiện, bị thu hồi, hết hạn hoặc hết ngân sách, tùy điều kiện đến trước.
+
+Áp dụng phần thiết kế “Pure PPO Reward V2 · A/B từ CP100000” đến hết brief PREP trong Ledger, UTF-8 SHA-256 `8c27be53d75329a5e9f97957a4202b7733218f9739be9d56bdc30d27f1fcc945`. OUT bất biến `/home/hazan/codex-artifacts/PPO/LPT-TRAIN-100K/af75ae2e2feafb339d4dac9ce557929f/`. Kiểm SHA-256, kích thước, manifest và COMPLETE trước nạp và khi đóng. Bảo toàn toàn bộ nguồn.
+
+| Tệp tương đối | SHA-256 |
+|---|---|
+| `CP100000/manifest.json` | `6dd2a57ebf6eaad87ed6fe27958b9569d8923f9d7e8594d6be40c07382b4e48c` |
+| `CP100000/state.json` | `792b04057ea17fff873b2bc09e70119fc866ac54cd05236f39a608777a59e9f7` |
+| `LOCK/manifest.json` | `6ba1aaff335e142aa3487456c649cc567a293531cc9536b2c3110d3454dab2c1` |
+| `RESULT/manifest.json` | `98787bfb2f643b6e8d3293ee9c8f20401457f403d9637dfab08736d1207ec0ce` |
+| `SEAL.json` | `e5ae31511cf7ef306ef8bf826e328434c5a942e9d6cf6441f8a4af17f01edcd8` |
+| `manifest.json` | `140ff9227279f1b13ddc3761600878e3aee671ceca4256b798648f380334752f` |
+
+**So sánh.** Cả hai dùng đường C của CP100000. Giữ Tanh 64×64, Gaussian, 81D/3D, scale `[0.25, 0.20, 0.80]` SI, Mecanum, Q23, cảm biến, noisy odom, 100/20/10 ms, contact, stuck, horizon và luật curriculum. Không GT vào policy, trợ phanh, ép zero hay điều khiển bằng reward. Mỗi nhánh sao y bit actor và log_std của cha. Khởi tạo critic mới đúng một lần với RNG tách seed 30122611 rồi sao y cho cả hai. Dừng nếu có tham số chung không bảo toàn actor. Adam mới cùng nhóm, LR 3e-5 và cấu hình cha. Không mang moments, value, GAE, return hay episode dở. Cùng bản sao curriculum C0 và lịch, cùng episode mới, seed học 30122601, giữ RNG, phân tách train–DEV và theo dõi theo cấp và chỉ số episode. Khóa hash cấu hình, tensor, nhóm Adam và dự đoán trơ trước bước đầu.
+
+**Thưởng.** A giữ V1 đúng thứ tự số học. B chỉ thay base khi chưa terminated, kể cả horizon. D (m), v phẳng (m/s), w tuyệt đối (rad/s) lấy cuối khoảng như V1, H là giây giữ liên tục T5 chặn tại 1 và mất điều kiện thì về 0. C, S, Phi, thứ tự và phép kiểm giữ giữa tick theo V1. Với sat chặn vào [0,1],
+
+```text
+g = sat((.20-D)/.15)
+Ev = sat((v-.03)/.22)
+Ew = sat((w-.05)/.75)
+L0 = .01 + .01*D/(D+.10) + .02*C + .05*S
+base_B = -L0 - g*(.040*Ev+.080*Ew) + .005*H_next
+Phi = 3*(exp(-D/1.50)-1) + .50*H
+reward = base + .995*Phi_next - Phi_prev
+```
+
+Giữ +15 khi T5 tự dừng liên tục 1 s trong 50 mm, v ≤ 0,03 và w ≤ 0,05, health hợp lệ, không va hay dừng cưỡng bức. Va ưu tiên đầu, va/ngoài miền/kẹt nhận −15. Terminal thật có Phi_next bằng 0. Timeout giữ Phi_next thật và bootstrap đúng một lần. Lỗi hạ tầng không sinh mẫu. Không chỉnh thưởng hay đổi runner giữa hai nhánh.
+
+**Lượt và kiểm.** Khóa nguồn, mã, pin, lịch và kiểm trơ đúng caller như §22.1. Mỗi nhánh tối đa 50.000 bước mới (195 × 256 + 80), tổng tối đa 100.000 mới. Hai epoch, batch 64, dư thật 16, giữ GAE, KL và entropy, tối đa 1.564 cập nhật Adam mỗi nhánh. Hai rollout đầu (512 bước) nằm trong hạn mức, chỉ tiếp tục khi kiểm reward, cập nhật thật và nạp sạch đạt. Một writer, dấu tiêu thụ bền trước từng rollout và ca, checkpoint nguyên tử tại biên, kiểm hash và nạp sạch. Giữ bằng chứng và ghi INCOMPLETE nếu lỗi sau tiêu thụ. Không bù, không lặp, chỉ phục hồi trạng thái bền chưa tiêu theo quyền gốc khi xác định duy nhất bước tiếp theo.
+
+Khóa cả hai CP cuối trước DEV. Mỗi nhánh chấm xác định duy nhất một lần đúng 48 cảnh cũ theo LOCK, thứ tự 16+16+16, seed 29122602, RNG và trạng thái tách biệt. Tối đa 1.200 bước/ca, 57.600/nhánh, 115.200 bước DEV mới gộp. Báo đủ vết 10 ms, chỉ tiêu §22.1, bảng cặp, chia nhóm, thành phần thưởng train, chi phí và độ bất định. Không dùng DEV chỉnh hệ số, chọn CP giữa chừng hay so trị thưởng hai hàm để xếp hạng. Chỉ đề xuất thử tiếp khi hơn ít nhất 5 T5 ròng theo cặp, vào 50 mm ít nhất 46/48, va tối đa 1 ca và không hơn bên kia quá 1, mọi ca hợp lệ và quy đúng health/forced. Giữ T5 chính thức, nêu giới hạn một seed và DEV dùng lại. Nếu không nhánh nào đạt, chỉ đề xuất một biến thử kế tiếp. Không tự cấp thêm lượt.
+
+**Sổ.** Giữ 6 giờ DEV trong 144 giờ, 8 GiB đỉnh, 48 GiB ghi gộp, RAM động §23, tính cả chờ, kiểm, tích hợp và đóng. Không tự hoàn dự trù. Đề xuất trần job sau 75 phút và 2 GiB ghi gộp hai nhánh, cần cấp riêng và đủ dự phòng kiểm độc lập. Thiếu số dư thì dừng trước bước đầu. Dừng học và DEV trước 21:39:22 ngày 03/01/2027, đóng trước 09:39:22 ngày 04/01/2027 giờ Việt Nam.

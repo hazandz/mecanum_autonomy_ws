@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Plan ID | `PEP-001` |
-| Revision | `0.10.24` LPT-100K-PROPOSAL R2 theo ACR Roadmap B §22.1 và §23 |
+| Revision | `0.10.25` PPO-REWARD-V2-AB theo ACR Roadmap B §22.2 |
 | Architecture status | `ARCHITECTURE_FROZEN`, `IMPLEMENTATION_READY`, `NOT_YET_REAL_ROBOT_VALIDATED` |
 | Immutable baseline | `baseline/architecture-frozen-20261002` at `86beff623dba3683f643c851a4a1374c635178b3` |
 | Integration line | `integration/implementation` |
@@ -1235,3 +1235,8 @@ remote ref is verified.
 - Từ rev.0.10.23, nhánh `lpt-100k-resource-r2` trên `integration/implementation` tại `0a950d7bec1c8dcb8bde83b3886f6186d36bc809`. SHA ứng viên R2 là commit con trực tiếp của base trên nhánh này. Xem ACR Roadmap B §22.1, §23 và Ledger LPT-100K-PROPOSAL.
 - PENDING_ACTIVATION theo §20.3 riêng. Cần kiểm độc lập đạt, Owner duyệt riêng đúng SHA trước fast-forward và xác minh ref từ xa. Sau đó cần job Bridge riêng cho đoạn DEV_ONLY từ CP25000 tới 100k và một lần dùng lại 48 cảnh DEV. Giữ sổ chung, hạn cũ và trạng thái các WP chính thức. RUNTIME_NOT_APPROVED.
 - Chỉ job mới sau kích hoạt áp dụng §23 về RAM động theo thứ tự PPO, LITE, S2R. Không đổi quyền, hạn mức khác hoặc job đã khóa.
+
+## PPO-REWARD-V2-AB · PEP-001 rev.0.10.25
+
+- Từ rev.0.10.24, nhánh đề xuất `ppo-reward-v2-ab-prep-20261230` trên base `63872508c2e7d8dc75559a7caa06ff7328b5d52b`. Xem ACR Roadmap B §22.2 và Ledger PPO-REWARD-V2-AB. Chỉ DEV_ONLY, PENDING_ACTIVATION theo §20.3, RUNTIME_NOT_APPROVED.
+- Kiểm độc lập, Owner duyệt riêng đúng SHA trước fast-forward, xác minh ref từ xa rồi mới xét job học và phân bổ riêng. Không cập nhật tiến độ WP, mở lại lượt đã tiêu hoặc thay đổi quyền hiện hành.
