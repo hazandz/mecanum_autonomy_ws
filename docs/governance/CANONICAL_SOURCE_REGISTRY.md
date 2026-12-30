@@ -1096,3 +1096,7 @@ Tra ACR Roadmap B §23.1 và §20.3, PEP-001 rev.0.10.26, Ledger TRAIN-FIRST-TIM
 ## PPO AUTONOMOUS TRAINING & IMPROVEMENT · DEV_ONLY
 
 Tra ACR Roadmap B §23.2, §20.3, §22.2, PEP-001 rev.0.10.27 và Ledger PPO-AUTONOMOUS. PENDING_ACTIVATION. Chỉ source/checkpoint đã khóa của chiến dịch DEV nghiên cứu sau A/B; không chọn nguồn runtime canonical.
+
+## DYNAMIC RESOURCE MANAGEMENT & TRAIN-FIRST · ba lane nghiên cứu
+
+Tra ACR Roadmap B §23.3 (ưu tiên về tài nguyên hành chính trong scope mới), §20.3, PEP-001 rev.0.10.28 và Ledger DYNAMIC-RESOURCE-TRAIN-FIRST. PENDING_ACTIVATION. Giữ mọi nguồn, proof, giới hạn kỹ thuật, quyền runtime và phạm vi ngoài nghiên cứu.

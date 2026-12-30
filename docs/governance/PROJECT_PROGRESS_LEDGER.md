@@ -2058,3 +2058,8 @@ M3-R2 e40a8b054e812e3f9dfc1044d4a45ce6, SHA-256 báo cáo Bridge aa9bcc68eaad93b
 
 - Owner yêu cầu hoàn thành A/B rồi nghiên cứu tự cải thiện reward/curriculum/hyperparameter, mô hình thuần và T5 không đổi, 25k–50k mỗi thử nghiệm ngắn. ACR §23.2, PEP-001 rev.0.10.27, PENDING_ACTIVATION. Không lặp A/B.
 - Base `0a3ff0c07f1562026adc4bd3215f9b6d6b464176`, FF `3887440bb34632923e34445335b4bd33` đã xác minh. A/B ban đầu `6f1f0c663eed516c965209da9579b7e5` dừng trước entry, 0 bước/marker; R1 `4a4f49647c8ee0155dd9e7666c7672bc` digest `acd2cd60a7bde08faca4d0e2d694604397181f39dcdb01429c0a0d2bb76a78f4` đã đăng ký để bàn giao receipt authority, chưa có kết quả. Chỉ xét phase mới sau A/B hợp lệ. Không tuyên T5 PASS, không cấp lượt, không sửa lịch sử sổ.
+
+## DYNAMIC-RESOURCE-TRAIN-FIRST · ngày 30/12/2026 giờ Việt Nam
+
+- Owner yêu cầu thay tất cả trần tài nguyên hành chính (RAM, giờ, 48 GiB ghi, 8 GiB đỉnh, artifact, 1M bước và vòng nghiên cứu, dự trù/đối soát) bằng quản lý động, dọn dữ liệu dư thừa theo proof, ưu tiên PPO > LITE > S2R. ACR §23.3, PEP rev.0.10.28, PENDING_ACTIVATION. Base `c8ef0b7e5c93329af9eaf33f23f546e42f683af6`. Không thay quyền job đang chạy hay quyền runtime.
+- A/B đã hoàn tất; M01–M08 sau A/B đã tiêu 200.704 bước. M08 `323c28745123958df834b92b24d174cd` đã tiêu 25.088 bước, 9/48 T5 so với B 26/48, M06 28/48 (tiếp cận kém hơn). Job `662c23ec310e770cf5e3ded6a258ca60` dừng gate ghi toàn thiết bị, 0 bước mới và không giải phóng 1.816.207.360 B dự trù. Giữ lịch sử, không replay; §23.3 không tuyên T5 PASS hoặc hoàn chi phí, bỏ quota cho job mới. B readout `c67d0fee396b13cf7d2e53d6f09c3041` HOLD thiếu contact mỗi physics tick; chưa Gazebo. S2R chỉ offline, không SIM_TO_REAL_PASS/REAL_READY.

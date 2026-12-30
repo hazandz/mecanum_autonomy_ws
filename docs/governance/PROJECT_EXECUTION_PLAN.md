@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Plan ID | `PEP-001` |
-| Revision | `0.10.27` PPO AUTONOMOUS TRAINING theo ACR Roadmap B §23.2 |
+| Revision | `0.10.28` DYNAMIC RESOURCE MANAGEMENT theo ACR Roadmap B §23.3 |
 | Architecture status | `ARCHITECTURE_FROZEN`, `IMPLEMENTATION_READY`, `NOT_YET_REAL_ROBOT_VALIDATED` |
 | Immutable baseline | `baseline/architecture-frozen-20261002` at `86beff623dba3683f643c851a4a1374c635178b3` |
 | Integration line | `integration/implementation` |
@@ -1250,3 +1250,8 @@ remote ref is verified.
 
 - Từ rev.0.10.26, nhánh đề xuất `research-ppo-autonomous-20261230` từ integration/implementation tại `0a3ff0c07f1562026adc4bd3215f9b6d6b464176`, ACR §23.2, PENDING_ACTIVATION theo §20.3. Kích hoạt sau khi đối soát A/B §22.2 và Owner duyệt đúng SHA, một fast-forward riêng và Workspace xác minh ref. Job nghiên cứu mới phải có exact ID/digest và phân bổ riêng.
 - Trong phạm vi §23.2, tự thực thi vòng cải thiện; không audit/change-control riêng mỗi thử nghiệm nhỏ, giữ evidence, số dư và điều kiện kỹ thuật. Giữ mọi cổng runtime, dự án chính thức, T200, HIL và quyền robot. RUNTIME_NOT_APPROVED.
+
+## DYNAMIC-RESOURCE-TRAIN-FIRST · PEP-001 rev.0.10.28
+
+- Từ rev.0.10.27, đề xuất nhánh `research-dynamic-resource-train-first-20261230` trên integration/implementation tại `c8ef0b7e5c93329af9eaf33f23f546e42f683af6`. ACR §23.3, PENDING_ACTIVATION theo §20.3. Chỉ bỏ trần hành chính ba lane nghiên cứu mới sau kiểm tập trung, exact SHA Owner, FF riêng và xác minh ref. Owner có thể cấp riêng FF này theo tài nguyên thực, không chặn bởi quota bị thay. Không sửa job đã khóa/đang chạy, không hồi tố.
+- Job PPO DEV tiếp tục từ evidence A/B–M08, tự kiểm và cải thiện trong scope lớn; giữ số bước/lineage/seed/ca đã tiêu và no-replay, T5, 81D/3D, technical timeout; không yêu cầu số dư hành chính. LITE và S2R độc lập offline, tài nguyên động theo §23.3, quyền dọn exact đã xác minh nếu job được cấp. Mọi job cần exact ID/digest. Giữ §21.3, AGENTS §7.3 và toàn bộ runtime/safety/robot authority; RUNTIME_NOT_APPROVED.
