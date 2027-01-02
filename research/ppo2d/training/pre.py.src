@@ -1,0 +1,23 @@
+import sys
+sys.path.insert(0,'.')
+from run31 import *
+parent=P(os.environ.get('P','005d384c47af4b0d6c26c2147ac0a372'))
+parent=P('PPO/PATH/5add8c4b76cbae1b98c9b165ccb7c299')
+rec=get(parent/'out/M31/24576.json')
+def init():
+ assert rec['weights']=='81978caefe36d85af8bc49ea1b850d62e0c016e0c861e9eee404bc6c54bdf941'
+ path=parent/rec['path']
+ assert sha(path/'weights.pt')==rec['weights']
+ return restore(path,rec['pin'])
+if __name__=='__main__':
+ tests()
+ p=init()
+ cfg=get(parent/'out/M31/config.json')
+ for f,h0 in cfg['source'].items():
+  assert sha(parent/f)==h0,f
+ z=get(parent/rec['path']/'state.json')
+ assert z['config']==cfg and z['steps']==24576 and z['lineage']==362480
+ for k,v in z['records'].items():assert sha(parent/'out/M31'/k)==v
+ for n in ['M10','M17','M24','M26','B']:net(n)
+ save('out/parent.json',dict(path=str(parent),rec=rec,cfg=cfg,line=line,actor=p.policy_net.tolist(),unchanged={str(f):sha(f) for f in [*P('candidate').glob('*'),P('core.py'),P('eval.py'),P('measure.py'),P('model30.py')] if sha(f)==sha(parent/f)}))
+ print(p.policy_net)

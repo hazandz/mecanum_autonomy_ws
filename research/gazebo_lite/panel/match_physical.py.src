@@ -1,0 +1,27 @@
+from pathlib import Path
+from telemetry import collect
+import sys,json,csv,math
+p=Path(sys.argv[1]);d=collect(p)
+assert d['closed'] and d['zero']==2 and d['rc0'] and d['gap']<=2 and not d['reasons'] and not d['residue'] and set(d['child_rc'].values())=={'0'}
+z=json.load(open(p/'score.json')); assert not z['errors']
+series={};seen=0;faults=[]
+for l in open(p/'samples.jsonl'):
+ if not l.startswith(tuple('{"kind": "'+k+'"' for k in ['outcome','checked','encoding','reject','witness','reset'])):continue
+ a=json.loads(l);k=a['kind']
+ if k=='reject':faults.append(a)
+ if k=='encoding':assert a['variant']=='B' and not a['events']
+ if k=='witness':
+  assert a['quality']=='OK' and a['frame']=='base_link'
+  series[a['ns']]=a['body']
+ if k=='checked':seen+=1
+ if k=='reset':begin=a['ns']
+ if k=='outcome':end=a['ns'];t=a['success']
+assert list(series)==list(range(begin,end+1,10000000)) and seen==len(series) and not faults
+assert not any(max(float(x['vx']),float(x['vy']))>1e-4 for x in csv.DictReader(open(p/'compare.csv')) if not(z['ecm'] or z['sweep']))
+w=[v for k,v in series.items() if t and k>=t]
+assert not z['T5'] or len(w)==301
+vmax=max((math.hypot(*v[:2]) for v in w),default=None);wmax=max((abs(v[2]) for v in w),default=None)
+stop=z['stop'] and vmax<=.01 and wmax<=.02
+v=dict(status='VALID',checked=seen,hold=stop,vxy=vmax,wz=wmax,T5=z['T5'],active=z['active'],clear=z['clear_lower'],hit=z['ecm'] or z['sweep'])
+print(v)
+with open(p/'safety.json','x') as f:json.dump(v,f)

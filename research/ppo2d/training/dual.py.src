@@ -1,0 +1,52 @@
+import sys
+sys.path.insert(0,'.')
+from field import *
+from testcurve import test
+from curve_trial import good
+def project(x,curve):
+ y=mapped(x,curve[:3])
+ a,h,j=curve[3:]
+ d=x[:,72].double()*10
+ r=d.pow(j)
+ y[:,72]=T.maximum(y[:,72],(.1*a*r/(r+h**j)).float())
+ return y
+class Dual(Local):
+ def compute(self,x):
+  dist,_=run35.Wide.compute(self,project(x,self.curve))
+  value=self.value_net(self.parent.features(x)[1])
+  scale=.035+.965*((10*x[:,72:73]-.08)/.32).clamp(0,1)
+  sd=self.parent.log_std.exp()*scale
+  if self.explore:sd=T.maximum(sd,x.new_tensor(self.explore))
+  return Normal(dist.mean,sd),value
+def build(r,curve):
+ old=restore_local(r);p=Dual(35);p.load_state_dict(old.state_dict());p.curve=curve
+ b,c,k,a,h,j=curve
+ assert 0<a<b and min(c,k,h,j)>0 and abs(b*(1+(c/b)**k)*b**k/(b**k+c**k)-b)<1e-14
+ with T.no_grad():
+  for i in range(0,1000000,25000):
+   u=T.arange(i,i+25001)/1e6;x=u[:,None].expand(-1,81)
+   v=project(x,curve)[:,72]
+   assert v.isfinite().all() and (v[1:]>=v[:-1]).all() and (v>=0).all() and (v<=1).all() and T.equal(v[u>=b/10],u[u>=b/10])
+  x=T.rand(128,81);x[:,72]=T.linspace(0,.04,128)
+  y=project(x,curve);assert T.equal(x[:,:72],y[:,:72]) and T.equal(x[:,73:],y[:,73:])
+  aa,bb=old.compute(x);cc,dd=p.compute(x);assert T.equal(bb,dd) and T.equal(aa.stddev,cc.stddev)
+ return p
+def dual_restore(r):
+ f=atomic.read(r['path'],r['pin']);s=json.loads(f['state.json']);cfg=s['config']
+ assert all(sha(f)==v for f,v in cfg['source'].items())
+ assert h(f['weights.pt'])==r['weights']==cfg['parent']['weights']
+ p=build(cfg['parent'],cfg['opt']['curve'])
+ assert l.hashes(p)==s['model'] and np.array_equal(p.infer(np.array(s['obs'],'f')),s['mean'])
+ return p
+if __name__=='__main__':
+ for arg in sys.argv[1:]:
+  n,c,k,a,h0,j=arg.split(':');r=get('space.ref')
+  curve=[.188,float(c),int(k),float(a),float(h0),int(j)]
+  p=build(r,curve)
+  save(n+'.json',dict(curve=curve,source=sha('dual.py'),parent=r))
+  for s,ids in [('dev',[6,7,0,1]),('stress',[0,1,5,10]),('fresh',[5,16])]:study(n,p,s,ids)
+  test(p,n,[2,7,8,20,30])
+  if good(n,'dev',[6,7,0,1]) and good(n,'fresh',[5,16]) and all(get(f'out/diagnostic_{n}/{i}.json')['stop'] for i in [2,7,8,20,30]):
+   for s in ['dev','fresh','stress','wallstress']:
+    study(n,p,s)
+    if s in ['dev','fresh'] and not good(n,s,range(len(get(s+'.json')))):break

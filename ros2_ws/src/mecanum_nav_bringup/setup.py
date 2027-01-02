@@ -8,6 +8,14 @@ setup(
     version='0.1.0',
     packages=find_packages(exclude=['test', 'test.*']),
     data_files=[
+        ('share/' + package_name + '/config/manual_slam',
+         ['config/manual_slam/mapper_params_online_async.yaml']),
+        ('share/' + package_name + '/launch', [
+            'launch/manual_slam.launch.py',
+            'launch/manual_slam_ydlidar_x3.launch.py',
+            'launch/manual_slam_bno055_i2c.launch.py',
+            'launch/manual_slam_mapping.launch.py',
+        ]),
         (
             'share/ament_index/resource_index/packages',
             ['resource/' + package_name],

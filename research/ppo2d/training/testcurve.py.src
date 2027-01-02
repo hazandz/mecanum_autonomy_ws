@@ -1,0 +1,32 @@
+import sys
+sys.path.insert(0,'.')
+from branch import *
+def verifycurve(p,curve):
+ b,c,k=curve
+ with T.no_grad():
+  for j in range(0,1000000,25000):
+   d=T.arange(j,j+25001)/1e6
+   x=d[:,None].expand(-1,81)
+   y=mapped(x,curve)[:,72]
+   assert y.isfinite().all() and (y[1:]>=y[:-1]).all() and (y>=0).all() and (y<=1).all() and T.equal(y[d>=b/10],d[d>=b/10])
+  assert abs(b*(1+(c/b)**k)*b**k/(b**k+c**k)-b)<1e-14
+  x=T.rand(128,81);x[:,72]=T.linspace(0,.04,128)
+  p.curve=curve;dist,v=p.compute(x)
+  p.curve=None;orig,w=p.compute(x)
+  assert T.equal(v,w) and T.equal(dist.stddev,orig.stddev)
+  p.curve=curve
+def test(p,name,ids):
+ cases=get('ind.lock');root=P('out')/('diagnostic_'+name);root.mkdir()
+ for j in ids:
+  m,rows=episode(p,cases[j]);f=root/f'{j}.gz'
+  atomic.write(f,gzip.compress(l.serial(rows),1,mtime=0));m.update(trace=sha(f),id=j)
+  save(root/f'{j}.json',m)
+  print(name,j,m['reason'],m['stop'],m.get('vmax'),m.get('drift'))
+if __name__=='__main__':
+ for arg in sys.argv[1:]:
+  name,ref,b,c,k,inds,dev=arg.split(':')
+  curve=[float(b),float(c),int(k)]
+  r=get(ref);p=restore_local(r);verifycurve(p,curve)
+  save(name+'.json',dict(curve=curve,source=sha('distance.py'),test=sha(__file__),parent=r))
+  if inds:test(p,name,list(map(int,inds.split(','))))
+  if dev:panel(name+'_dev',p,range(12) if dev=='all' else map(int,dev.split(',')))

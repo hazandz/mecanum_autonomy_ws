@@ -1,0 +1,43 @@
+{
+  "type": "PPO-SIMPLE-2D-M3a",
+  "version": 1,
+  "profile": "RESEARCH_PY2D_V1",
+  "runtime_eligible": false,
+  "case": "M3a",
+  "train": 8127301,
+  "order": [
+    "empty",
+    "mid"
+  ],
+  "evaluation": "cases.py",
+  "fixture": 9517,
+  "replay": 3481,
+  "vectors": "C2 empty,mid x [941,942,943,944] reset observations; fixed order",
+  "rng": "MT19937 Python theo khối 8, seed riêng từng cảnh. CPU Torch và NumPy mới.",
+  "steps": 25600,
+  "rollout": 256,
+  "semantics": "unsquashed diagonal Gaussian z, PPO log_prob(z), clip only at env, one local Q23",
+  "density": "exact float32 via Torch Normal ordered sum; float64 absolute error <= 0.00002",
+  "gae": "exact SB3 2.7.0 float32 per row, separate binary64 maximum",
+  "metrics": "plan.md",
+  "ppo": {
+    "n_steps": 256,
+    "batch_size": 64,
+    "n_epochs": 2,
+    "learning_rate": 0.00003,
+    "gamma": 0.995,
+    "gae_lambda": 0.95,
+    "clip_range": 0.2,
+    "target_kl": 0.02,
+    "ent_coef": 0.001,
+    "vf_coef": 0.5,
+    "max_grad_norm": 0.5,
+    "use_sde": false,
+    "device": "cpu"
+  },
+  "arch": [
+    64,
+    64
+  ],
+  "log_std_init": -0.7
+}

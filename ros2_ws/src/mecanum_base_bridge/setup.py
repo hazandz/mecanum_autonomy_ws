@@ -14,6 +14,8 @@ setup(
         ('share/' + package_name + '/config', [
             'config/sim_eval_wheel_imu_ingress.static.yaml',
             'config/sim_eval_wheel_imu_runtime_source.yaml',
+            'config/uart_bridge.yaml',
+            'config/slam_manual_joy.yaml',
         ]),
         ('share/' + package_name + '/config/bridge', [
             'config/bridge/sim_eval_wheel_imu_ingress.runtime.yaml',
@@ -22,7 +24,8 @@ setup(
             'launch/sim_eval_wheel_imu_ingress.launch.py',
         ]),
     ],
-    install_requires=['setuptools'],
+    install_requires=['setuptools', 'pyserial==3.5', 'PyYAML>=6,<7', 'rfc8785==0.1.4'],
+    extras_require={'hardware-config': ['PyYAML>=6,<7', 'rfc8785==0.1.4']},
     zip_safe=True,
     maintainer='Hazan',
     maintainer_email='hazard@example.com',

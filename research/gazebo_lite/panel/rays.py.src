@@ -1,0 +1,50 @@
+import json,math,sys,numpy as np
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'ppo2d'))
+import sensor
+def errors(p,b,r):
+ x,y,a=p
+ x+=sensor.OFFSET*math.cos(a);y+=sensor.OFFSET*math.sin(a)
+ boxes=[(-4,4,-4,4)]+([b] if b else [])
+ d=np.radians(np.arange(-180,180))+a
+ u,v=np.cos(d),np.sin(d)
+ z=np.full(360,math.inf)
+ edge=np.zeros(360,bool)
+ with np.errstate(divide='ignore'):
+  for l,h,j,k in boxes:
+   for X in [l,h]:
+    T=(X-x)/u
+    z=np.where((T>0)&(j<=y+T*v)&(y+T*v<=k),np.minimum(T,z),z)
+    for Y in [j,k]:
+     edge|=np.cos(d-math.atan2(Y-y,X-x))>=math.cos(math.radians(1.1))
+   for Y in [j,k]:
+    T=(Y-y)/v
+    z=np.where((T>0)&(l<=x+T*u)&(x+T*u<=h),np.minimum(T,z),z)
+ assert np.allclose(z,sensor.rays(p,b))
+ return np.abs(z-r),edge,z
+def check(folder):
+ root=Path(folder)
+ p,g,b=json.load(open(root/'case.json'))[2:]
+ data=[json.loads(l) for l in open(root/'samples.jsonl')]
+ gt={x['ns']:x for x in data if x['kind']=='gt'}
+ vals=[];inside=[];bad=[]
+ for x in data:
+  t=x['ns']
+  if x['kind']!='scan' or t not in gt or t<1200000000:continue
+  p=[gt[t][k] for k in ('x','y','yaw')]
+  r=np.asarray(x['r'],float)[::len(x['r'])//360][:360]
+  err,edge,z=errors(p,b,r)
+  vals.extend(err[~edge]);inside.extend(err[edge])
+  bad.extend(np.where((err>.03)&~edge)[0]-180)
+ from collections import Counter
+ if vals:print(folder,len(vals),np.quantile(vals,[.5,.99,1]),max(inside),Counter(bad).most_common(10))
+if __name__=='__main__':
+ for folder in sys.argv[1:]:check(folder)
+def events(path):
+ data=(path/'samples.jsonl').read_text()
+ i=0;result=[];decoder=json.JSONDecoder()
+ while i<len(data):
+  if data[i].isspace():i+=1;continue
+  row,i=decoder.raw_decode(data,i)
+  result.append(row)
+ return result

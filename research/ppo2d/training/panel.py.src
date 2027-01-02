@@ -1,0 +1,57 @@
+import sys
+sys.path.insert(0,'.')
+from base import *
+def probe(e,p,o):
+ s=e.state;e._check();assert s.hold.attributed() and s.done and not s.contact
+ origin=s.p[:2];pos=s.p;est=s.estimate;last=s.issued_tick;q=s.limiter
+ v=s.instantaneous;vmax=math.hypot(*v[:2]);wmax=abs(v[2]);dmax=s.distance;drift=0.;trace=[];clear=e.margin
+ for tick in range(s.tick,s.tick+300,10):
+  a=infer(p,o);target=limiter.decode(a);rows=[]
+  for t in range(tick,tick+10):
+   if t%2==0:q=limiter.update(q,target,(t-last)*10000000);last=t
+   v=limiter.velocity(q);dt,hit,g=travel(e.c,t,pos,v);clear=min(clear,g)
+   rows.append([pos,v,q,dt,hit])
+   if hit:return dict(stop=False,post_hit=True,post_clear=0,post=len(trace)+1),trace+[[tick,o.tolist(),a.tolist(),rows]]
+   assert dt==.01
+   vx,vy,w=v;vmax=max(vmax,math.hypot(vx,vy));wmax=max(wmax,abs(w))
+   def far(point):
+    x,y=ph.local(pos,point)
+    times=[0.,*ph.extrema(-w*(x*vx+y*vy),vx*vx+vy*vy-w*(y*vx-x*vy),w,dt),dt]
+    return max(math.dist(ph.advance(pos,v,u)[:2],point) for u in times)
+   dmax=max(dmax,far(e.goal));drift=max(drift,far(origin))
+   pos=ph.advance(pos,v,dt);meas=ph.encoder(v,dt)[1];est=ph.advance(est,meas,.01)
+  trace.append([tick,o.tolist(),a.tolist(),rows])
+  def tag(t,x,src):return sensor.Sample(s.epoch,t,t*10000000,x,src)
+  o,_=sensor.assemble(s.epoch,t+1,e.goal,tag(t+1,scan(e.c,t+1,pos),sensor.SRC),tag(t+1,(est,meas),'FK'),tag(last,limiter.norm(q),'Q23'))
+ return dict(stop=vmax<=.01 and wmax<=.02 and drift<=.01 and dmax<=.05,vmax=vmax,wmax=wmax,drift=drift,dmax=dmax,post_clear=clear,post_hit=False,post=len(trace)),trace
+def episode(p,c):
+ e=Env([c]);o,_=e.reset();tr=[];side=0;tail=[]
+ while True:
+  if e.n%64==0:resource40.check()
+  a=infer(p,o);old=e.state
+  o,r,t,b,i=e.step(a);s=e.state
+  tr.append([old.tick,old.p,a.tolist(),s.p,s.distance,e.margin,s.hold.ns,s.estimate,s.limiter,s.instantaneous,r])
+  if c['kind'] in ['wide','static','bypass']:
+   l,h,y,z=c['blocks'][0]
+   for tick,last,q,dt,delta,measured,pos in e.last_ticks:
+    if abs(pos[0]-(l+h)/2)<.0033 and (pos[1]>z or pos[1]<y):side=1 if pos[1]>z else -1
+  if t or b:break
+ assert i['T5']==(i['reason']=='goal')
+ sec=s.contact[0] if s.contact else s.tick*.01
+ m=dict(seed=c['seed'],kind=c['kind'],steps=e.n,reason=i['reason'],t5=i['T5'],near=e.near,hold=e.peak/1e9,error=s.distance,clear=e.margin,length=e.length,time=sec,speed=e.length/sec,side=side,active=bool(side and i['T5'] and s.p[0]>c['plane']+.4),v=math.hypot(*s.instantaneous[:2]),w=abs(s.instantaneous[2]),post=0,stop=None)
+ if i['T5']:
+  ext,tail=probe(e,p,o);m.update(ext)
+ return m,[tr,tail]
+def panel(name,p,ids):
+ d=P('out')/name;d.mkdir(exist_ok=True)
+ cases=get('dev.json')
+ for j in ids:
+  f=d/f'{j}.json'
+  if f.exists():continue
+  atomic.write(d/f'{j}.start',l.serial([time.time(),sha('panel.py'),sha('dev.json'),l.hashes(p)]))
+  m,rows=episode(p,cases[j]);g=d/f'{j}.gz'
+  atomic.write(g,gzip.compress(l.serial(rows),1,mtime=0));m.update(trace=sha(g),id=j)
+  save(f,m)
+  print(name,j,m['steps'],m['reason'],m['active'],m['stop'],*[round(m.get(k,0),4) for k in ['clear','speed','vmax','wmax','drift']],time.time())
+if __name__=='__main__':
+ for n in sys.argv[1:]:panel(n,load(n),range(12))

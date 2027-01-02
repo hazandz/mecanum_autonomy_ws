@@ -1,0 +1,50 @@
+from common import *
+from torch import nn
+from torch.distributions import Normal
+class Actor(nn.Module):
+ # Cơ sở Fourier chẵn/lẻ theo phép phản xạ. Mọi hệ số vận tốc mới đều học từ 0.
+ def __init__(self,parent):
+  super().__init__()
+  self.base=parent.requires_grad_(False)
+  theta=T.deg2rad(T.arange(72)*5.-178.)
+  self.register_buffer('cos',theta.cos());self.register_buffer('sin',theta.sin())
+  self.policy_net=nn.Parameter(T.zeros(6))
+  self.value_net=nn.Sequential(nn.Linear(10,32),nn.Tanh(),nn.Linear(32,1))
+  self.log_std=nn.Parameter(T.tensor([.145,.18,.013]).log(),requires_grad=False)
+  self.optimizer=T.optim.Adam([dict(params=[self.policy_net],lr=.003),dict(params=self.value_net.parameters(),lr=.004)],eps=1e-5)
+ def features(self,x):
+  d=x[:,72]*10;s=x[:,73:74];c=x[:,74:75]
+  u=c*self.cos+s*self.sin;v=c*self.sin-s*self.cos
+  r=x[:,:72]*8
+  def pool(radius):
+   f=(radius-r).relu()*(2*(u-1)).exp()
+   m=f.sum(1)
+   return m/(m+1), (f*v).sum(1)/(m+.25)
+  a,b=pool(1.35);e,f=pool(.72)
+  b=T.tanh(8*b);f=T.tanh(5*f)
+  g=T.tanh(d*2)
+  return T.stack([g,a*g,e*g,b*g,f*g,(b*e)*g],1),T.stack([d,g,a,e,b.abs(),f.abs(),x[:,75].abs(),x[:,76].abs(),x[:,77].abs(),r.min(1).values],1)
+ def compute(self,x):
+  features,state=self.features(x)
+  y=self.base.action_net(self.base.mlp_extractor.policy_net(x))
+  z=features*self.policy_net
+  h=z[:,:3].sum(1);v=z[:,3:].sum(1)
+  c=x[:,74];s=x[:,73]
+  mu=y+T.stack([h*c-v*s,1.25*(h*s+v*c),T.zeros_like(h)],1)
+  # Chỉ thay độ lệch chuẩn khi lấy mẫu, không thay giá trị trung bình.
+  scale=.035+.965*((10*x[:,72:73]-.08)/.32).clamp(0,1)
+  return Normal(mu,self.log_std.exp()*scale),self.value_net(state)
+ def forward(self,x,deterministic=False):
+  dist,v=self.compute(x);z=dist.mean if deterministic else dist.sample()
+  return z,v,dist.log_prob(z).sum(1)
+ def evaluate_actions(self,x,z):
+  dist,v=self.compute(x)
+  return v,dist.log_prob(z).sum(1),dist.entropy().sum(1)
+ def get_distribution(self,x):
+  from types import SimpleNamespace
+  return SimpleNamespace(distribution=self.compute(x)[0])
+ def predict_values(self,x):return self.compute(x)[1]
+ def set_training_mode(self,mode):self.train(mode)
+ @T.no_grad()
+ def infer(self,o):
+  return self.compute(T.from_numpy(o[None].copy()))[0].mean[0].numpy().clip(-1,1)

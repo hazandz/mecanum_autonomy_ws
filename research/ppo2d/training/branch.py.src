@@ -1,0 +1,82 @@
+import sys
+sys.path.insert(0,'.')
+from distance import *
+from pace import Pace
+class Route(Pace):
+ def step(self,a):
+  o,r,t,b,i=super().step(a)
+  v=i['parts'];v['lateral']*=self.opt.lat;v['avoid']*=self.opt.gap;v['risk']*=self.opt.gap
+  return o,sum(v.values()),t,b,i
+def restore_local(r):
+ f=atomic.read(r['path'],r['pin']);s=json.loads(f['state.json'])
+ assert h(f['weights.pt'])==r['weights']
+ p=Local(35)
+ p.load_state_dict(l.safe(f['weights.pt'],None))
+ if r!=cp():
+  p.curve=s['config']['opt']['curve']
+  for fn,hh in s['config']['source'].items():assert sha(fn)==hh,fn
+ assert l.hashes(p)==s['model'] and np.array_equal(p.infer(np.array(s['obs'],'f')),s['mean'])
+ return p
+def policy(opt):
+ r=cp() if opt.parent=='CP' else get(opt.parent)
+ p=restore_local(r);p.curve=opt.curve
+ p.explore=[opt.std,1.25*opt.std,min(.013,.4*opt.std)]
+ base=p.parent.base
+ layers=[dict(params=m.requires_grad_().parameters(),lr=lr) for m,lr in [(base.mlp_extractor.policy_net,opt.lr*.25),(base.action_net,opt.lr),(p.value_net,.004)] if lr]
+ if opt.radial:layers.append(dict(params=[p.parent.policy_net.requires_grad_()],lr=opt.radial))
+ if opt.wall:layers.append(dict(params=[p.policy_net],lr=opt.wall))
+ else:p.policy_net.requires_grad_(False)
+ p.optimizer=T.optim.Adam(layers,eps=1e-5)
+ return p,r
+def curriculum(opt):
+ cases=get('train.json')
+ if opt.route:
+  cases=[c for c in cases if c['kind']=='wide']+cases
+ return get('near.json')[:opt.near]+cases
+def trial(opt):
+ root=P('out')/opt.name;root.mkdir()
+ p,r=policy(opt);low_variance(opt.lam)
+ random.seed(opt.seed);np.random.seed(opt.seed);T.manual_seed(opt.seed)
+ c=curriculum(opt)
+ src=[*P('candidate').glob('*'),*P('.').glob('*.py'),*map(P,['worker','dev.json','train.json','near.json','ind.lock','protocol.md','parents.json','scenes.lock','verified.json'])]
+ cfg=dict(opt=vars(opt),parent=r,source={str(f):sha(f) for f in src},versions=l.versions,time=time.time(),runtime_eligible=False)
+ save(root/'config.json',cfg)
+ s=object.__new__(l.Session);s.p=p;s.e=Route(c);s.e.opt=opt;s.vec=DummyVecEnv([lambda:s.e])
+ s.sample,s.value,s.apply=l.real_sample,l.value,l.apply
+ s.steps=s.rounds=s.epochs=s.adam=0;s.current=None
+ def before():
+  assert s.e.n==s.steps+256
+  guard('tick')
+ s.preupdate=before
+ def check(n):assert n==256 and s.steps==s.e.n==s.rounds*256
+ s.check_length=check;cnt=collections.Counter();records={}
+ for j in range(opt.blocks):
+  resource40.check()
+  atomic.write(root/f'{j}.start',l.serial([j,s.steps,time.time()]))
+  rows,u=s.collect(256)
+  for a in rows:
+   assert a['T5']==(a['reason']=='goal') and a['term']==(a['reason'] not in (None,'horizon'))
+   if a['reason']:cnt[c[a['epoch']-1]['kind']+'/'+a['reason']]+=1
+  file=root/f'{j}.zlib';atomic.write(file,zlib.compress(l.serial([rows,u]),1));records[file.name]=sha(file)
+  e=s.e
+  z=dict(config=cfg,model=l.hashes(p),opt=digest(p.optimizer.state_dict()),rng=l.rng(),mean=p.infer(s.current).tolist(),obs=s.current.tolist(),env=dict(state=asdict(e.state),scene=e.c,actions=e.actions,physics=F._sources[e][2]),episodes=cnt,steps=s.steps,adam=s.adam,records=records,partial=e.state.tick//10,lineage=r['lineage']+s.steps)
+  path=root/f'CP{s.steps}'
+  pin=atomic.publish(path,{'weights.pt':raw(p.state_dict()),'adam.pt':raw(p.optimizer.state_dict()),'state.json':l.serial(z)})
+  q=atomic.read(path,pin)
+  assert digest(l.safe(q['adam.pt'],None))==z['opt']
+  ref=dict(pin=pin,path=str(path),weights=sha(path/'weights.pt'),lineage=z['lineage'])
+  save(path.parent/f'ref{s.steps}.json',ref)
+  # Ghi hệ số và bộ nhớ sau khi xác minh checkpoint.
+  print(s.steps,s.adam,dict(cnt),round(max(a['kl'] for a in u['updates']),5),p.policy_net.detach().tolist(),guard('khối')['mem'])
+ save(root/'ref.json',ref)
+def train(name,**kw):
+ opt=argparse.Namespace(**(dict(name=name,parent='CP',curve=None,lat=4.,gap=1.25,wall=.006,lr=0.,radial=0.,std=.017,seed=9511101,mode='dense',blocks=10,lam=.75,near=0,route=True)|kw))
+ trial(opt)
+ return restore_local(get(f'out/{name}/ref.json'))
+if __name__=='__main__':
+ for arg in sys.argv[1:]:
+  if arg.startswith('{'):
+   d=json.loads(arg);ids=d.pop('ids',[]);name=d['name'];p=train(**d)
+  else:
+   name,ref,ids=arg.split(':');p=restore_local(get(ref))
+  if ids:panel(name+'_dev',p,range(12) if ids=='all' else list(map(int,ids.split(','))))

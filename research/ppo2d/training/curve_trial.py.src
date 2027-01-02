@@ -1,0 +1,19 @@
+import sys
+sys.path.insert(0,'.')
+from field import *
+from testcurve import verifycurve
+def good(n,s,ids):
+ return all(m['t5'] and m['stop'] and min(m['clear'],m['post_clear'])>=.10 and (m['kind']=='open' or m['active']) for m in (get(f'out/{n}_{s}/{i}.json') for i in ids))
+def trial(arg):
+ n,ref,b,c,k=arg.split(':');r=get(ref);p=restore_local(r)
+ curve=[float(b),float(c),int(k)]
+ verifycurve(p,curve)
+ if not P(n+'.json').exists():save(n+'.json',dict(curve=curve,source=sha('distance.py'),test=sha('testcurve.py'),parent=r))
+ assert get(n+'.json')['curve']==curve and get(n+'.json')['parent']==r
+ for s,ids in [('stress',[0,1,5,10]),('fresh',[0,5,16,19]),('dev',[0,1,2,3,8,10])]:study(n,p,s,ids)
+ if good(n,'stress',[0,1,5,10]) and good(n,'fresh',[0,5,16,19]) and good(n,'dev',[0,1,2,3,8,10]):
+  for s in ['dev','fresh','stress']:
+   study(n,p,s)
+   if s!='stress' and not good(n,s,range(len(get(s+'.json')))):break
+if __name__=='__main__':
+ for arg in sys.argv[1:]:trial(arg)

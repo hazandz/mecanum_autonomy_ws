@@ -1,0 +1,102 @@
+"""Miền mở A5. Họ G theo cases.py M3a, tách bố trí bằng khoảng tới tường."""
+import math as m
+import numpy as np
+from limiter import require
+from runner import PILOT,CONFIRM
+from fixture_env import PAIR,ROOM
+
+BLOCKS={3:[1,2,3,4]*2,0:[5]*12+[1,2,3,4],1:[6]*8+[5]*4+[1,2,3,4],
+        2:[2,3]*4+[6]*4+[1,2,3,4]}
+def stream(root,seed,level,g,i,ch):
+    return np.random.Generator(np.random.PCG64(np.random.SeedSequence([root,seed,level,g,i,ch,0])))
+
+def train(branch,seed,level,n,*,arm=None):
+    require(branch in ('A','B','C') and (seed in PILOT+CONFIRM if arm is None else
+            arm in ('A','B') and seed==30122601 and branch=='C') and
+            level in ((0,1,2) if branch=='C' else (3,)) and type(n) is int and 0<=n,'lịch mở')
+    root=311002 if branch=='C' else 311001
+    groups=BLOCKS[level]
+    b,j=divmod(n,len(groups))
+    gseq=stream(root,seed,level,1,b,1).permutation(groups).tolist()
+    g=gseq[j]
+    return disjoint(make(root,seed,level,g,b*groups.count(g)+gseq[:j].count(g)))
+
+def validation(n):
+    require(type(n) is int and 0<=n<48,'số V')
+    level,g,i=(0,5,n) if n<16 else (1,6,n-16) if n<32 else (3,1+(n-32)//4,n%4)
+    return make(321001,29122602,level,g,i)
+
+def make(root,seed,level,g,i):
+    v=root==321001
+    r=stream(root,seed,level,g,i,2)
+    f=float(r.random())
+    bias=stream(root,seed,level,g,i,3).normal(0,[.005,.005,.010]).tolist()
+    box='empty'
+    band=None
+    if g in (5,6):
+        band=(i//8 if v else i%2) if g==5 else None
+        d=(.065+.025*f if not band else .120-.030*f) if g==5 else .18+.42*f
+        direction=(i%8 if v or g==6 else (i//2+4*(i%2))%8)
+        yaw=float(r.uniform(-m.pi,m.pi))
+        theta=yaw+direction*m.pi/4
+        x,y=(-2.65 if v else -2.34)-.03*float(r.random()),float(r.uniform(-.4,.4))
+    else:
+        d=(1.94 if v else 1.54)+.045*f
+        if g==1:
+            theta=m.radians((0,90,45,-30)[i%4]+(i//4%5)*4)
+            yaw=m.radians((0,0,0,110)[i%4]+(i//4%5)*7)
+            x,y=(-1.73 if v else -1.58),-.83+.53*f
+        elif g in (2,3):
+            sign=1 if g==2 else -1
+            box='top' if g==2 else 'bottom'
+            x,y=-.51*d,-sign*((.63 if v else .475)+.075*f)
+            theta=m.radians(sign*(f-.5)*5)
+            yaw=m.radians(sign*((-15,6,-8,18)[i%4]+f*4))
+        else:
+            d=(.53 if v else .18)+.135*f
+            x,y=(.77 if v else .26),(2.04 if v else 1.91)+.04*f
+            theta=m.radians(11+(i*103)%360)
+            yaw=m.radians(-17+35*f)
+    goal=[x+d*m.cos(theta),y+d*m.sin(theta)]
+    margin=min(4-abs(a) for a in [x,y,*goal])
+    if g in (2,3):margin=min(margin,-max(sign*y,sign*goal[1])-.12)
+    require(margin>m.hypot(.2,.14),'đường toàn thân')
+    return dict(id=f'DEV25K/{root}/{seed}/{level}/{g}/{i}',start=[x,y,yaw],goal=goal,box=box,
+                g=g,level=level,band=band,bias=bias,margin=margin-m.hypot(.2,.14))
+
+def signature(c,rounded):
+    x,y,a=c['start']
+    def canonical(sign):
+        def pt(u,v):
+            p=(m.cos(a)*(u-x)+m.sin(a)*(v-y),sign*(-m.sin(a)*(u-x)+m.cos(a)*(v-y)))
+            return tuple(round(k*1000) for k in p) if rounded else p
+        def rect(box):
+            l,r,b,t=box
+            return sorted(pt(u,v) for u in (l,r) for v in (b,t))
+        obj=PAIR['boxes'][c['box']]
+        return [pt(*c['goal']),rect(ROOM),[rect(obj)] if obj else [],round(m.hypot(.2,.14)*1000)]
+    return min(canonical(1),canonical(-1))
+
+def separate(a,b):
+    # So tọa độ từng đỉnh trong hệ thân, kể cả phản chiếu và sát ranh làm tròn.
+    if a['id']==b['id'] or signature(a,True)==signature(b,True):return False
+    def points(c,sign):
+        x,y,t=c['start']
+        def pt(u,v):
+            z=complex(u-x,v-y)*complex(m.cos(t),-m.sin(t))
+            return complex(z.real,sign*z.imag)
+        def rect(r):return [pt(u,v) for u in r[:2] for v in r[2:]] if r else []
+        return pt(*c['goal']),rect(ROOM),rect(PAIR['boxes'][c['box']])
+    x,w,o=points(a,1)
+    for s in (-1,1):
+        y,r,h=points(b,s)
+        # Chừa cả sai số quay 0,001 rad trên bán kính tới từng điểm.
+        close=lambda p,q:abs(p-q)<=.001415+.001*max(abs(p),abs(q))
+        if close(x,y) and len(o)==len(h) and all(any(close(i,j) for j in t) for f,t in [(w,r),(o,h)] for i in f):return False
+    return True
+
+DEV=[validation(i) for i in range(48)]
+assert all(separate(a,b) for i,a in enumerate(DEV) for b in DEV[:i])
+def disjoint(c):
+    require(c['margin']>0 and all(separate(c,d) for d in DEV),'giao DEV')
+    return c

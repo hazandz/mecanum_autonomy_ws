@@ -1,0 +1,29 @@
+import sys
+sys.path.insert(0,'.')
+from panel import *
+# Đối soát tích phân từ trạng thái thật lúc T5 và bằng chứng lệnh/tốc độ cho 300 tick.
+def check(d,j):
+ c=get('dev.json')[j];root=P('out')/d
+ tr,tail=json.load(gzip.open(root/f'{j}.gz'))
+ m=get(root/f'{j}.json')
+ assert len(tr)==m['steps'] and len(tail)==m['post']
+ if not m['t5']:return
+ p=load(d);s=tr[-1];pos=s[3];est=s[7];q=tuple(map(tuple,s[8]));v=s[9];last=s[0]+8
+ origin=pos[:2];speeds=[math.hypot(*v[:2])];turn=[abs(v[2])];ds=[s[4]];diff=[0]
+ for tick,o,a,rows in tail:
+  def tag(t,x,k):return sensor.Sample(1,t,t*10**7,x,k)
+  v=ph.encoder(tuple(v),.01)[1]
+  obs,_=sensor.assemble(1,tick,c['goal'],tag(tick,scan(c,tick,pos),sensor.SRC),tag(tick,(est,v),'FK'),tag(last,limiter.norm(q),'Q23'))
+  assert np.array_equal(obs,o) and np.array_equal(infer(p,obs),a)
+  z=limiter.decode(np.array(a,'f'))
+  for t,(old,w,issued,dt,hit) in enumerate(rows,tick):
+   assert list(pos)==old and not hit and dt==.01
+   if t%2==0:q=limiter.update(q,z,(t-last)*10**7);last=t
+   v=limiter.velocity(q);assert list(v)==w and list(map(list,q))==issued
+   assert travel(c,t,pos,v)[1] is None
+   pos=ph.advance(pos,v,.01);est=ph.advance(est,ph.encoder(v,.01)[1],.01)
+   speeds.append(math.hypot(*v[:2]));turn.append(abs(v[2]));ds.append(math.dist(pos[:2],c['goal']));diff.append(math.dist(pos[:2],origin))
+ assert len(speeds)==301 and max(speeds)==m['vmax'] and max(turn)==m['wmax']
+ assert m['dmax']+1e-12>=max(ds) and m['drift']+1e-12>=max(diff)
+ print(d,j,max(speeds),max(turn),max(ds),max(diff))
+for j in [0,4,10]:check('M35-12288',j)

@@ -1,0 +1,77 @@
+from offline import *
+from uncertainty import projection,verify,compare_pose
+import collections
+def raw(s):return tuple(map(float.fromhex,s[23:36]))
+def phase(p):
+ with open(p/'home/phase.tsv') as file:
+  for line in file:
+   a,b,c=line.split(),next(file).split(),next(file).split()
+   assert [r[0] for r in (a,b,c)]==['pre','update','post'] and a[1:4]==b[1:4]==c[1:4]
+   assert int(a[1])*dt==int(a[2]) and int(a[3])==dt
+   assert a[6]==b[6] and b[6:-1]==c[6:-1]
+   yield a,c
+def series(p):
+ d=collections.defaultdict(dict)
+ import gzip
+ stream=p/'samples.jsonl'
+ for l in (open(stream) if stream.exists() else gzip.open(str(stream)+'.gz','rt')):
+  r=json.loads(l)
+  if r['kind'] in ('before','physical','reject','cmd','fk','checked','obs','encoding','script'):d[r['kind']][r['ns']]=r
+ return d
+def analyze(p,new):
+ d=series(p);ep=json.load(open(p/'case.json'))[1]
+ t0=1200000000
+ out=[]
+ if new:local=open(p/'home/local.tsv')
+ for a,c in phase(p):
+  t=int(c[2])
+  if new:
+   rec=next(local).split()
+   assert rec[:2]==[c[1],c[6]]
+  if t<=t0:continue
+  pre=raw(a);post=raw(c);r=d['before'][t];cmd=r['code']
+  issue=t-2*dt if t%(2*dt)==0 else t-dt
+  u=d['cmd'][issue]
+  assert u['epoch']==ep and u['u']==[i/1e6 for i in cmd]
+  provenance(tuple(r['meta']),t,ep)
+  j,k=[tuple(map(float.fromhex,z[8:23:4])) for z in (a,c)]
+  v=tuple(r['v'])
+  assert list(v)==d['fk'][t]['v']
+  residual=lattice(j,k,tuple(map(float.fromhex,c[9:23:4])),cmd,v)
+  body,h=projection(post)
+  assert list(map(float,body))==d['physical'][t]['body']
+  start=rotate(pre[3:7],post[7:10]);(da,ea),(db,eb)=compare_pose(pre,post)
+  status=check(lambda:verify(post))
+  assert status==d['reject'].get(t,{}).get('reason','OK') and (status=='OK')==(t in d['checked'])
+  native=gz=();dif=0.
+  if new:
+   gz=tuple(map(float.fromhex,rec[2:8]));native=tuple(map(float.fromhex,rec[8:]))
+   for z in (gz,native):
+    assert len(z)==6 and all(map(math.isfinite,z))
+    z3=(z[0],z[1],z[5])
+    screen(tuple(map(F,z3)))
+    dif=max(dif,max(map(abs,(float(x-F(y)) for x,y in zip(body,z3)))))
+  yaw=float(body[2])
+  out.append(dict(epoch=ep,step=c[1],pre_state_ns=t-dt,post_ns=t,pre_mono=a[5],post_mono=c[5],issue_ns=issue,seq=u['seq'],code=cmd,fk=v,cell=residual,pre_pose=pre[:7],post_pose=post[:7],world=post[7:],pre_axes=tuple(map(float,start)),post_axes=tuple(map(float,body)),uncertainty=tuple(map(float,h)),gz_reverse=gz,ecm_local=native,max_abs_delta=dif,proj0=tuple(map(float,da)),proj1=tuple(map(float,db)),pose_err=float(eb),pose_delta=max(abs(float(x-y)) for x,y in zip(db,body)),rot_x=float(body[0]-start[0]),rot_y=float(body[1]-start[1]),pred_x=.01*yaw*float(start[1]),pred_y=-.01*yaw*float(start[0]),S=status))
+ assert len(out)==len(d['fk'])
+ save(p.name+'_frames.csv',out)
+ print(p.name,len(out),collections.Counter(a['S'] for a in out),len(d['obs']))
+ for key in ('max_abs_delta','pose_delta','rot_x','rot_y'):
+  print(key,max(abs(a[key]) for a in out))
+ for i in range(3):
+  for s in (1,-1):
+   z=max(out,key=lambda a:s*a['code'][i])
+   print(i,s,z['step'],z['code'],z['fk'][i],z['post_axes'][i])
+ for o in out:
+  if o['S']!='OK':print(o)
+ if new:
+  print('300 tick cuối, nghỉ đủ hay không cần đối chiếu mã',max(math.hypot(*o['post_axes'][:2]) for o in out[-300:]),max(abs(o['post_axes'][2]) for o in out[-300:]))
+  for t,r in d['obs'].items():
+   x=np.array(r['z'],'f');v=tuple(r['v'])
+   for m in 'AB':
+    y,pre,post=encode(v,x,m)
+    assert y.tobytes()==x.tobytes()
+   assert d['encoding'][t]['events']==[]
+  print('Trùng byte A/B trên tín hiệu DEV',len(d['obs']))
+if __name__=='__main__':
+ for name in sys.argv[1:]:analyze(Path(name),Path(name).name!='A03')

@@ -1,0 +1,32 @@
+from pre import *
+import run35
+rec=get('PPO/YIELD/240dc9efed4ffe9b518c86c1cca52e24/out/M35/12288.json')
+rec['path']=str(P('PPO/YIELD/240dc9efed4ffe9b518c86c1cca52e24')/rec['path'])
+def init():
+ assert rec['weights']==sha(P(rec['path'])/'weights.pt')=='5f591798ba23b7c0740a31854df8eb281bdd09550c0899afc69fe7c53bca0ab2'
+ return run35.restore(rec['path'],rec['pin'])
+class Wide(Actor):
+ def __init__(self,mode):
+  nn.Module.__init__(self)
+  self.mode=mode
+  self.parent=init().requires_grad_(False)
+  self.policy_net=nn.Parameter(T.zeros(4))
+  self.value_net=nn.Sequential(nn.Linear(10,32),nn.Tanh(),nn.Linear(32,1))
+  self.log_std=nn.Parameter(T.tensor([.145,.18,.013]).log(),requires_grad=False)
+  self.optimizer=T.optim.Adam([dict(params=[self.policy_net],lr=.003),dict(params=self.value_net.parameters(),lr=.004)],eps=1e-5)
+ def compute(self,x):
+  orig,_=self.parent.compute(x)
+  d=x[:,72]*10;s=x[:,73];c=x[:,74]
+  base=self.parent.parent
+  u=c[:,None]*base.cos+s[:,None]*base.sin
+  v=c[:,None]*base.sin-s[:,None]*base.cos
+  r=x[:,:72]*8
+  # Mô men hai bên, liên tục theo pha góc. Không chứa tốc độ xe.
+  a=(1.65-r).relu()*v*(1.5*(u-1)).exp()
+  b=(a.sum(1)/1.3).tanh().abs()
+  f=((1.2-r).relu()*(9*(u-1)).exp()).amax(1)
+  side=(a*(-9*(u-.45)**2).exp()).sum(1).tanh().abs()
+  q=T.stack([b,side,b*f,b*((r.min(1).values-.4)*3).tanh()],1)
+  h=(q*self.policy_net).sum(1)*((d-.17)/.4).clamp(0,1)
+  mu=orig.mean+T.stack([c*h,1.25*s*h,T.zeros_like(h)],1)
+  return Normal(mu,orig.stddev),self.value_net(base.features(x)[1])

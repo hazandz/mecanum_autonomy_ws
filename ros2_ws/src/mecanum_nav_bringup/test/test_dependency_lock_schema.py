@@ -16,8 +16,10 @@ COMMON_NAVIGATION_V1_ROOTS = [
     "nav_msgs", "geometry_msgs",
 ]
 PROFILE_SPECIFIC_RUNTIME_EXEC_DEPENDS = [
-    "ros_gz_bridge", "rosgraph_msgs", "mecanum_nav_rl",
-    "mecanum_nav_rl_interfaces", "nav2_msgs", "lifecycle_msgs",
+    "ros_gz_bridge", "gz_transport_vendor", "rosgraph_msgs", "mecanum_nav_rl",
+    "mecanum_base_bridge", "std_srvs", "mecanum_nav_rl_interfaces",
+    "mecanum_sim_backend", "ROBOT_URDF_final_description", "rclpy",
+    "ros_gz_interfaces", "ament_index_python", "nav2_msgs", "lifecycle_msgs",
     "nav2_behaviors", "nav2_navfn_planner", "nav2_dwb_controller",
     "nav2_behavior_tree", "rosbag2", "launch", "launch_ros",
 ]
@@ -65,8 +67,10 @@ def test_package_exec_dependencies_are_common_roots_then_profile_specific_runtim
         "nav_msgs", "geometry_msgs",
     ]
     assert PROFILE_SPECIFIC_RUNTIME_EXEC_DEPENDS == [
-        "ros_gz_bridge", "rosgraph_msgs", "mecanum_nav_rl",
-        "mecanum_nav_rl_interfaces", "nav2_msgs", "lifecycle_msgs",
+        "ros_gz_bridge", "gz_transport_vendor", "rosgraph_msgs", "mecanum_nav_rl",
+        "mecanum_base_bridge", "std_srvs", "mecanum_nav_rl_interfaces",
+        "mecanum_sim_backend", "ROBOT_URDF_final_description", "rclpy",
+        "ros_gz_interfaces", "ament_index_python", "nav2_msgs", "lifecycle_msgs",
         "nav2_behaviors", "nav2_navfn_planner", "nav2_dwb_controller",
         "nav2_behavior_tree", "rosbag2", "launch", "launch_ros",
     ]
@@ -107,12 +111,17 @@ def test_bringup_direct_launch_dependencies_are_profile_specific_and_order_locke
     package = ET.parse(ROOT / "package.xml").getroot()
     actual = [node.text for node in package.findall("exec_depend")]
     required_profile_roots = [
-        "ros_gz_bridge", "rosgraph_msgs", "mecanum_nav_rl",
-        "mecanum_nav_rl_interfaces", "nav2_msgs", "lifecycle_msgs",
+        "ros_gz_bridge", "gz_transport_vendor", "rosgraph_msgs", "mecanum_nav_rl",
+        "mecanum_base_bridge", "std_srvs", "mecanum_nav_rl_interfaces",
+        "mecanum_sim_backend", "ROBOT_URDF_final_description", "rclpy",
+        "ros_gz_interfaces", "ament_index_python", "nav2_msgs", "lifecycle_msgs",
         "nav2_behaviors", "nav2_navfn_planner", "nav2_dwb_controller",
         "nav2_behavior_tree", "rosbag2", "launch", "launch_ros",
     ]
     additions = [
+        "mecanum_base_bridge", "std_srvs", "gz_transport_vendor",
+        "mecanum_sim_backend", "ROBOT_URDF_final_description", "rclpy",
+        "ros_gz_interfaces", "ament_index_python",
         "mecanum_nav_rl",
         "mecanum_nav_rl_interfaces",
         "nav2_msgs",

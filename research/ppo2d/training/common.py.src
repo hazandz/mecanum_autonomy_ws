@@ -1,0 +1,7 @@
+import sys
+sys.path.insert(0,'.')
+from core import *
+import atomic,zlib,collections,io,gzip
+OLD=P('PPO/OBSTACLE/863d745b8354f6917261374dedf0d3e6')
+line['M26']=get(OLD/'out/M26/record.json')
+line['M26']['path']=str(OLD/line['M26']['path'])

@@ -1,0 +1,65 @@
+"""Chấm vết mô phỏng độc lập. Không đưa GT vào actor."""
+import sys,os,csv,math,json,struct,hashlib
+import numpy as np
+from pathlib import Path
+from collections import defaultdict
+def rows(p):return list(csv.DictReader(open(p)))
+def score(p):
+ F=Path(__file__).resolve().parents[2]/'ppo2d'
+ i=int(p.name[-2:]);c=json.load(open(F/'blind.json'))[i];mode=(p/'model').read_text()
+ r,=[x for x in rows(F/'tailFK_blind.csv') if x['run']=='tailFK_blind' and int(x['id'])==i]
+ assert c['seed']==int(r['seed']) and c['kind']==r['kind']
+ log=(p/'session.log').read_text()
+ assert '--seed '+str(c['seed']) in log and 'actor rc 0' in log
+ assert json.load(open(p/'case.json'))[2:]==[c['start'],c['goal'],c['blocks'][0] if c['blocks'] else []]
+ assert json.load(open(p/'bias.json'))==c['bias']
+ a=defaultdict(list)
+ for x in map(json.loads,open(p/'samples.jsonl')):
+  if x['kind'] in ['metric','gt','reset','outcome','obs','script','end_episode','T5']:a[x['kind']].append(x)
+ origin=a['reset'][0]['ns'];end=a['end_episode'][0]['ns'];z,=a['outcome']
+ assert end==z['ns'] and z['epoch']==a['reset'][0]['epoch']
+ g={x['ns']:x for x in a['gt']}
+ steps=a['metric'];assert [x['ns'] for x in steps]==list(range(origin+10**7,end+1,10**7))
+ assert len(a['script'])==len(a['obs'])==len(rows(p/'obs81.csv'))
+ for cmd,o in zip(a['script'],a['obs']):
+  b=bytes.fromhex(cmd['actor_bytes']);m=np.frombuffer(b[:12],'<f')
+  assert cmd['ns']==o['ns'] and np.isfinite(m).all() and np.array_equal(m.clip(-1,1),cmd['a'])
+  assert b[12:24]==np.array(cmd['a'],'<f').tobytes() and b[24:]==struct.pack('<iii',*cmd['target'])
+ sw=rows(p/'sweep.csv');assert len(sw)==len(steps)
+ hit=any(x['segment']=='hit' or x['join']=='hit' for x in sw)
+ assert all(x['segment']!='unknown' and x['join']!='unknown' for x in sw)
+ ecm=any(x['ecm']!='[]' for x in sw)
+ assert ecm==z['hit']
+ clear=min(min(float(x[k]) for k in ('bound','join_bound','pre','post')) for x in sw)
+ xy=lambda t:(g[t]['x'],g[t]['y'])
+ t5=z['success']
+ term=t5 or end
+ assert not t5 or (a['T5'][0]['ns']==t5 and len(a['T5'])==1)
+ assert not t5 or (end-t5==3*10**9 or ecm)
+ d0=math.dist(xy(origin),c['goal']);err=math.dist(xy(term),c['goal'])
+ sec=(term-origin)*1e-9
+ path=0;side=0;post=[];during=[]
+ with (p/'trajectory.csv').open('x') as f:
+  w=csv.writer(f,lineterminator='\n');w.writerow('ns x y yaw d speed abs_wz stable post sweep_lower'.split())
+  for x,h in zip(steps,sw):
+   t=x['ns'];pt=xy(t);assert int(h['t'])==t
+   assert abs(math.dist(pt,c['goal'])-x['d'])<1e-12
+   w.writerow([t,*pt,g[t]['yaw'],x['d'],x['s'],x['w'],x['stable'],x['post'],min(float(h['bound']),float(h['join_bound']))])
+   if t<=term:
+    during.append(x);path+=math.dist(pt,xy(t-10**7))
+    if c['blocks']:
+     l,u,y,v=c['blocks'][0]
+     if abs(pt[0]-(l+u)/2)<.0033 and (pt[1]>v or pt[1]<y):side=1 if pt[1]>v else -1
+   if t>=term:post.append(x)
+ good=bool(t5 and during[-1]['stable']>=100 and len(post)==301 and not ecm and not hit)
+ ds=max(x['d'] for x in post);dr=max(math.dist(xy(x['ns']),xy(term)) for x in post)
+ vm=max(x['s'] for x in post);wm=max(x['w'] for x in post)
+ active=bool(side and good and xy(term)[0]>c['plane']+.4 and d0>err)
+ hold=good and ds<=.05 and dr<=.01 and vm<=.01 and wm<=.02
+ timing,=rows(p/'timing.csv')
+ errors=[k for k,u in [('late_seq',0),('wrong',0),('GT_xy',.001501),('GT_yaw',.001297),('wheel_error',1e-7),('FK_error',1e-7)] if float(timing[k])>u]
+ d=dict(model=mode,i=i,kind=c['kind'],seed=c['seed'],reason=z['reason'],T5=good,active=active,side=side,progress=d0-err,error=err,time=sec,length=path,speed=path/sec,ecm=ecm,sweep=hit,clear_lower=clear,stop=hold,post_d=ds,drift=dr,vmax=vm,wmax=wm,obs=len(a['obs']),time2D=r['time'],clear2D=r['clear'],speed2D=r['speed'],error2D=r['error'],stop2D=r['stop'],delta_s=sec-float(r['time']),errors=errors)
+ print(d)
+ with (p/'score.json').open('x') as f:json.dump(d,f)
+ assert not errors
+for n in sys.argv[1:]:score(Path(n))

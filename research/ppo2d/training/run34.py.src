@@ -1,0 +1,72 @@
+import sys
+sys.path.insert(0,'.')
+from model32 import *
+from stable_baselines3.common.vec_env import DummyVecEnv
+from dataclasses import asdict
+def clearance(c,p,t):
+ if c["motion"]:return ph.gap(p,moving(c,t/100))[0]
+ return min([ph.gap(p,())[0]]+[ph.gap(p,b)[0] for b in c['blocks']])
+def score(x,d,h,H,v,w,c,last,q,reason,gap0,gap):
+ # Tín hiệu dày trong huấn luyện. Giữ điểm cuối và nguyên tắc bootstrap.
+ a=F.score(x,d,h,H,v,w,c,last,q,reason)
+ sat=lambda z:max(0,min(1,z))
+ terms=dict(progress=32*(x-d),avoid=86*(min(.46,gap)-min(.46,gap0)),
+            risk=-.18*sat(1-gap/.22),time=-.025-.12*sat((d-.25)/.25)*sat(1-v/.14),smooth=-.02*a['S'],
+            hold=.5*(H-h),settle=-sat((.20-d)/.15)*(.04*sat((v-.03)/.22)+.08*sat((abs(w)-.05)/.75)),
+            end=0 if reason in (None,'horizon') else (15 if reason=='goal' else -24))
+ return sum(terms.values()),terms
+class Train(Env):
+ def reset(self,**kw):
+  o,i=super().reset(**kw);self.actions=[];return o,i
+ def step(self,a):
+  old=self.state
+  o,r,t,tr,i=super().step(a)
+  s=self.state
+  self.actions.append(a.tolist())
+  i.update(epoch=s.epoch,pose=s.p,limiter=s.limiter,velocity=s.instantaneous,clear=self.margin,peak=self.peak,near=self.near,contact=s.contact,length=self.length,V2=r)
+  r,i['parts']=score(old.distance,s.distance,old.hold.ns/1e9,s.hold.ns/1e9,math.hypot(*s.instantaneous[:2]),s.instantaneous[2],0,limiter.norm(old.limiter),limiter.norm(s.limiter),i['reason'],clearance(self.c,old.p,old.tick),max(0,clearance(self.c,s.p,s.tick)))
+  return o,r,t,tr,i
+def raw(x):
+ b=io.BytesIO();T.save(x,b);return b.getvalue()
+def restore(path,pin):
+ f=atomic.read(path,pin);z=json.loads(f['state.json'])
+ p=Wide(z['config']['mode'])
+ p.load_state_dict(l.safe(f['weights.pt'],None))
+ p.optimizer.load_state_dict(l.safe(f['adam.pt'],None))
+ assert digest(p.optimizer.state_dict())==z['opt'] and l.hashes(p)==z['model']
+ assert np.array_equal(p.infer(np.array(z['obs'],'f')),z['mean'])
+ return p
+def trial(name,N):
+ tests()
+ mode=int(name[1:]);p=Wide(mode);seed=9400000+mode
+ random.seed(seed);np.random.seed(seed);T.manual_seed(seed)
+ p.value_net.apply(lambda m:m.reset_parameters() if isinstance(m,nn.Linear) else None)
+ root=P('out')/name;root.mkdir()
+ cfg=dict(seed=seed,parent=rec,mode=mode,n=N,versions=l.versions,source={str(f):sha(f) for f in [*P('candidate').glob('*'),*P('.').glob('*.py'),*P('.').glob('*.lock'),P('isolate.sh'),P('rule.json')]},job=P.cwd().name,time=time.time(),runtime_eligible=False)
+ save(root/'config.json',cfg)
+ c=get(f'train{mode}.lock')
+ s=object.__new__(l.Session);s.p=p;s.e=Train(c);s.vec=DummyVecEnv([lambda:s.e])
+ s.sample,s.value,s.apply=l.real_sample,l.value,l.apply
+ s.steps=s.rounds=s.epochs=s.adam=0;s.current=None
+ def before():
+  assert s.e.n==s.steps+256
+  guard('tick')
+ s.preupdate=before
+ def check(n):assert n==256 and s.steps==s.e.n==s.rounds*256
+ s.check_length=check;cnt=collections.Counter();records={};begin=time.time()
+ for j in range(N):
+  atomic.write(root/f'{j}.start',l.serial([j,s.steps,time.time()]));atomic.syncdir(root)
+  rows,u=s.collect(256)
+  for r in rows:
+   assert r['T5']==(r['reason']=='goal')
+   if r['reason']:cnt[c[r['epoch']-1]['kind']+'/'+r['reason']]+=1
+  f=root/f'{j}.zlib';atomic.write(f,zlib.compress(l.serial([rows,u]),1));records[f.name]=sha(f)
+  if j%4==3 or not j:print(s.steps,s.adam,cnt,p.policy_net.tolist(),time.time()-begin,guard('khối')['mem'])
+  if j+1 in [1,32,64,N]:
+   e=s.e
+   z=dict(config=cfg,model=l.hashes(p),opt=digest(p.optimizer.state_dict()),rng=l.rng(),mean=p.infer(s.current).tolist(),obs=s.current.tolist(),env=dict(state=asdict(e.state),scene=e.c,actions=e.actions,physics=F._sources[e][2]),episodes=cnt,steps=s.steps,adam=s.adam,records=records,partial=e.state.tick//10,lineage=362480+s.steps)
+   path=root/f'CP{s.steps}'
+   pin=atomic.publish(path,{'weights.pt':raw(p.state_dict()),'adam.pt':raw(p.optimizer.state_dict()),'state.json':l.serial(z)})
+   restore(path,pin);l.set_rng(z['rng'])
+   save(root/f'{s.steps}.json',dict(pin=pin,path=str(path),weights=sha(path/'weights.pt'),lineage=z['lineage']))
+if __name__=='__main__':trial(sys.argv[1],int(sys.argv[2]))

@@ -1,0 +1,28 @@
+import sys
+sys.path.insert(0,'.')
+from branch import *
+A=P(os.environ['A'])
+def getmodel(n):
+ if n in ['space','margin']:
+  r=get(A/('out/space/ref1792.json' if n=='space' else 'out/margin/ref.json'))
+  r['path']=str(A/r['path'])
+  return restore_local(r)
+ if n in ['M31','M35-12288','CP']:return parent(n)
+ return restore_local(get('out/'+n+'/ref.json'))
+def study(n,p,split,ids=None):
+ cases=get(split+'.json')
+ d=P('out')/(n+'_'+split);d.mkdir(exist_ok=True)
+ if not (d/'meta').exists():save(d/'meta',dict(model=l.hashes(p),curve=getattr(p,'curve',None),split=sha(split+'.json'),start=time.time()))
+ else:assert get(d/'meta')['model']==l.hashes(p) and get(d/'meta')['curve']==getattr(p,'curve',None)
+ for j in (range(len(cases)) if ids is None else ids):
+  if (d/f'{j}.json').exists():continue
+  c=cases[j];m,rows=episode(p,c);g=d/f'{j}.gz'
+  atomic.write(g,gzip.compress(l.serial(rows),1,mtime=0));m.update(trace=sha(g),id=j)
+  save(d/f'{j}.json',m)
+  print(n,split,j,m['steps'],m['reason'],m['stop'],round(m['clear'],4),round(m['error'],4),round(m.get('vmax',0),5),time.time())
+ guard('kết')
+if __name__=='__main__':
+ tests()
+ for arg in sys.argv[1:]:
+  n,split,*ix=arg.split(':');assert split in ('cal','fresh','dev')
+  study(n,getmodel(n),split,list(map(int,ix[0].split(','))) if ix else None)

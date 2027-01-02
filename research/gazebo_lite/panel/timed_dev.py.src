@@ -1,0 +1,45 @@
+import sys,os
+from pathlib import Path
+R=next(Path(os.environ['D']).glob('1c1e*'))
+sys.path.insert(0,str(R))
+from metrics import *
+import sensor as S, sim_limiter as L
+profile=json.load(open('profile.json'))
+def csvout(file,rows):
+ with open(file,'x') as f:
+  w=csv.DictWriter(f,fieldnames=rows[0],lineterminator='\n');w.writeheader();w.writerows(rows)
+s=(R/'timing.py').read_text()
+exec(s[s.index('def trace'):s.index("if __name__")].replace('L.update(q,target,2*d)','L.update(q,target,2*d,sim_op=profile)'))
+s=(R/'metrics.py').read_text()
+exec(s[s.index('def trajectory'):s.index("if __name__")].replace("x['r'][::9]","x['r']"))
+for name in sys.argv[1:]:
+ p=Path(name)
+ rows=trace(name)
+ print(name,'tick, thay đổi, trễ, sai',*[sum(x[k] for x in rows) for k in ('ticks','changes','late_seq','wrong')])
+ if name.startswith('zv'):
+  res,motion=trajectory(name)
+  print('chuyển động',len(motion),'ngoài biên mm',res['max_mm'])
+ data=events(p);select=lambda k:[x for x in data if x['kind']==k]
+ by=lambda k:{x['ns']:x for x in select(k)}
+ scans=by('scan');obs=by('obs');cmd=by('cmd');fk=by('fk')
+ check=[]
+ for a,b,c in zip(select('begin'),select('reset'),select('end_episode'),strict=True):
+  e=a['epoch'];t0=b['ns'];goal=a['goal'];d=10**7;pos=tuple(x+y for x,y in zip(a['p0'],(json.load(open(p/'bias.json')) if (p/'bias.json').exists() else [0,0,0]),strict=True))
+  assert b['n']==21 and b['epoch']==e==c['epoch']
+  assert cmd[t0]['u']==[0.,0.,0.] and cmd[t0]['phase']=='initial'
+  for t in range(t0,c['ns'],d):
+   if t>t0:pos=ph.advance(pos,fk[t]['v'],.01)
+   if t not in obs:continue
+   q=obs[t];it=q['issued'];r=tuple(map(float,scans[t]['r']))
+   assert q['pose']==list(pos) and it==max(t0,t-2*d) and q['epoch']==e==cmd[it]['epoch']
+   u=tuple(round(v*1e6)/m for v,m in zip(cmd[it]['u'],L.U))
+   def sample(k,x,kind):return S.Sample(e,(k-t0)//d,k-t0,x,kind)
+   ref,_=S.assemble(e,(t-t0)//d,goal,sample(t,r,S.SRC),sample(t,(pos,q['v']),'FK'),sample(it,u,'Q23'))
+   assert np.array_equal(ref,q['z'])
+   dx=goal[0]-pos[0];dy=goal[1]-pos[1];ang=math.atan2(dy,dx)-pos[2]
+   independent=[min(8.,*r[i:i+5])/8 for i in range(0,360,5)]+[min(1.,math.hypot(dx,dy)/10),math.sin(ang),math.cos(ang)]+[v/k for v,k in zip(q['v'],(.25,.2,.8))]+list(u)
+   assert np.allclose(independent,q['z'],atol=6e-8,rtol=0)
+   check.append(dict(epoch=e,t=t,issued=it,bytes81=ref.tobytes().hex()))
+ assert len(check)==len(obs)
+ csvout(p/'obs81.csv',check)
+ print('81D',len(check),'từ chối',len(select('reject_old')))

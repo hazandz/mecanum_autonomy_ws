@@ -1,0 +1,73 @@
+"""Một panel DEV công khai mỗi mốc."""
+import sys
+from pathlib import Path as P
+sys.path.insert(0,str(P('candidate').resolve()))
+from dev import *
+
+def limit_case(root,j,arm,pin):
+ assert 0<=j<48 and arm in 'AB'
+ assert sorted(p.name for p in root.glob('DEV*'))==['DEV%02d'%k for k in range(j)]
+ assert sorted(p.name for p in root.glob('used*'))==['used%02d'%k for k in range(j)]
+ mark(root/('used%02d'%j),dict(case=j,arm=arm,pin=pin,scene=d.DEV[j]['id'],time=time.time()))
+
+def policy(root,pin,arm,n):
+ files=read(root/('CP%d'%n),pin)
+ z=json.loads(files['state.json'])
+ assert z['arm']==arm and z['steps']==n+z['config']['plan']['offset']==50000+256*(z['rounds']-196)
+ assert json.loads((root/'FINAL').read_bytes())['pin']==pin
+ model=l.safe(files['weights.pt'],None)
+ with T.random.fork_rng(devices=[]):
+    p=l.Session('C',TRAIN,restore=True).p
+ p.load_state_dict(model,strict=True)
+ assert l.hashes(p)==z['model']
+ p.set_training_mode(False)
+ return p
+
+@T.no_grad()
+def evaluate(root,pin,c,n):
+ arm='B'
+ pins={'B':pin}
+ p=policy(root,pin,arm,n)
+ l.random.seed(EVAL);np.random.seed(EVAL);T.manual_seed(EVAL)
+ steps=0
+ results=[]
+ for j,scene in enumerate(c['DEV']):
+    guard('DEV '+arm+str(j))
+    assert scene==d.DEV[j] and len(results)==j
+    limit_case(root,j,arm,pins[arm])
+    ep=empty(scene)
+    start=time.monotonic()
+    try:
+        e=l.World('C',EVAL,j)
+        e.reward_arm=arm
+        x,_=e.reset()
+        arcs=zlib.compressobj(3)
+        packed=bytearray()
+        for i in range(1200):
+            if i and i%256==0:guard('DEV trong ca')
+            dist=p.get_distribution(T.from_numpy(x.copy()[None])).distribution
+            mu=dist.mean
+            l.valid(mu,(1,3))
+            a=np.clip(mu.numpy()[0],-1,1)
+            x,r,end,tr,info=e.step(a)
+            info['reward']=r
+            add(ep,info)
+            tick=json.loads(certificate(e,info))
+            tick.update(mu=mu.tolist()[0],sigma=dist.stddev.tolist()[0],box=a.tolist(),target=e.state.hold.link[6],
+               reward=r,parts=info['parts'],reason=info['reason'],distance=info['distance'],issued=info['issued'])
+            packed.extend(arcs.compress(serial(tick)+b'\n'))
+            if end or tr:break
+        assert end or tr
+        steps+=ep['n']
+        assert steps<=57600 and ep['n']==i+1
+        ep.update(case=j,arm=arm,group='DEV'+str(j//16),seconds=time.monotonic()-start,health=True,forced=False)
+        packed.extend(arcs.flush())
+        done=freeze(root/('DEV%02d'%j),{'ticks.zlib':bytes(packed),'result.json':serial(dict(case=ep,steps=steps,
+            actor=l.actor(p),pin=pins[arm],rng=h(serial(l.rng())),scene=scene))})
+        results.append([done,ep])
+        print('DEV',arm,j,steps,ep['reason'],ep['final'],flush=True)
+    except BaseException:
+        mark(root/'INVALID',dict(case=j,ep=ep,invalid=True))
+        raise
+ assert len(results)==48
+ mark(root/'EVAL_DONE',dict(steps=steps,results=results))

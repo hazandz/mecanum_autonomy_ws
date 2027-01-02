@@ -1,0 +1,23 @@
+import sys
+sys.path.insert(0,'.')
+from evalcp import *
+prior=P(os.environ['P'])
+def cp():
+ r=get(prior/'out/hold/ref2304.json');r['path']=str(prior/r['path'])
+ assert r['weights']=='6cc460a381acc07e7482e4def77b16e2d12478d3a96b4c199b2b53d04388a6d5'
+ return r
+def parent(n):
+ if n!='CP':return load(n)
+ r=cp();p=run35.Wide(35);f=atomic.read(r['path'],r['pin']);z=json.loads(f['state.json'])
+ p.load_state_dict(l.safe(f['weights.pt'],None))
+ assert l.hashes(p)==z['model'] and h(f['weights.pt'])==r['weights'] and z['lineage']==388336 and np.array_equal(p.infer(np.array(z['obs'],'f')),z['mean'])
+ return p
+if __name__=='__main__':
+ tests()
+ for n in ['CP','M35-12288','M31']:
+  p=parent(n)
+  print(n,diagnose(p),p.policy_net,getattr(p,'parent',p).policy_net)
+  panel(n,p,range(12))
+  for j in range(12):
+   old=get(prior/'out'/('dev_hold2304' if n=='CP' else n)/f'{j}.json')
+   assert old==get(P('out')/n/f'{j}.json'),(n,j)

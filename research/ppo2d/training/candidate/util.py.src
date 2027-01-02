@@ -1,0 +1,3 @@
+import json,hashlib
+def serial(x):return json.dumps(x,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+def sha(b):return hashlib.sha256(b).hexdigest()

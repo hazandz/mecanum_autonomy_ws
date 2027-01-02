@@ -1,0 +1,21 @@
+import sys
+sys.path.insert(0,'.')
+import learn
+from compare import *
+from evalcp import readcp
+class Pace(Learn):
+ def step(self,a):
+  x=self.state.distance
+  o,r,t,b,i=super().step(a)
+  parts=i['parts']
+  # Tiến độ ngoài vùng đến, giảm động năng khi đã trong vùng giữ.
+  parts['progress']=(120 if x>.06 else 24)*(x-self.state.distance)
+  parts['time']=-.08
+  parts['avoid']*=1.8
+  parts['risk']*=2.
+  parts['smooth']*=2.
+  return o,sum(parts.values()),t,b,i
+if __name__=='__main__':
+ learn.Learn=Pace
+ trial(opt('pace',mode='dense',parent='local',lr=.000015,radial=.007,wall=.002,blocks=20,near=0,lam=.85,seed=9411023,std=.017))
+ panel('dev_pace',readcp('pace'),[0,1,4,8,10])

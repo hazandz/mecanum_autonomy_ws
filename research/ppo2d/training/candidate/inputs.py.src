@@ -1,0 +1,51 @@
+"""Biên action và ca đồng bộ tổng hợp của profile M1."""
+import numpy as np
+from limiter import require,decode
+from sensor import Sample,SRC,assemble,V
+
+def gaussian(x):
+    require(type(x) is np.ndarray and x.shape==(3,) and x.dtype==np.float32 and
+            np.isfinite(x).all(),'Gaussian')
+    return np.clip(x,-1,1)
+
+def encode(row,*,epoch=1):
+    require(type(row) is dict and type(row.get('input')) is dict,'phiên')
+    data=row['input']
+    def integer(n):
+        return type(n) is int and 0<=n<2**63
+    require(all(map(integer,(epoch,row.get('epoch'),row.get('seq'),row.get('tC'))))
+            and row['epoch']==epoch>0 and row['seq']<=1200,'phiên')
+    require(all(map(integer,(row.get('tF'),data.get('scan_ns'),data.get('odom_ns')))),
+            'nguồn hoặc mốc')
+    e,t=row['epoch'],row['tC']
+    for packet in (row,data):
+        for key,value in (('tick',None),('seq',row['seq']),('epoch',e)):
+            if key in packet:
+                n=packet[key]
+                require(integer(n) and (n<=12000 if value is None else n==value),'phiên')
+    require(row['source']=='PPO_SYNTHETIC' and row['clock']=='M1_NS' and row['health'] is True and row['seq']*100000000==t
+            and row['profile']=='RESEARCH_PY2D_V1','phiên')
+    require(t==data['scan_ns']==data['odom_ns'] and row['tF']==max(0,t-20000000)
+            and data.get('source')=='Q23','nguồn hoặc mốc')
+    require(all(d.get('tick',t//10000000)==t//10000000 for d in (row,data)),'phiên')
+    require(t or tuple(data['issued'])==(0,0,0),'reset')
+    if "binding" in row:
+        bound_reference(row)
+    tags=lambda n,d,s: Sample(e,n//10000000,n,d,s)
+    return assemble(e,t//10000000,tuple(data['goal']),
+        tags(data['scan_ns'],tuple(data['ranges']),SRC),
+        tags(data['odom_ns'],(tuple(data['pose']),tuple(data['measured'])),'FK'),
+        tags(row['tF'],tuple(x/y for x,y in zip(data['issued'],V,strict=True)),data['source']))[0]
+
+def bound_reference(row):
+    from settling import Goal
+    b=row.get('binding')
+    require(type(b) is dict and set(b)=={'pG','pC','q'},'binding')
+    for k,n in [('pG',3),('pC',3),('q',2)]:
+        require(type(b[k]) in (tuple,list) and len(b[k])==n and
+                all(type(x) in (int,float) and np.isfinite(x) for x in b[k]),'binding')
+    g=Goal()
+    target=g.bind(row['epoch'],0,'base_link',b['q'],b['pG'],0)
+    data=row['input']
+    require(tuple(data['goal'])==target and tuple(data['pose'])==tuple(b['pC']),'binding')
+    return g.at(row['epoch'],row['tC'],b['pC'],ref=data.get('ref'))

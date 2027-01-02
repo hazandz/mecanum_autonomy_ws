@@ -25,6 +25,8 @@
   <exec_depend>gz_transport_vendor</exec_depend>
   <exec_depend>rosgraph_msgs</exec_depend>
   <exec_depend>mecanum_nav_rl</exec_depend>
+  <exec_depend>mecanum_base_bridge</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
   <exec_depend>mecanum_nav_rl_interfaces</exec_depend>
   <exec_depend>mecanum_sim_backend</exec_depend>
   <exec_depend>ROBOT_URDF_final_description</exec_depend>

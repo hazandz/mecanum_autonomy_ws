@@ -6,9 +6,13 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "encoder_diag.h"
-#include "motor_bench.h"
+#include "communication_runtime.h"
+#include "control_safety_runtime.h"
+#include "boot_id.h"
+#include "generated_hardware_config.h"
 #include "safety_io.h"
+#include "encoder.h"
+#include "telemetry.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -94,12 +98,11 @@ int main(void)
   MX_USART6_UART_Init();
   /* USER CODE BEGIN 2 */
   safety_io_init_safe();
-  encoder_diag_init();
-  motor_bench_init();
+  if (!encoder_start(&htim2, &htim5, &htim1, &htim4)) Error_Handler();
   /* USER CODE END 2 */
 
   /* Init scheduler */
-  osKernelInitialize();
+  if (osKernelInitialize() != osOK) Error_Handler();
 
   /* USER CODE BEGIN RTOS_MUTEX */
   /* USER CODE END RTOS_MUTEX */
@@ -116,6 +119,7 @@ int main(void)
   /* Create the thread(s) */
   /* creation of defaultTask */
   defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
+  if (defaultTaskHandle == NULL) Error_Handler();
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* USER CODE END RTOS_THREADS */
@@ -124,7 +128,7 @@ int main(void)
   /* USER CODE END RTOS_EVENTS */
 
   /* Start scheduler */
-  osKernelStart();
+  if (osKernelStart() != osOK) Error_Handler();
 
   /* We should never get here as control is now taken by the scheduler */
 
@@ -508,20 +512,16 @@ static void MX_GPIO_Init(void)
 void StartDefaultTask(void *argument)
 {
   /* USER CODE BEGIN 5 */
-  uint32_t encoder_diag_last_ms = HAL_GetTick();
-
-  for (;;)
-  {
-    motor_bench_step();
-
-    if ((uint32_t)(HAL_GetTick() - encoder_diag_last_ms) >= 100U)
-    {
-      encoder_diag_step();
-      encoder_diag_last_ms = HAL_GetTick();
-    }
-
-    osDelay(10);
-  }
+  uint64_t boot_id;
+  (void)argument;
+  /* Glue phát triển U4: tạo boot ID và cả hai owner trước khi arm UART RX. */
+  if (!boot_id_allocate_hal(&boot_id)) Error_Handler();
+  if (!communication_runtime_prepare(&huart6)) Error_Handler();
+  if (!control_safety_runtime_start(mecanum_hardware_config_hash,
+      MECANUM_COMMUNICATION_CONFIG_VALID != 0U, boot_id)) Error_Handler();
+  if (!telemetry_runtime_start()) Error_Handler();
+  if (!communication_runtime_arm_rx()) Error_Handler();
+  osThreadExit();
   /* USER CODE END 5 */
 }
 
@@ -536,6 +536,7 @@ void StartDefaultTask(void *argument)
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
   /* USER CODE BEGIN Callback 0 */
+  if (htim->Instance == TIM10) encoder_sample_1ms();
   /* USER CODE END Callback 0 */
   if (htim->Instance == TIM10)
   {
@@ -552,6 +553,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
+  for (;;) { }
   /* USER CODE END Error_Handler_Debug */
 }
 #ifdef USE_FULL_ASSERT

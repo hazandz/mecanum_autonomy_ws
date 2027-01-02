@@ -1,0 +1,45 @@
+import sys
+sys.path.insert(0,'.')
+from paired import *
+def mapped(x,curve):
+ if not curve:return x
+ b,c,k=curve
+ a=x.clone()
+ d=x[:,72].double()*10
+ r=d.clamp(max=b).pow(k)
+ y=b*(1+(c/b)**k)*(r/(r+c**k))
+ a[:,72]=(T.where(d<b,y,d)*.1).float()
+ return a
+class Local(run35.Wide):
+ curve=None
+ explore=None
+ def compute(self,x):
+  # Chỉ thay d trong nhánh actor. Khôi phục std theo đúng đầu vào bên ngoài.
+  dist,_=super().compute(mapped(x,self.curve))
+  value=self.value_net(self.parent.features(x)[1])
+  scale=.035+.965*((10*x[:,72:73]-.08)/.32).clamp(0,1)
+  sd=self.parent.log_std.exp()*scale
+  if self.explore:sd=T.maximum(sd,x.new_tensor(self.explore))
+  return Normal(dist.mean,sd),value
+def start(curve):
+ p=Local(35);q=parent('CP');p.load_state_dict(q.state_dict());p.curve=curve
+ with T.no_grad():
+  x=T.rand(128,81);x[:,72]=T.linspace(0,.04,128)
+  dist,v=p.compute(x);raw,w=q.compute(x)
+  assert T.equal(v,w) and T.equal(dist.stddev,raw.stddev)
+  a=mapped(x,curve)
+  assert T.equal(x[:,:72],a[:,:72]) and T.equal(x[:,73:],a[:,73:])
+  z=T.linspace(0,1,1000001)
+  y=mapped(z[:,None].expand(-1,81)[:100001],curve)[:,72]
+  assert y.isfinite().all() and (y[1:]>=y[:-1]).all() and y[0]==0 and y[-1]==z[100000]
+  if curve:
+   b,c,k=curve
+   assert T.equal(a[x[:,72]>=b/10],x[x[:,72]>=b/10])
+   assert abs(b*(1+(c/b)**k)*b**k/(b**k+c**k)-b)<1e-14
+ return p
+if __name__=='__main__':
+ for arg in sys.argv[1:]:
+  name,b,c,k,idx=arg.split(':')
+  curve=[float(b),float(c),int(k)]
+  p=start(curve);save(name+'.json',dict(curve=curve,source=sha(__file__),parent=cp()))
+  panel(name,p,range(12) if idx=='all' else map(int,idx.split(',')))

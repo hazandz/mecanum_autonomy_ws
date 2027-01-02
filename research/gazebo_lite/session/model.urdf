@@ -1,0 +1,340 @@
+<robot name="ROBOT_URDF_final">
+  <material name="chassis_dark_grey">
+    <color rgba="0.32 0.32 0.32 1.0" />
+  </material>
+  <material name="black">
+    <color rgba="0.12 0.12 0.12 1.0" />
+  </material>
+  <material name="camera_white">
+    <color rgba="0.90 0.90 0.90 1.0" />
+  </material>
+  <material name="silver">
+    <color rgba="0.75 0.75 0.75 1.0" />
+  </material>
+  <gazebo reference="base_link">
+    <material>Gazebo/Silver</material>
+    <mu1>0.2</mu1>
+    <mu2>0.2</mu2>
+    <self_collide>false</self_collide>
+    <gravity>true</gravity>
+    <sensor name="s3_d3_base_contact_sensor" type="contact">
+      <contact>
+        <collision>base_link_fixed_joint_lump__s3_d3_base_contact_collision_collision</collision>
+      </contact>
+      <always_on>true</always_on>
+      <topic>/contact/base</topic>
+    </sensor>
+  </gazebo>
+  <gazebo reference="Wheel_LF_1">
+    <material>Gazebo/DarkGrey</material>
+    <mu1>0.0</mu1>
+    <mu2>0.0</mu2>
+    <self_collide>false</self_collide>
+    <sensor name="Wheel_LF_1_contact" type="contact">
+      <contact>
+        <collision>Wheel_LF_1_collision_collision</collision>
+      </contact>
+      <always_on>true</always_on>
+      <topic>/contact/Wheel_LF_1</topic>
+    </sensor>
+  </gazebo>
+  <gazebo reference="Wheel_RF_1">
+    <material>Gazebo/DarkGrey</material>
+    <mu1>0.0</mu1>
+    <mu2>0.0</mu2>
+    <self_collide>false</self_collide>
+    <sensor name="Wheel_RF_1_contact" type="contact">
+      <contact>
+        <collision>Wheel_RF_1_collision_collision</collision>
+      </contact>
+      <always_on>true</always_on>
+      <topic>/contact/Wheel_RF_1</topic>
+    </sensor>
+  </gazebo>
+  <gazebo reference="Wheel_RB_1">
+    <material>Gazebo/DarkGrey</material>
+    <mu1>0.0</mu1>
+    <mu2>0.0</mu2>
+    <self_collide>false</self_collide>
+    <sensor name="Wheel_RB_1_contact" type="contact">
+      <contact>
+        <collision>Wheel_RB_1_collision_collision</collision>
+      </contact>
+      <always_on>true</always_on>
+      <topic>/contact/Wheel_RB_1</topic>
+    </sensor>
+  </gazebo>
+  <gazebo reference="Wheel_LB_1">
+    <material>Gazebo/DarkGrey</material>
+    <mu1>0.0</mu1>
+    <mu2>0.0</mu2>
+    <self_collide>false</self_collide>
+    <sensor name="Wheel_LB_1_contact" type="contact">
+      <contact>
+        <collision>Wheel_LB_1_collision_collision</collision>
+      </contact>
+      <always_on>true</always_on>
+      <topic>/contact/Wheel_LB_1</topic>
+    </sensor>
+  </gazebo>
+  <gazebo>
+    <plugin filename="VelocityControl.so" name="gz::sim::systems::VelocityControl">
+      <topic>/cmd_vel</topic>
+    </plugin>
+    <plugin filename="MecanumDrive.so" name="gz::sim::systems::MecanumDrive">
+      <front_left_joint>Wheel_LF_Joint</front_left_joint>
+      <front_right_joint>Wheel_RF_Joint</front_right_joint>
+      <back_left_joint>Wheel_LB_Joint</back_left_joint>
+      <back_right_joint>Wheel_RB_Joint</back_right_joint>
+      <wheel_separation>0.19</wheel_separation>
+      <wheelbase>0.216</wheelbase>
+      <wheel_radius>0.0485</wheel_radius>
+      <topic>/cmd_vel</topic>
+      <odom_topic>/odom</odom_topic>
+      <tf_topic>/tf</tf_topic>
+      <frame_id>odom</frame_id>
+      <child_frame_id>base_link</child_frame_id>
+      <odom_publish_frequency>100</odom_publish_frequency>
+    </plugin>
+    <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
+      <odom_frame>world</odom_frame>
+      <robot_base_frame>base_link</robot_base_frame>
+      <odom_publish_frequency>100</odom_publish_frequency>
+      <odom_topic>/ground_truth/odom</odom_topic>
+      <dimensions>3</dimensions>
+      <gaussian_noise>0.0</gaussian_noise>
+    </plugin>
+    <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
+      <topic>/joint_states</topic>
+    </plugin>
+  </gazebo>
+  <gazebo reference="IntelRealsense_D435_Multibody_1">
+    <material>Gazebo/camera_white</material>
+    <self_collide>false</self_collide>
+    <sensor name="realsense_camera" type="camera">
+      <topic>camera/image_raw</topic>
+      <update_rate>30</update_rate>
+      <camera name="head">
+        <horizontal_fov>1.204</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip>
+          <near>0.05</near>
+          <far>8.0</far>
+        </clip>
+      </camera>
+      <always_on>true</always_on>
+      <visualize>true</visualize>
+    </sensor>
+  </gazebo>
+  <gazebo reference="lidar_frame">
+    <material>Gazebo/DarkGrey</material>
+    <self_collide>false</self_collide>
+    <sensor name="rplidar" type="gpu_lidar">
+      <topic>/b23/render_trigger</topic>
+      <update_rate>10</update_rate>
+      <pose>0 0 0 0 0 0</pose>
+      <gz_frame_id>lidar_frame</gz_frame_id>
+      <ray>
+        <scan>
+          <horizontal>
+            <samples>360</samples>
+            <resolution>1</resolution>
+            <min_angle>-3.141592653589793</min_angle>
+            <max_angle>3.12413936106985</max_angle>
+          </horizontal>
+        </scan>
+        <range>
+          <min>0.10</min>
+          <max>8.0</max>
+          <resolution>0.01</resolution>
+        </range>
+      </ray>
+      <always_on>true</always_on>
+      <visualize>true</visualize>
+    </sensor>
+  </gazebo>
+  <gazebo reference="Lidar_Joint">
+    <preserveFixedJoint>true</preserveFixedJoint>
+  </gazebo>
+  <gazebo reference="Camera_Joint">
+    <preserveFixedJoint>true</preserveFixedJoint>
+  </gazebo>
+  <link name="base_link">
+    <inertial>
+      <origin rpy="0 0 0" xyz="-0.004680971074212348 0.001013778159962492 0.022702840329693212" />
+      <mass value="2" />
+      <inertia ixx="0.032621" ixy="-2.7e-05" ixz="0.003248" iyy="0.088559" iyz="0.000162" izz="0.100296" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="package://ROBOT_URDF_final_description/meshes/base_link.stl" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="chassis_dark_grey" />
+    </visual>
+    <collision name="s3_d3_base_contact_collision">
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <box size="0.4 0.28 0.10" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="Wheel_LF_1">
+    <inertial>
+      <origin rpy="0 0 0" xyz="7.730831169672214e-09 0.020486354622651984 7.0657725812633965e-06" />
+      <mass value="0.15" />
+      <inertia ixx="0.000111" ixy="-0.0" ixz="-0.0" iyy="0.000179" iyz="0.0" izz="0.000111" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="-0.108 -0.095 0.0175" />
+      <geometry>
+        <mesh filename="package://ROBOT_URDF_final_description/meshes/Wheel_LF_1.stl" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision name="Wheel_LF_1_collision">
+      <origin rpy="1.5708 0 0" xyz="0 0 0" />
+      <geometry>
+        <cylinder length="0.04" radius="0.0485" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="Wheel_RF_1">
+    <inertial>
+      <origin rpy="0 0 0" xyz="8.176073262866623e-09 -0.020486352801042898 7.067794141380618e-06" />
+      <mass value="0.15" />
+      <inertia ixx="0.000111" ixy="0.0" ixz="-0.0" iyy="0.000179" iyz="-0.0" izz="0.000111" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="-0.108 0.095 0.0175" />
+      <geometry>
+        <mesh filename="package://ROBOT_URDF_final_description/meshes/Wheel_RF_1.stl" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision name="Wheel_RF_1_collision">
+      <origin rpy="1.5708 0 0" xyz="0 0 0" />
+      <geometry>
+        <cylinder length="0.04" radius="0.0485" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="Wheel_RB_1">
+    <inertial>
+      <origin rpy="0 0 0" xyz="-1.1186073178848233e-09 -0.020486363591042916 7.059103033960068e-06" />
+      <mass value="0.15" />
+      <inertia ixx="0.000111" ixy="0.0" ixz="0.0" iyy="0.000179" iyz="-0.0" izz="0.000111" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0.108 0.095 0.0175" />
+      <geometry>
+        <mesh filename="package://ROBOT_URDF_final_description/meshes/Wheel_RB_1.stl" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision name="Wheel_RB_1_collision">
+      <origin rpy="1.5708 0 0" xyz="0 0 0" />
+      <geometry>
+        <cylinder length="0.04" radius="0.0485" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="Wheel_LB_1">
+    <inertial>
+      <origin rpy="0 0 0" xyz="-1.5638501049686226e-09 0.02048636176944614 7.061124594778118e-06" />
+      <mass value="0.15" />
+      <inertia ixx="0.000111" ixy="-0.0" ixz="0.0" iyy="0.000179" iyz="0.0" izz="0.000111" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0.108 -0.095 0.0175" />
+      <geometry>
+        <mesh filename="package://ROBOT_URDF_final_description/meshes/Wheel_LB_1.stl" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision name="Wheel_LB_1_collision">
+      <origin rpy="1.5708 0 0" xyz="0 0 0" />
+      <geometry>
+        <cylinder length="0.04" radius="0.0485" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="IntelRealsense_D435_Multibody_1">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.01195124704164778 -0.0026011079695855525 -6.051171193946492e-05" />
+      <mass value="0.35" />
+      <inertia ixx="0.000227" ixy="-1e-06" ixz="-0.0" iyy="3.2e-05" iyz="-0.0" izz="0.000229" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="-0.043208 0.0 -0.095165" />
+      <geometry>
+        <mesh filename="package://ROBOT_URDF_final_description/meshes/IntelRealsense_D435_Multibody_1.stl" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="camera_white" />
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="-0.043208 0.0 -0.095165" />
+      <geometry>
+        <mesh filename="package://ROBOT_URDF_final_description/meshes/IntelRealsense_D435_Multibody_1.stl" scale="0.001 0.001 0.001" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="lidar_frame">
+    <inertial>
+      <origin rpy="0 0 0" xyz="-0.05153713704514566 8.887643777943633e-05 0.027012153068496997" />
+      <mass value="0.7" />
+      <inertia ixx="0.000423" ixy="-6e-06" ixz="4.5e-05" iyy="0.000745" iyz="5e-06" izz="0.000767" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="-0.0432 0.0 -0.107565" />
+      <geometry>
+        <mesh filename="package://ROBOT_URDF_final_description/meshes/RPLiDAR_A1M8_1.stl" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 -0.02" />
+      <geometry>
+        <cylinder length="0.03" radius="0.035" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="Wheel_LF_Joint" type="continuous">
+    <origin rpy="0 0 0" xyz="0.108 0.095 -0.0175" />
+    <parent link="base_link" />
+    <child link="Wheel_LF_1" />
+    <axis xyz="0.0 1.0 0.0" />
+  </joint>
+  <joint name="Wheel_RF_Joint" type="continuous">
+    <origin rpy="0 0 0" xyz="0.108 -0.095 -0.0175" />
+    <parent link="base_link" />
+    <child link="Wheel_RF_1" />
+    <axis xyz="0.0 1.0 0.0" />
+  </joint>
+  <joint name="Wheel_RB_Joint" type="continuous">
+    <origin rpy="0 0 0" xyz="-0.108 -0.095 -0.0175" />
+    <parent link="base_link" />
+    <child link="Wheel_RB_1" />
+    <axis xyz="0.0 1.0 0.0" />
+  </joint>
+  <joint name="Wheel_LB_Joint" type="continuous">
+    <origin rpy="0 0 0" xyz="-0.108 0.095 -0.0175" />
+    <parent link="base_link" />
+    <child link="Wheel_LB_1" />
+    <axis xyz="0.0 1.0 0.0" />
+  </joint>
+  <joint name="Camera_Joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0.043208 0.0 0.095165" />
+    <parent link="base_link" />
+    <child link="IntelRealsense_D435_Multibody_1" />
+  </joint>
+  <joint name="Lidar_Joint" type="fixed">
+    <origin rpy="0 0 0" xyz="-0.031765 0 0.140" />
+    <parent link="base_link" />
+    <child link="lidar_frame" />
+  </joint>
+</robot>

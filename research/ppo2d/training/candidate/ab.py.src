@@ -1,0 +1,96 @@
+"""Chuẩn bị DEV_ONLY. Không có điểm vào để học hoặc chấm DEV."""
+import copy
+import json
+from pathlib import Path
+import learning as l
+import domains
+from atomic import read, write, syncdir
+from limiter import require
+from util import serial,sha
+
+TRAIN=30122601
+CRITIC=30122611
+EVAL=29122602
+PARENT='6dd2a57ebf6eaad87ed6fe27958b9569d8923f9d7e8594d6be40c07382b4e48c'
+LOCK='6ba1aaff335e142aa3487456c649cc567a293531cc9536b2c3110d3454dab2c1'
+LENGTHS=(256,)*195+(80,)
+
+def weights(path):
+    # Kiểm pin của manifest, chỉ đọc hai thành phần cần thiết.
+    path=Path(path)
+    manifest=(path/'manifest.json').read_bytes()
+    require(sha(manifest)==PARENT==(path/'COMPLETE').read_text(),'pin CP100000')
+    def get(name):
+        data=(path/name).read_bytes()
+        require([len(data),sha(data)]==json.loads(manifest)[name],'thành phần CP')
+        return data
+    z=json.loads(get('state.json'))
+    c=z['config']
+    require(serial(c)==read(path.parent/'LOCK',LOCK)['config.json'] and
+            c['arch']==l.cfg['arch'] and c['ppo']==l.cfg['ppo'] and c['versions']==l.versions
+            and not c['runtime_eligible'] and c['DEV']==domains.DEV and c['dev_seed']==EVAL
+            and c['branch']=='C' and c['reward']=='GOAL_SETTLING_REWARD_V1'
+            and z['steps']==100000 and z['env']['cur']['level']==0,'hồ sơ cha')
+    return z,l.safe(get('weights.pt'),None)
+
+class Pair:
+    def __init__(self,path):
+        z,parent=weights(path)
+        before=l.rng()
+        # Dựng đúng một policy nền. Chỉ ghi actor lên nền có critic mới.
+        with l.T.random.fork_rng(devices=[]):
+            l.T.manual_seed(CRITIC)
+            s=l.Session('C',TRAIN,restore=True)
+        require(serial(before)==serial(l.rng()),'RNG critic')
+        p=s.p
+        body=p.state_dict()
+        pi={k for k in body if k.startswith(('mlp_extractor.policy_net.','action_net.')) or k=='log_std'}
+        vf={k for k in body if k.startswith(('mlp_extractor.value_net.','value_net.'))}
+        require(len(pi)==7 and len(vf)==6 and pi|vf==set(body)==set(parent)
+                and len({x.data_ptr() for x in body.values()})==13,'tham số chung hoặc lạ')
+        initial=l.hashes(p)
+        for k,v in body.items():
+            l.valid(parent[k],v.shape)
+            require(l.h(parent[k].numpy().tobytes())==z['model'][k],'hash cha')
+        result=p.load_state_dict({k:parent[k] for k in pi},strict=False)
+        require(set(result.missing_keys)==vf and not result.unexpected_keys,'nạp actor')
+        require(l.hashes(p)=={k:z['model'][k] if k in pi else initial[k] for k in body},'trôi tensor')
+        s.e.cur.__dict__.update(copy.deepcopy(z['env']['cur']))
+        s.e.counts=z['env']['counts'].copy()
+        self.template=s
+
+    def start(self,arm):
+        """Chỉ gọi tại đầu nhánh trong tiến trình độc quyền RNG."""
+        require(arm in ('A','B'),'nhánh')
+        s=copy.deepcopy(self.template)
+        s.e.reward_arm=arm
+        l.random.seed(TRAIN)
+        l.np.random.seed(TRAIN)
+        l.T.manual_seed(TRAIN)
+        s.e.action_space.seed(TRAIN)
+        s.vec.seed(TRAIN)
+        group,=s.p.optimizer.param_groups
+        require(s.vec.envs[0] is s.e and s.e.state is s.current is None and
+                s.steps==s.adam==s.rounds==s.epochs==0 and not s.p.optimizer.state and
+                group['lr']==3e-5 and list(map(id,group['params']))==list(map(id,s.p.parameters())),
+                'trạng thái khởi đầu')
+        return s
+
+def consume(root,arm,index,previous):
+    """Một writer. Không dùng checkpoint để phát lại một phần đã đánh dấu."""
+    require(arm in ('A','B') and type(index) is int and 0<=index<len(LENGTHS),'biên')
+    root=Path(root)
+    slot=root/('R%03d'%index)
+    require(not slot.exists() and not list(root.glob('*.part')),'đã tiêu hoặc dở')
+    require({p.name for p in root.glob('R*')}=={'R%03d'%i for i in range(index)},'lịch')
+    require({p.name for p in root.glob('CP*')}=={'CP%d'%(256*(i+1)) for i in range(index)},'chuỗi CP')
+    if index:
+        marker=root/('R%03d'%(index-1))
+        chain=PARENT if index==1 else (root/('CP%d'%(256*(index-1)))/'COMPLETE').read_text()
+        require(marker.read_bytes()==serial(dict(arm=arm,index=index-1,n=256,previous=chain)),'marker trước')
+        prior=json.loads(read(root/('CP%d'%(256*index)),previous)['state.json'])
+        require(prior['arm']==arm and prior['steps']==index*256 and prior['parent']==PARENT,'CP trước')
+    else:
+        require(previous==PARENT,'cha')
+    write(slot,serial(dict(arm=arm,index=index,n=LENGTHS[index],previous=previous)))
+    syncdir(root)

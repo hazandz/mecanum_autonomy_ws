@@ -1,0 +1,10 @@
+import sys
+sys.path.insert(0,'.')
+from learn import *
+def opt(n,**kw):
+ return argparse.Namespace(**(dict(parent='M35',name=n,blocks=4,seed=9411021,mode='measured',std=.026,lr=.00016,radial=.001,wall=.0004,lam=.35,near=48)|kw))
+if __name__=='__main__':
+ import verify_probe
+ print('M35',diagnose(load('M35-12288')))
+ trial(opt('control',mode='reference'))
+ trial(opt('motion'))

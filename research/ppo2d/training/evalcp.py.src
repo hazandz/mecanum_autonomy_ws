@@ -1,0 +1,15 @@
+import sys
+sys.path.insert(0,'.')
+from learn import *
+def readcp(name,steps=''):
+ r=get(P('out')/name/f'ref{steps}.json')
+ f=atomic.read(r['path'],r['pin']);s=json.loads(f['state.json'])
+ p=run35.Wide(35)
+ p.load_state_dict(l.safe(f['weights.pt'],None))
+ assert sha(P(r['path'])/'weights.pt')==r['weights'] and l.hashes(p)==s['model'] and np.array_equal(p.infer(np.array(s['obs'],'f')),s['mean'])
+ return p
+if __name__=='__main__':
+ for a in sys.argv[1:]:
+  n,b,ids=a.split(':');p=readcp(n,b)
+  print(n,b,diagnose(p))
+  panel('dev_'+n+b,p,range(12) if ids=='all' else map(int,ids.split(',')))

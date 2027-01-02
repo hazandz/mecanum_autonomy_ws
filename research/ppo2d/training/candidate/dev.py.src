@@ -1,0 +1,113 @@
+"""Checkpoint và DEV nghiên cứu §23.2, kế thừa A/B."""
+import sys,os,io,math,subprocess,struct,json,time,copy,hashlib
+from pathlib import Path as P
+sys.path.insert(0,str(P('candidate').resolve()))
+import learning as l,domains as d,fixture_env as F,limiter as q,settling as t,physics as phy
+from learning import T,np,fv,serial,h,eq
+from resources import guard
+JOB=P.cwd().name
+import ab,runner,zlib
+from atomic import read,publish,write,syncdir
+sys.path.insert(1,str(P.cwd()))
+
+assert JOB=='9fd91a51ee6c4936d5200649506aa8fc' and __debug__
+O=P('PPO/LPT-TRAIN-100K/af75ae2e2feafb339d4dac9ce557929f')
+ROOT=P('out')
+TRAIN,EVAL=ab.TRAIN,ab.EVAL
+ENDS=[end for end,n,gate in runner.schedule()]
+assert len(ENDS)==196 and ENDS[-2:]==[49920,50000]
+def raw(x):
+ f=io.BytesIO();T.save(x,f);return f.getvalue()
+def digest(x):
+ if isinstance(x,T.Tensor):
+    assert T.isfinite(x).all()
+    return [str(x.dtype),list(x.shape),h(x.detach().numpy().tobytes())]
+ if isinstance(x,dict):return {str(k):digest(v) for k,v in x.items()}
+ if isinstance(x,(tuple,list)):return list(map(digest,x))
+ return x
+def adam(p):
+ st=p.optimizer.state
+ if not st:return 0
+ assert len(st)==13
+ steps=set()
+ for w in p.parameters():
+    z=st[w];steps.add(z['step'].item())
+    assert set(z)=={'step','exp_avg','exp_avg_sq'}
+    for k in ['exp_avg','exp_avg_sq']:l.valid(z[k],w.shape)
+ assert len(steps)==1
+ return steps.pop()
+def snapshot(s,c,metrics):
+ assert s.adam==adam(s.p)
+ eq(s.current,s.e.obs)
+ env=s.e.snapshot()
+ return dict(arm=s.e.reward_arm,parent=c.get('parent_cp',ab.PARENT),job=c['job'],config=c,steps=s.steps,next_step=s.steps+1,rounds=s.rounds,adam=s.adam,epochs=s.epochs,
+     model=l.hashes(s.p),opt=digest(s.p.optimizer.state_dict()),rng=l.rng(),env=env,mode=s.p.training,
+     obs=s.current.tolist(),metrics=metrics,action_rng=s.e.action_space.np_random.bit_generator.state,
+     trace=[s.e.peak,s.e.lost,s.e.nearest] if env['actions'] else [],seed=c["level_seed"])
+def pack(s,c,metrics):
+ return {'state.json':serial(snapshot(s,c,metrics)),'weights.pt':raw(s.p.state_dict()),'adam.pt':raw(s.p.optimizer.state_dict())}
+def empty(c):
+ return dict(id=c['id'],scene=c,n=0,total=0.,initial=math.dist(c['start'][:2],c['goal']),minimum=20.,peak_ns=0,overshoot=False)
+def add(ep,r):
+ assert r['scene']==ep['scene'] and r['tick']==10*(ep['n']+1)
+ ep['n']+=1;ep['total']+=r['reward']
+ c=ep['scene'];g=c['goal']
+ for tick,issued,lim,dt,delta,meas,p,v,dist,hold,hit,valid in r['ticks']:
+    speed=math.hypot(*v[:2])
+    if dist<ep['minimum']:ep.update(minimum=dist,approach=speed,w_approach=v[2])
+    ep['overshoot']|=sum((g[i]-c['start'][i])*(p[i]-g[i]) for i in range(2))>0
+    ep['peak_ns']=max(ep['peak_ns'],hold)
+ ep.update(reason=r['reason'],final=r['distance'],losses=r['losses'],last_ns=hold,v_end=speed,w_end=v[2],
+    in15=ep['minimum']<=.15,in5=ep['minimum']<=.05,geometric=hold>=1e9 and not r['contact'],
+    self_stop=bool(r['local_q23'] and r['T5']),invalid=False)
+ assert ep['geometric']==ep['self_stop'] and r['T5']==(ep['reason']=='goal')
+def checked_step(s,count):
+ def apply(p,loss):
+    assert T.isfinite(loss)
+    prev=adam(p);v=l.apply(p,loss)
+    assert math.isfinite(v) and adam(p)==prev+1
+    count.append(v)
+    return v
+ s.apply=apply
+def certificate(e,info):
+ # Toàn bộ 10 tick kể cả phần còn lại sau va chạm. Giữ binary64 và số nguyên Q23.
+ assert len(e.last_ticks)==len(e.events)==10
+ rows=[]
+ for (tick,last,lim,dt,delta,meas,p),(start,v,hold,hit,live) in zip(e.last_ticks,e.events,strict=True):
+    assert phy.advance(start,v,dt)==p
+    rows.append([tick,last,lim,dt,start,v,p,hold,hit,live,meas])
+ return serial(dict(rows=rows,contact=e.state.contact,health=True,forced=False,source='PPO_Q23',epoch=info['epoch']))+b'\n'
+
+def freeze(path,files):
+ pin=publish(path,files)
+ assert files==read(path,pin)
+ for item in path.iterdir():item.chmod(0o400)
+ path.chmod(0o500)
+ syncdir(path)
+ return pin
+
+def mark(path,data):
+ write(path,serial(data))
+ syncdir(path.parent)
+
+def compact(r,arm):
+ p=r['parts']
+ tag='V1' if arm=='A' else 'V2'
+ base=p['R' if arm=='A' else 'base_V2']
+ assert float(np.float32(p[tag]))==r['reward'] and base+.995*p['next_phi']-p['old_phi']==p[tag]
+ assert (not r['term'] or p['next_phi']==0) and (not r['trunc'] or r['reason']=='horizon')
+ d0=r['distance']
+ v=r['ticks'][-1][7]
+ speed=math.hypot(*v[:2])
+ hold=r['ticks'][-1][9]/1e9
+ sat=lambda x:min(1,max(0,x))
+ g=sat((.20-d0)/.15)
+ terms=dict(terminal=base if r['term'] else 0.,phi=.995*p['next_phi']-p['old_phi'])
+ for k,x in dict(time=-.01,distance=-.01*d0/(d0+.10),clearance=-.02*p['C'],smooth=-.05*p['S'],
+    v=-g*(.015 if arm=='A' else .04)*sat((speed-.03)/.22),
+    w=-g*(.005 if arm=='A' else .08)*sat((abs(v[2])-.05)/.75),hold=.005*hold if arm=='B' else 0.).items():
+    terms[k]=0. if r['term'] else x
+ assert abs(math.fsum(terms.values())-p[tag])<1e-12
+ row={k:r[k] for k in 'epoch tick z lp mu sigma box issued reward term trunc reason v vn adv ret adjusted distance parts'.split()}
+ row.update(terms=terms,scene=r['scene']['id'],stage=r['scene']['level'],body=v,H=hold,target=q.decode(fv(r['box'])))
+ return row

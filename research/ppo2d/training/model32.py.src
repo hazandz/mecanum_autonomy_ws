@@ -1,0 +1,27 @@
+from pre import *
+class Wide(Actor):
+ def __init__(self,mode):
+  nn.Module.__init__(self)
+  self.mode=mode
+  self.parent=init().requires_grad_(False)
+  self.policy_net=nn.Parameter(T.zeros(9))
+  self.value_net=nn.Sequential(nn.Linear(10,32),nn.Tanh(),nn.Linear(32,1))
+  self.log_std=nn.Parameter(T.tensor([.145,.18,.013]).log(),requires_grad=False)
+  self.optimizer=T.optim.Adam([dict(params=[self.policy_net],lr=.004),dict(params=self.value_net.parameters(),lr=.004)],eps=1e-5)
+ def compute(self,x):
+  orig,val=self.parent.compute(x)
+  d=x[:,72]*10;s=x[:,73];c=x[:,74]
+  u=c[:,None]*self.parent.cos+s[:,None]*self.parent.sin
+  v=c[:,None]*self.parent.sin-s[:,None]*self.parent.cos
+  r=x[:,:72]*8
+  # Thống kê góc trong hệ quy chiếu đích. Không có nhãn cảnh, đường đi hay tọa độ vật.
+  m=((1.4-r).relu()*(4*(u-1)).exp())
+  a=m.sum(1);b=(v*m).sum(1)/(a+.05)
+  f=m.amax(1);wide=(a/9).tanh();g=((d-.17)/.45).clamp(0,1)
+  lat=c*x[:,79]*.8-s*x[:,78]
+  sym=wide*(-(10*b)**2).exp()
+  q=T.stack([T.ones_like(a),f,wide,sym,(b*24).tanh()*wide,(lat*4).tanh()*wide,sym,f,(b*6).tanh()*f],1)
+  z=q*self.policy_net*g[:,None]
+  h=z[:,:4].sum(1);w=z[:,4:].sum(1)
+  mu=orig.mean+T.stack([c*h-s*w,1.25*(s*h+c*w),T.zeros_like(h)],1)
+  return Normal(mu,orig.stddev),self.value_net(self.parent.features(x)[1])

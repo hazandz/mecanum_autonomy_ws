@@ -1,0 +1,99 @@
+from rays import *
+import physics as ph,limiter as L,csv
+from collections import Counter
+def csvout(file,rows):
+ with open(file,'w') as f:
+  w=csv.DictWriter(f,fieldnames=rows[0]);w.writeheader();w.writerows(rows)
+def vec(x):return np.array([x[k] for k in ('x','y','yaw')])
+def vel(x):return np.array([x[k] for k in ('vx','vy','wz')])
+def trajectory(folder):
+ path=Path(folder)
+ scene,e,p0,g,b=json.load(open(path/'case.json'))
+ a=events(path)
+ def group(k):return {x['ns']:x for x in a if x['kind']==k}
+ start=next(iter(group('reset')))
+ cmd={x['ns']:np.array(x['u']) for x in a if x['kind']=='cmd' and x['phase'] in ('initial','Q23')}
+ scripts=group('script');scan=group('scan');fk=group('fk');gt=group('gt');odom=group('odom');tf=group('dynamic')
+ jn=group('joint');obs=group('obs')
+ cl=set(group('clock'))
+ n=len(cmd);dt=10000000
+ assert all(x['ok'] for x in a if x['kind']=='cmd')
+ assert list(cmd)==list(range(start,start+2*n*dt,2*dt))
+ assert list(obs)==list(scripts)==list(range(start,start+2*n*dt,10*dt))
+ end=start+2*n*dt
+ assert sorted(t for t in scan if start<=t<end)==list(obs)
+ assert len([x for x in a if x['kind']=='scan' and start<=x['ns']<end])==len(obs)
+ assert all(x['epoch']==e for x in obs.values())
+ q=L.REST
+ for t,v in cmd.items():
+  if t in scripts:
+   target=L.decode(np.array(scripts[t]['a'],np.float32))
+   assert list(target)==scripts[t]['target']
+  if t>start:q=L.update(q,target,t-last)
+  last=t
+  assert np.array_equal(v,L.velocity(q))
+ collision=group('collision')
+ rows=[];ranges=[];motion=[]
+ for t in range(start,end+1,dt):
+  assert t in cl and t in jn and tf[t]['frame']==[['odom'],['base_link']]
+  assert (odom[t]['frame'],odom[t]['child'],gt[t]['frame'],gt[t]['child'])==('odom','base_link','world','base_link')
+  assert np.allclose([tf[t]['x'],tf[t]['y'],2*math.atan2(tf[t]['qz'],tf[t]['qw'])],vec(odom[t]),atol=1e-9)
+  p=vec(gt[t]);v=vel(gt[t]);distance=math.dist(p[:2],g)
+  margin=ph.gap(p,b)[0]
+  u=cmd[min(end-2*dt,start+(t-start)//(2*dt)*2*dt)]
+  w=np.array(fk[t]['v'] if t>start else obs[t]['v'])
+  js=[jn[t]['j']['Wheel_'+s+'_Joint'][1] for s in ('LF','RF','LB','RB')]
+  speed=math.hypot(*v[:2])
+  row=dict(scene=scene,ns=t,seconds=(t-start)/1e9,goal_x=g[0],goal_y=g[1],distance=distance,clearance_SAT=margin,contact=int(t in collision),speed=speed)
+  for label,fields,values in [('GT','x y yaw',p),('GT','vx vy wz',v),('odom','x y yaw',vec(odom[t])),('odom','vx vy wz',vel(odom[t])),('FK','vx vy wz',w),('Q23_hold','vx vy wz',u),('wheel','LF RF LB RB',js)]:
+   for k,val in zip(fields.split(),values):row[label+'_'+k]=val
+  rows.append(row)
+  if t in scan:
+   x=scan[t];r=np.array(x['r'][::9],float)
+   err,edge,z=errors(p,b,r)
+   diff=np.abs(np.minimum(8,r.reshape(72,5).min(1))-np.minimum(8,z.reshape(72,5).min(1)))
+   ranges.append(dict(ns=t,lag_ms=(x['clock']-t)/1e6,rays=len(r),outside=int(sum(~edge)),max_mm=err[~edge].max()*1000,mae_mm=err[~edge].mean()*1000,edge_max_mm=err[edge].max()*1000,sector_max_mm=diff.max()*1000,sector_over30mm=int(sum(diff>.03)),sectors=72))
+ csvout(path/'trajectory.csv',rows);csvout(path/'range.csv',ranges)
+ if scene not in ('probe','rest','multi'):
+  for s in range(start,end,340*dt):
+   times=list(range(s,s+340*dt,dt))
+   axis=np.argmax(np.abs(cmd[s+40*dt]))
+   ideal=sum(cmd[t][axis]*.02 for t in times[::2])
+   stop=s+100*dt
+   def delta(k,t):return (vec(k[t])-vec(k[s]))[axis]
+   def drift(k):
+    tail=[vec(k[t]) for t in times[-50:]+[times[-1]+dt]]
+    return max(math.dist(p[:2],tail[0][:2]) for p in tail),max(abs(p[2]-tail[0][2]) for p in tail)
+   vals=[]
+   for k in (gt,odom):
+    d=delta(k,s+340*dt)
+    assert d/ideal>=.5
+    xy,ang=drift(k);assert xy<=.005 and ang<=.01
+    vals.extend([d,xy,ang])
+   residual=[];signs=[]
+   for t in times[1:]+[s+340*dt]:
+    desired=cmd[s+(t-s-dt)//(2*dt)*2*dt]
+    residual.append(np.max(np.abs(desired-fk[t]['v'])))
+    wheel=jn[t]['j']
+    signs.append(max(abs(float(v)-wheel['Wheel_'+i+'_Joint'][1]) for v,i in zip(ph.wheels(tuple(desired)),('LF','RF','LB','RB'))))
+   def still(t):
+    v=vel(gt[t]);return math.hypot(*v[:2])<=.01 and abs(v[2])<=.02
+   settled=next(t for t in times[100:] if all(still(ti) for ti in times if ti>=t))
+   travel=max(abs(delta(gt,t)-delta(gt,stop)) for t in times[100:])
+   motion.append(dict(scene=scene,axis='xyw'[axis],integral=ideal,gt=vals[0],odom=vals[3],error=vals[0]-ideal,GT_drift_m=vals[1],GT_drift_rad=vals[2],odom_drift_m=vals[4],odom_drift_rad=vals[5],brake_excursion=travel,settle_s=(settled-stop)/1e9,FK_same_step_max=max(residual),wheel_same_step_max=max(signs),peak_Q23=max(abs(cmd[t][axis]) for t in times[::2]),peak_gt=max(abs(vel(gt[t])[axis]) for t in times),peak_odom=max(abs(vel(odom[t])[axis]) for t in times),peak_fk=max(abs(fk[t]['v'][axis]) for t in times[1:])))
+  csvout(path/'motion.csv',motion)
+ # Tất cả quỹ đạo trực tiếp của bộ này có yaw 0. Tách nhãn hình học khỏi phép điều khiển.
+ blocked=bool(b) and b[2]-.14<=p0[1]<=b[3]+.14 and p0[0]<b[0]<g[0] and p0[1]==g[1]
+ if b and scene not in ('probe','rest'):
+  assert blocked
+  for y in [b[2]-.4,b[3]+.4]:
+   pts=[tuple(p0),(p0[0],y,0),(g[0],y,0),(*g,0)]
+   for l,r in zip(pts,pts[1:]):
+    assert all(ph.gap(f,b)[0]>.1 for f in np.linspace(l,r,101))
+ summary=dict(scene=scene,epoch=e,blocked=blocked,seconds=rows[-1]['seconds'],samples=len(rows),commands=n,obs=len(obs),scan=len(ranges),goal_min=min(x['distance'] for x in rows),clearance_min=min(x['clearance_SAT'] for x in rows),peak_v=max(x['speed'] for x in rows),peak_w=max(abs(x['GT_wz']) for x in rows),hit=len(collision),T5='N/A',bypass='N/A',probe3s='N/A',outside=sum(r['outside'] for r in ranges),max_mm=max(r['max_mm'] for r in ranges),edge_mm=max(r['edge_max_mm'] for r in ranges),sector_mm=max(r['sector_max_mm'] for r in ranges),badsector=sum(r['sector_over30mm'] for r in ranges))
+ return summary,motion
+if __name__=='__main__':
+ results=[];motion=[]
+ for f in sys.argv[1:]:
+  s,m=trajectory(f);results.append(s);motion.extend(m)
+ csvout('dashboard.csv',results);csvout('motion.csv',motion)

@@ -26,3 +26,17 @@ firmware_STM32/Release/
 ros2_ws/src/ROBOT_URDF_final_description/ROBOT_URDF_final_description/build/
 ros2_ws/src/ROBOT_URDF_final_description/ROBOT_URDF_final_description/install/
 ros2_ws/src/ROBOT_URDF_final_description/ROBOT_URDF_final_description/log/
+
+# Kết quả cục bộ của build và thử nghiệm, giữ nguồn và model đã ghim
+/build/
+/install/
+/log/
+/firmware_STM32/build*/
+/research/**/build/
+/research/**/raw/
+/research/**/runs/
+*.mcap
+*.db3
+*.bag
+*.so
+TAILFK48.zip

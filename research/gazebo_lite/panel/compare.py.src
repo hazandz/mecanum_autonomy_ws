@@ -1,0 +1,45 @@
+import sys,math,json,csv
+from pathlib import Path
+from fresh_check import check,dt
+from uncertainty import verify,projection,compare_pose
+from domain import project,F
+from frames import phase,raw,series
+p=Path(sys.argv[1])
+known=None
+by=series(p)
+witness={};before=None
+for l in open(p/'samples.jsonl'):
+ if l.startswith('{"kind": "witness"'):
+  r=json.loads(l);assert r['ns'] not in witness
+  witness[r['ns']]=r
+out=[];prev=None
+for (a,b),line in zip(phase(p),open(p/'home/fresh.tsv'),strict=True):
+ t=int(b[2]);rec=line.split()
+ assert t==(len(out)+120)*dt if t>=120*dt else True
+ if t<120*dt:
+  prev=tuple(map(float.fromhex,rec[12:]));continue
+ assert int(b[-1])<=int(rec[4])
+ v=check(rec,t,b[6],known);known=rec[2:4]
+ f=tuple(map(float.fromhex,rec[12:]));o=raw(b)
+ assert list(map(float,v))==witness[t]['body'] and witness[t]['ids']==known and witness[t]['epoch']==by['before'][t]['meta'][0]
+ verify(o)
+ code=by['before'][t]['code'];x,y,w=[j/1e6 for j in code]
+ h=projection(f)[1]
+ cx=math.cos(w*.01);sx=math.sin(w*.01)
+ expected=(x*cx+y*sx,y*cx-x*sx,w)
+ residual=[abs(float(i)-j)+float(e) for i,j,e in zip(v,expected,h)]
+ base=project(o);pos_err=max(abs(i-j) for i,j in zip(f[:3],o[:3]))
+ q_err=min(max(abs(i-s*j) for i,j in zip(f[3:7],o[3:7])) for s in [1,-1])
+ (_,e),(speed,r)=compare_pose(prev,f)
+ out.append(dict(t=t,code=code,original=tuple(map(float,base)),fresh=tuple(map(float,v)),stale_pose=raw(a)[:7]==o[:7],diff=o!=f,peak_diff=max(float(abs(i-j)) for i,j in zip(base,v)),pose_err=pos_err,q_err=q_err,vx=residual[0],vy=residual[1],wz=residual[2],delta=max(abs(float(i-j)) for i,j in zip(v,speed)),xy=math.hypot(*v[:2]),S=True))
+ prev=f
+assert len(witness)==len(out)==len(by['checked'])
+with open(p/'compare.csv','x') as log:
+ wr=csv.DictWriter(log,out[0],lineterminator='\n');wr.writeheader();wr.writerows(out)
+print(len(out),'pose trùng',sum(r['stale_pose'] for r in out),'khác dữ liệu',sum(r['diff'] for r in out),'khác khi đổi pose',sum(r['diff'] and not r['stale_pose'] for r in out))
+for k in ['peak_diff','pose_err','q_err','vx','vy','wz','delta','xy']:
+ r=max(out,key=lambda r:r[k]);print(k,r[k],r['t'])
+for i in range(3):
+ print('trục',i,'lệnh',min(r['code'][i] for r in out),max(r['code'][i] for r in out),'ECM',min(r['fresh'][i] for r in out),max(r['fresh'][i] for r in out))
+print('Vượt dự trữ xy',sum(max(r['vx'],r['vy'])>1e-4 for r in out))
+print('3 s cuối',max(r['xy'] for r in out[-300:]),max(abs(r['fresh'][2]) for r in out[-300:]))

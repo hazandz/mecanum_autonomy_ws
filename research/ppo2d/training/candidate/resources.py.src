@@ -1,0 +1,81 @@
+from pathlib import Path as P
+import os,time,resource,json
+G=1<<30
+import datetime
+start=time.time()
+
+def sample():
+    read=lambda f:P(f).read_text().strip()
+    mem=int(read('/proc/meminfo').split('MemAvailable:')[1].split()[0])*1024
+    cg=P('/sys/fs/cgroup'+read('cgpath'))
+    tree=[]
+    while cg.is_relative_to('/sys/fs/cgroup'):
+        x={n:read(cg/n) for n in ['memory.current','memory.high','memory.max','cpu.max','io.max','memory.swap.current','memory.events'] if (cg/n).exists()}
+        assert 'memory.current' in x or cg==P('/sys/fs/cgroup')
+        tree.append(x)
+        for n in ['memory.high','memory.max']:
+            if x.get(n,'max')!='max':mem=min(mem,int(x[n])-int(x['memory.current']))
+        cg=cg.parent
+    st=os.statvfs('.')
+    io={k:int(v) for k,v in (s.split(':') for s in read('/proc/self/io').splitlines())}
+    u=resource.getrusage(0);c=resource.getrusage(-1)
+    return dict(time=time.time(),elapsed=time.time()-start,load=os.getloadavg(),mem=mem,disk=st.f_bavail*st.f_frsize,inode=st.f_favail,
+        tree=tree,io=io,rss=u.ru_maxrss*1024,child=c.ru_maxrss*1024,cpu=u.ru_utime+u.ru_stime,blocks=(u.ru_oublock+c.ru_oublock)*512,
+        data=sum(p.stat().st_blocks*512 for p in P('.').rglob('*'))+4096)
+M=1<<20
+prev=None
+peak=0
+lanes={}
+def decide(x,old,heavy=False):
+    # Vết 10 ms, CP tạm và bền, đóng cùng tải lane khác trên cửa sổ kế tiếp.
+    dt=max(.1,x['time']-old['time'])
+    x['write_rate']=max(0,x['io']['write_bytes']-old['io']['write_bytes'])/dt
+    x['disk_rate']=max(0,x['sectors']-old['sectors'])*512/dt
+    x['swap_rate']=[(x['vm'][k]-old['vm'][k])/dt for k in ['pswpin','pswpout']]
+    cp=max(2*M,x['cp'])
+    lanes=max(1,sum(x['lanes'].values()))
+    x['disk_need']=2*cp+32*M+max(64*M,10*x['write_rate'])+max(128*M*lanes,5*x['disk_rate'])+x['dirty']
+    x['inode_need']=64*lanes+32+max(0,old['inode']-x['inode'])*5/dt
+    x['ram_need']=max(96*M,2*cp,(480*M if heavy else 0))+max(x['total']*.07,192*M*lanes)+max(0,old['mem']-x['mem'])
+    if x['disk']<=x['disk_need'] or x['inode']<=x['inode_need']:return 'đĩa'
+    if x['vm']['oom_kill']>old['vm']['oom_kill'] or x['oom']>old['oom']:return 'OOM'
+    if x['mem']<x['ram_need'] or x['psi']['memory']>=2 or x['swap_rate'][1]>1024:return 'RAM'
+    if x['psi']['io']>=15 or x['psi']['cpu']>=75 and x['load'][0]>x['cores']:return 'chờ'
+    return 'đủ'
+def probe(heavy=False):
+    global prev,peak,lanes
+    os.set_blocking(0,False)
+    try:
+        data=os.read(0,65536)
+        if data:lanes=json.loads(data.splitlines()[-1])
+    except BlockingIOError:pass
+    x=sample()
+    rd=lambda p:P('/proc/'+p).read_text()
+    vm={k:int(v) for k,v in (r.split() for r in rd('vmstat').splitlines()) if k in ('pswpin','pswpout','oom_kill')}
+    psi={k:float(rd('pressure/'+k).split('avg10=')[1].split()[0]) for k in ('memory','cpu','io')}
+    mem={s.split(':')[0]:int(s.split()[1])*1024 for s in rd('meminfo').splitlines() if s.split(':')[0] in ('MemTotal','MemAvailable','SwapFree','Dirty','Writeback')}
+    oom=sum(int(s.split()[1]) for c in x['tree'] for s in c.get('memory.events','').splitlines() if s.startswith(('oom ','oom_kill ')))
+    peak=max(peak,x['data'])
+    x.update(total=mem['MemTotal'],meminfo=mem,dirty=mem['Dirty']+mem['Writeback'],cores=len(os.sched_getaffinity(0)),
+        cp=max([0]+[p.stat().st_size for p in P('out').glob('*/CP*/state.json')])+300000,
+        sectors=int(P('/sys/block/nvme0n1/stat').read_text().split()[6]),psi=psi,vm=vm,oom=oom,peak=peak,lanes=lanes)
+    x['decision']=decide(x,prev or x,heavy)
+    prev=x
+    return x
+def guard(tag,heavy=False):
+    while True:
+        x=probe(heavy)
+        if tag!='tick' or x['decision']!='đủ':
+            with open('out/resources.jsonl','a') as f:print(json.dumps(dict(tag=tag,**x),ensure_ascii=False),file=f)
+        if x['decision']=='đủ':return x
+        if x['decision'] in ('đĩa','OOM') or x['mem']<x['ram_need']*.45:raise RuntimeError(x['decision'])
+        time.sleep(8)
+def gate():
+    x=guard('tick')
+    return {k:x[k] for k in ('disk','mem','peak','lanes','decision')}
+def tests():
+    x=guard('thử',True)
+    good=dict(x,mem=x['total'],disk=10**12,inode=10**6,psi=dict(cpu=0,io=0,memory=0),data=10**10,steps=2000001,io=dict(write_bytes=100*2**30))
+    for mod,why in [({},'đủ'),({'disk':1},'đĩa'),({'inode':1},'đĩa'),({'oom':x['oom']+1},'OOM'),({'mem':1},'RAM'),({'load':[1e4],'psi':dict(cpu=90,io=0,memory=0)},'chờ')]:
+        assert decide(dict(good,**mod),good)==why
+    print('6 kiểm tài nguyên',gate())

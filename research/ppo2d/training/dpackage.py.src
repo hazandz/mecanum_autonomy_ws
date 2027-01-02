@@ -1,0 +1,24 @@
+import sys
+sys.path.insert(0,'.')
+from dual import *
+from dprobes import compare
+def bind(name):
+ # Gói suy luận mới có cùng tensor và bộ đếm, không tạo bước học hoặc trạng thái optimizer mới.
+ spec=get(name+'.json');r=spec['parent'];curve=spec['curve']
+ assert spec['source']==sha('dual.py')
+ p=build(r,curve)
+ old=atomic.read(r['path'],r['pin']);s=json.loads(old['state.json'])
+ root=P('out')/name;root.mkdir()
+ cfg=dict(opt=dict(name=name,curve=curve),parent=r,source={**s['config']['source'],**{str(f):sha(f) for f in map(P,[__file__,'dual.py','dprobes.py',name+'.json'])}},versions=l.versions,runtime_eligible=False,inference_only=True)
+ save(root/'inference.json',cfg)
+ x=np.asarray(s['obs'],'f')
+ z=dict(config=cfg,model=l.hashes(p),mean=p.infer(x).tolist(),obs=x.tolist(),lineage=r['lineage'],added_steps=0)
+ path=root/'policy'
+ pin=atomic.publish(path,{'weights.pt':old['weights.pt'],'state.json':l.serial(z)})
+ ref=dict(path=str(path),pin=pin,lineage=r['lineage'],weights=r['weights'])
+ save(root/'ref.json',ref)
+ q=dual_restore(ref)
+ assert q.curve==curve
+ compare(root/'ref.json',name+'.vectors.json')
+ print(name,ref)
+if __name__=='__main__':bind(sys.argv[1])

@@ -1,0 +1,35 @@
+import math
+import limiter as L
+angles=[(math.cos(math.radians(i)),math.sin(math.radians(i))) for i in range(-178,180,5)]
+def edge(o):
+ s,c=map(float,o[73:75])
+ pts=[]
+ for r,(a,b) in zip(o[:72],angles):
+  r=float(r)*8
+  if r>1.65:continue
+  x=r*a-.031765;y=r*b
+  u=x*c+y*s;v=y*c-x*s
+  if u>.0:pts.append((u,v,r))
+ if float(o[72])*10<1.05 or len(pts)<2:return None
+ u=min(x for x,y,r in pts)
+ v=min((y for x,y,r in pts),key=abs)
+ return u,v
+def stop(q):
+ # Chỉ tính chiều dài đường tâm nếu yêu cầu zero trên Q23, không phát lệnh.
+ length=0.
+ for i in range(200):
+  if q==L.REST:return length
+  q=L.update(q,(0,0,0),20000000)
+  length+=.02*math.hypot(*L.velocity(q)[:2])
+ return None
+def risk(history,q):
+ if len(history)<6 or not history[0] or not history[-1]:return None
+ x,y=history[-1];_,last=history[0]
+ rate=(abs(last)-abs(y))/.5
+ if last*y<0 or rate<.10 or abs(y)>1.15:return None
+ # Cửa sổ xung đột
+ gap=x-math.hypot(.20,.14)
+ if not .06<gap<.48 or gap/.08>(abs(y)+.38+.245)/max(.2,min(.38,rate)):return None
+ length=stop(q)
+ if length is None or gap<=length+.06:return None
+ return [x,y,rate,length]

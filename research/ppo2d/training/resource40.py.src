@@ -1,0 +1,33 @@
+from pathlib import Path as P
+import os, time, resource, json
+last=None
+def check(force=False):
+ global last
+ now=time.monotonic()
+ if last and now-last['t']<.5 and not force:return
+ def read(f):return P(f).read_text()
+ def kv(f):return {s[0].rstrip(':'):int(s[1]) for l in read(f).splitlines() if len(s:=l.split())>1}
+ m=kv('/proc/meminfo');vm=kv('/proc/vmstat');fs=os.statvfs('.')
+ ram=m['MemAvailable'];oom=vm['oom_kill']
+ cg=P('/sys/fs/cgroup'+read('/proc/self/cgroup').strip().split('::')[1])
+ while cg!=P('/sys/fs/cgroup'):
+  oom+=sum(v for k,v in kv(cg/'memory.events').items() if k in ['oom','oom_kill'])
+  for n in ('memory.high','memory.max'):
+   val=read(cg/n).strip()
+   if val!='max':ram=min(ram,(int(val)-int(read(cg/'memory.current')))//1024)
+  cg=cg.parent
+ def psi(k):return float(read('/proc/pressure/'+k).split('avg10=')[1].split()[0])
+ gz=0
+ for p in P('/proc').glob('[0-9]*/comm'):
+  try:gz+=read(p).startswith(('gz sim','gz-sim','gazebo','gzserver','gzclient','ruby','ros2'))
+  except OSError:pass
+ x=dict(t=now,wall=time.time(),ram_kib=ram,swap_kib=m['SwapFree'],out=vm['pswpout'],oom=oom,free=fs.f_bavail*fs.f_frsize,inodes=fs.f_favail,mempsi=psi('memory'),iopsi=psi('io'),rss_kib=resource.getrusage(0).ru_maxrss,gz_hint=gz)
+ old=last or x;dt=max(.1,now-old['t'])
+ ok=(ram>2097152+max(0,old['ram_kib']-ram)+gz*262144 and x['swap_kib']>(131072 if ram>4194304 and not gz and x['out']==old['out'] and x['mempsi']<.5 else 262144) and (x['out']-old['out'])/dt<1024 and oom==old['oom'] and x['free']>5*2**30+max(0,old['free']-x['free'])*3/dt and x['inodes']>200000+max(0,old['inodes']-x['inodes'])*3/dt and x['mempsi']<2 and x['iopsi']<15)
+ with open('resources.jsonl','a') as f:print(json.dumps(dict(ok=ok,**x)),file=f)
+ if not ok:
+  if oom!=old['oom'] or ram<1500000 or x['free']<5*2**30 or x['inodes']<200000:raise RuntimeError('Dừng tài nguyên')
+  last=x
+  time.sleep(8)
+  return check(True)
+ last=x

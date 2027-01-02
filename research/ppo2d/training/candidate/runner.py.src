@@ -1,0 +1,16 @@
+"""Lịch cố định cho cả hai nhánh."""
+from limiter import require
+PILOT=(30122601,)
+CONFIRM=()
+MARKS=(512,25000,50000)
+def schedule():
+    from ab import LENGTHS
+    step=0
+    for n in LENGTHS:
+        step+=n
+        yield step,n,step in (512,50000)
+    require(step==50000,'lịch')
+def batches(order,n):
+    require(n in (256,80) and sorted(order)==list(range(n)),'mẫu')
+    for i in range(0,n,64):
+        yield order[i:i+64]

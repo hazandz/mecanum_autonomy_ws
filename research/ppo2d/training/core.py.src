@@ -1,0 +1,124 @@
+import sys,json,time,math,random,os,hashlib
+from pathlib import Path as P
+sys.path[:0]=[str(P('candidate').resolve()),str(P.cwd())]
+from resources import guard,tests
+guard('nhập',True)
+import learning as l,fixture_env as F,physics as ph,sensor,limiter,world
+from learning import T,np,h
+def get(f):return json.loads(P(f).read_bytes())
+def sha(f):return h(P(f).read_bytes())
+def save(f,v):
+ with P(f).open('x') as w:json.dump(v,w,ensure_ascii=False,sort_keys=True);w.flush();os.fsync(w.fileno())
+assert sha('scenes.lock')==get('protocol.json')['sha']
+line=get('verified.json')['line']
+def digest(x):
+ if isinstance(x,T.Tensor):
+    assert T.isfinite(x).all()
+    return [str(x.dtype),list(x.shape),h(x.detach().numpy().tobytes())]
+ if isinstance(x,dict):return {str(k):digest(v) for k,v in x.items()}
+ if isinstance(x,(tuple,list)):return list(map(digest,x))
+ return x
+def adam(p):
+ st=p.optimizer.state
+ if not st:return 0
+ assert len(st)==13
+ steps=set()
+ for w in p.parameters():
+    z=st[w];steps.add(z['step'].item())
+    assert set(z)=={'step','exp_avg','exp_avg_sq'}
+    for k in ['exp_avg','exp_avg_sq']:l.valid(z[k],w.shape)
+ assert len(steps)==1
+ return steps.pop()
+def net(name):
+ rec=line.get(name) or get('out/'+name+'/record.json')
+ cp=P(rec['path'])
+ assert rec['pin']==sha(cp/'manifest.json')==(cp/'COMPLETE').read_text()
+ for k,v in get(cp/'manifest.json').items():assert v==[(cp/k).stat().st_size,sha(cp/k)]
+ z=get(cp/'state.json')
+ p=l.fresh(F.Fixture(),123).policy
+ p.load_state_dict(l.safe((cp/'weights.pt').read_bytes(),None),strict=True)
+ assert l.hashes(p)==z['model'] and sha(cp/'weights.pt')==rec['weights']
+ p.optimizer.load_state_dict(l.safe((cp/'adam.pt').read_bytes(),None))
+ assert digest(p.optimizer.state_dict())==z['opt'] and adam(p)==z['adam']
+ p.eval()
+ if name=='M24':
+  for v in get('vectors.json')['vectors']:
+   assert np.array_equal(act(p,np.array(v['obs'],'f')),v['action'])
+ return p
+@T.no_grad()
+def act(p,o):
+ assert o.shape==(81,) and o.dtype==np.float32
+ return p.action_net(p.mlp_extractor.policy_net(T.from_numpy(o.copy()[None])))[0].numpy().clip(-1,1)
+def moving(c,t):
+ x,tc,s,v,stop,y=c['motion']
+ Y=y+s*min(1.5,max(0 if stop else -1.5,(tc-t)*v))
+ return (x-.16,x+.16,Y-.19,Y+.19)
+def scan(c,t,p,empty=False):
+ boxes=[] if empty else c['blocks']+([moving(c,t/100)] if c['motion'] else [])
+ raw=sensor.rays(p) if not boxes else tuple(map(min,zip(*(sensor.rays(p,b) for b in boxes))))
+ if c['kind']=='loss':
+  rng=random.Random(c['seed']*100000+t)
+  raw=tuple(math.inf if (j-7*(t//10))%360<12 else v+rng.uniform(-.008,.008) for j,v in enumerate(raw))
+ return raw
+def travel(c,t,p,v):
+ speed=math.hypot(*v[:2])+math.hypot(*ph.H)*abs(v[2])
+ margin=ph.gap(p,())[0]-.01*speed
+ dt,hit=ph.sweep(p,v,())
+ for b in c['blocks']:
+  g=ph.gap(p,b)[0]-.01*speed
+  margin=min(margin,g)
+  if g<=1e-11:
+   r,k=ph.sweep(p,v,b)
+   if k and r<=dt:dt,hit=r,k
+ if c['motion']:
+  box=moving(c,t/100)
+  if box==moving(c,(t+1)/100):
+   r,k=ph.sweep(p,v,box)
+   if k and r<=dt:dt,hit=r,'cart'
+   return dt,hit,0 if hit else max(0.,min(margin,ph.gap(p,box)[0]-.01*speed))
+  vmax=speed+c['motion'][3]
+  def gap(u):return ph.gap(ph.advance(p,v,u),moving(c,t/100+u))[0]
+  def first(a,b,g):
+   if g<=0:return a
+   if g>vmax*(b-a)+1e-13:return None
+   if b-a<1e-11:
+    if gap(b)<=0:return b
+    if g+gap(b)>vmax*(b-a):return None
+    if b-a<1e-15:raise ValueError('tiếp xúc không phân giải')
+   m=(a+b)/2
+   left=first(a,m,g)
+   return first(m,b,gap(m)) if left is None else left
+  g=gap(0)
+  margin=min(margin,g-.01*vmax)
+  r=first(0.,dt,g)
+  if r is not None:dt,hit=r,'cart'
+ return dt,hit,0 if hit else max(0.,margin)
+class Env(F.Fixture):
+ reward_arm='B'
+ def __init__(self,stream):
+  super().__init__(branch='C');self.stream=iter(stream);self.n=0
+ def layout(self,key,name):
+  return tuple(self.c['start']),tuple(self.c['goal']),(),F.ROOM
+ def reset(self,**kw):
+  c=self.c=next(self.stream)
+  self.bias=tuple(c['bias'])
+  self.k=self.endtick=0
+  self.margin=10.;self.length=0.;self.near=10.;self.peak=0;self.loss=0
+  assert all(min(ph.gap(p,b)[0],ph.gap((*c['goal'],a),b)[0]-.05)>0 for p in [tuple(c['start'])] for a in (0.,.78,1.57) for b in c['blocks']+([moving(c,0)] if c['motion'] else []))
+  F.sweep=self.sweep
+  F.rays=lambda p,b:scan(c,self.endtick,p)
+  return super().reset(seed=c['seed'],options={'case':str(c['seed'])+c['kind']})
+ def sweep(self,p,v,b):
+  dt,hit,d=travel(self.c,self.k,p,v);self.k+=1
+  self.margin=min(d,self.margin);self.length+=dt*math.hypot(*v[:2])
+  self.near=min(self.near,world.approach(p,v,self.goal,dt))
+  return dt,hit
+ def step(self,a):
+  if self.n%64==0:guard('tick')
+  self.n+=1
+  assert self.k==self.state.tick
+  self.endtick=self.k+10
+  o,r,e,tr,i=super().step(a)
+  self.peak=max(self.peak,max(x[2] for x in self.events))
+  assert self.k==self.endtick or self.state.contact
+  return o,r,e,tr,i

@@ -1,0 +1,55 @@
+"""Phân bố bài tập theo kết quả thật, không can thiệp vào bước điều khiển."""
+import domains as d,math,json
+from pathlib import Path
+ROOT=311005
+NEW=30123091
+def extra(j):
+ c=d.DEV[j]
+ return d.make(321001,NEW,c['level'],c['g'],int(c['id'].split('/')[-1]))
+fresh=[extra(j) for j in range(48)]
+assert all(d.separate(c,x) for i,c in enumerate(fresh) for x in d.DEV+fresh[:i])
+if Path('fresh.json').exists():assert fresh==json.loads(Path('fresh.json').read_bytes())
+MIX=[[7]*4+[5]*4+[6]*4+[1,2,3,4],[7]*5+[5]*4+[6]*3+[1,2,3,4],[7]*3+[5]*3+[6]*6+[1,2,3,4],[7]*2+[5]*2+[6]*4+[1,2,3,4]*2]
+hidden=[] if not Path('panels.json').exists() else sum(json.loads(Path('panels.json').read_bytes()).values(),[])
+def scene(stage,i):
+ b,j=divmod(i,16)
+ g=int(d.stream(ROOT,SEED,stage,1,b,1).permutation(MIX[stage])[j])
+ c=d.make(ROOT,SEED,stage,g if g!=7 else 5,i)
+ if g in (5,6):
+    # Phân đều hướng theo khối và mở rộng khoảng cách đến tường.
+    r=d.stream(ROOT,SEED,stage,g,i,6)
+    j0=list(d.stream(ROOT,SEED,stage,1,b,1).permutation(MIX[stage]))[:j].count(g)
+    bearing=(j0*2+b%2)*math.pi/4+float(r.uniform(-.20,.20))
+    x,y=-float(r.uniform(1.75,3.05)),float(r.uniform(-1.25,1.25))
+    l=math.dist(c['start'][:2],c['goal'])
+    a=c['start'][2];t=a+bearing
+    c.update(start=[x,y,a],goal=[x+l*math.cos(t),y+l*math.sin(t)],margin=4-max(abs(x),abs(y))-l-math.hypot(.2,.14))
+ if g in (2,3):
+    # Đa dạng cự ly trước và sau khi qua mép hộp. Hành lang có khoảng hở cả thân.
+    sign=1 if g==2 else -1
+    r=d.stream(ROOT,SEED,stage,g,i,5)
+    x=float(r.uniform(-1.16,.55))
+    y=-sign*float(r.uniform(.48,.86))
+    u=float(r.uniform(.68,1.15))
+    v=-sign*float(r.uniform(.48,.86))
+    t=float(r.uniform(-.55,.55))
+    c.update(start=[x,y,t],goal=[u,v],margin=min(abs(y),abs(v))-.12-math.hypot(.2,.14))
+ if g==7:
+    r=d.stream(ROOT,SEED,stage,g,i,4)
+    x,y=-float(r.uniform(1.75,3.05)),float(r.uniform(-1.25,1.25))
+    a=float(r.uniform(-math.pi,math.pi))
+    t=a+float(r.uniform(-math.pi,math.pi))
+    l=float(r.uniform(.002,.049))
+    c.update(id=f'DEV25K/{ROOT}/{SEED}/{stage}/{g}/{i}',g=g,band=None,start=[x,y,a],
+        goal=[x+l*math.cos(t),y+l*math.sin(t)],margin=4-max(abs(x),abs(y))-l-math.hypot(.2,.14))
+ assert all(d.separate(c,x) for x in fresh+hidden)
+ return dict(d.disjoint(c),lesson=g,block=b,index=i)
+def finish(cur,ep):
+ assert ep['scene']['index']==cur.completed-1
+ cur.window.append([int(ep['self_stop']),int(ep['reason']=='collision'),ep['vnear'],ep['wnear'],ep['scene']['lesson']])
+ cur.window=cur.window[-16:]
+ if cur.completed%16==0:
+    a=cur.window
+    if any(r[1] for r in a) or sum(r[0] for r in a)<2:cur.level=max(0,cur.level-1)
+    elif sum(r[0] for r in a)>=4 and sum(r[2]<=.03 and r[3]<=.05 for r in a)>=1:
+        cur.level=min(3,cur.level+1)

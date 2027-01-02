@@ -1,0 +1,23 @@
+import sys
+sys.path.insert(0,'.')
+import resource40
+resource40.check()
+from run39 import *
+import run34,settling
+parents=get('parents.json')
+def load(n):
+ if n in ('M24','B'):return net(n)
+ r=parents[n];path=P(r['path'])
+ assert sha(path/'weights.pt')==r['weights']
+ return (run35.init() if n=='M31' else run34.restore(path,r['pin']) if n.startswith('M34') else run35.restore(path,r['pin']) if n.startswith('M35') else restore(path,r['pin']))
+def infer(p,o):
+ assert o.shape==(81,) and o.dtype==np.float32
+ return p.infer(o) if hasattr(p,'infer') else act(p,o)
+if __name__=='__main__':
+ tests()
+ for v in [0.,float('nan'),.09,math.inf]:
+  try:sensor.classify((v,)*360,0)
+  except ValueError:continue
+  raise AssertionError
+ for n in ['B','M24','M31','M34-24576','M35-12288','M38-16384','C39-16384','T39-16384']:
+  p=load(n);print(n,p.policy_net.detach().tolist() if hasattr(p,'policy_net') else T.linalg.norm(p.mlp_extractor.policy_net[0].weight[:,:72]).item())

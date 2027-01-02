@@ -1,0 +1,114 @@
+"""Chỉ thay cách cấp cảnh, bias và thu vết. Giữ bộ chấm và Q23 của AC."""
+import math,copy
+import numpy as np
+from dataclasses import asdict
+import fixture_env as F
+from domains import validation,train
+from budget import Curriculum,evidence,covered
+from limiter import decode,velocity,require
+from physics import local,advance,extrema
+from util import sha
+
+def approach(p,v,g,h):
+    x,y=local(p,g)
+    u,k,w=v
+    return min(math.dist(advance(p,v,t)[:2],g) for t in
+               (0.,h,*extrema(-w*(x*u+y*k),u*u+k*k-w*(y*u-x*k),w,h)))
+
+class World(F.Fixture):
+    def __init__(self,branch,seed,case=None):
+        super().__init__(branch=branch)
+        self.seed_id,self.case=seed,case
+        self.cur=Curriculum()
+        self.counts=[0]*4
+        self.steps=[0]*4
+        self.active=None
+        self.bad=False
+
+    def layout(self,key,name):
+        c=self.active
+        require(key==c['id'] and name==c['box'],'cảnh')
+        return tuple(c['start']),tuple(c['goal']),tuple(F.PAIR['boxes'][name] or ()),F.ROOM
+
+    def reset(self,*,seed=None,options=None):
+        require(not self.bad and (self.state is None or self.state.done) and not options,'reset ngoài lịch')
+        if self.case is None:
+            if hasattr(self,'restoring'):
+                c=self.restoring
+                del self.restoring
+            elif hasattr(self.cur,'window'):
+                import stages
+                c=stages.scene(self.cur.level,self.cur.completed)
+            else:
+                level=self.cur.reset() if self.branch=='C' else 3
+                c=train(self.branch,self.seed_id,level,self.counts[level],arm=self.reward_arm)
+            level=c['level']
+            self.counts[level]+=1
+        else:
+            require(self.state is None,'V đã dùng')
+            c=validation(self.case)
+        self.active=c
+        self.bias=tuple(c['bias'])
+        self.actions=[]
+        self.timeline=[]
+        self.lost=0
+        self.peak=0
+        self.nearest=math.inf
+        self.obs,info=super().reset(seed=self.seed_id,options={'case':c['id'],'box':c['box']})
+        return self.obs,info
+
+    def step(self,a):
+        require(not self.bad,'phiên bác')
+        old=self.state
+        obs,r,end,tr,info=super().step(a)
+        self.obs=obs
+        self.actions.append(a.tolist())
+        c=self.active
+        self.steps[c['level']]+=1
+        is_c1=not hasattr(self.cur,'window') and self.case is None and c['level']==1 and c['g']==6
+        h0=old.hold.ns
+        ticks=[]
+        for (t,last,q,dt,delta,meas,p),(start,v,h,hit,valid) in zip(self.last_ticks,self.events,strict=True):
+            if not valid:continue
+            d=approach(start,v,self.goal,dt)
+            self.nearest=min(self.nearest,d)
+            self.peak=max(self.peak,h)
+            self.lost+=int(h0>0 and h<h0+10000000 and h<1000000000)
+            h0=h
+            ticks.append([t,last,q,float(dt),list(map(float,delta)),meas,p,v,d,float(h),hit,True])
+            if is_c1 and t and last==t:
+                self.timeline.append((old.epoch,t,decode(a),q,velocity(q),math.dist(start[:2],self.goal),'C1_Q23',False))
+        info.update(origin=old.p,scene=c,epoch=old.epoch,ticks=ticks,estimate=self.state.estimate,
+                    distance=self.state.distance,losses=self.lost,best=self.peak,near=self.nearest,
+                    issued=self.state.limiter,contact=self.state.contact)
+        if self.case is None and self.branch=='C' and (end or tr):
+            k=self.cur
+            if is_c1 and self.timeline:
+                self.timeline[-1]=(*self.timeline[-1][:-1],True)
+                rec=evidence(old.epoch,self.timeline,live=True)
+                info['coverage']=rec
+                if set(rec[2])-set().union(*(x[2] for x in k.records)):
+                    k.records.append(rec)
+            k.completed+=1
+            k.partial+=1
+            if k.partial==16:k.blocks+=1;k.partial=0
+        if self.case is None and hasattr(self.cur,'window'):
+            import stages
+            for row in ticks:
+                if row[8]<=.05:
+                    self.cur.near[0]+=math.hypot(*row[7][:2])
+                    self.cur.near[1]+=abs(row[7][2])
+                    self.cur.near[2]+=1
+            if end or tr:
+                u,w,n=self.cur.near
+                stages.finish(self.cur,dict(scene=c,self_stop=info['T5'],reason=info['reason'],
+                    vnear=u/n if n else 1.,wnear=w/n if n else 1.,losses=self.lost,near=n))
+                self.cur.near=[0.,0.,0]
+        return obs,r,end,tr,info
+
+    def snapshot(self):
+        self._check()
+        return dict(state=asdict(self.state),actions=self.actions,active=self.active,
+                    counts=self.counts,steps=self.steps,cur=vars(self.cur),obs=self.obs.tolist(),
+                    physical=F._sources[self][2],rng=self.np_random.bit_generator.state,
+                    digest=sha(self._snapshot().encode()))

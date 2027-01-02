@@ -1,0 +1,54 @@
+import sys
+sys.path.insert(0,'.')
+from dual import *
+def independent(state,curve,obs):
+ # Kiểm toán bằng NumPy float64, không gọi lớp actor hoặc hàm biến đổi Torch.
+ x=np.asarray(obs,dtype='d').copy()
+ assert x.shape==(81,) and np.isfinite(x).all() and 0<=x[72]<=1
+ if curve:
+  b,c,k,a,h,j=curve
+  d=x[72]*10
+  if d<b:x[72]=0. if d==0 else b*.1*(1+(c/b)**k)/(1+(c/d)**k)
+  x[72]=max(x[72],.1*a*d**j/(d**j+h**j))
+ def layer(name,u):
+  return state[name+'.weight']@u+state[name+'.bias']
+ y=x
+ for j in [0,2]:y=np.tanh(layer('parent.base.mlp_extractor.policy_net.'+str(j),y))
+ y=layer('parent.base.action_net',y)
+ d,s,c=x[72:75];r=x[:72]*8
+ U=c*state['parent.cos']+s*state['parent.sin'];V=c*state['parent.sin']-s*state['parent.cos']
+ def pool(radius,k):
+  w=np.maximum(radius-r,0)*np.exp(2*(U-1))
+  return w.sum()/(1+w.sum()),np.tanh(k*(V@w)/(.25+w.sum()))
+ a,b=pool(1.35,8);e,f=pool(.72,5)
+ radial=state['parent.policy_net']*np.array([1,a,e,b,f,b*e])*np.tanh(20*d)
+ m=np.maximum(1.3-r,0)*np.exp(3*(U-1))
+ beta=V@m/(.03+m.sum());front=max(np.maximum(1.05-r,0)*np.exp(10*(U-1)))
+ w=np.tanh(m.sum()/8);sym=w*np.exp(-36*beta**2)
+ lat=np.tanh(6*(c*x[79]*.8-s*x[78]))
+ wall=state['policy_net']*np.array([front,w,sym,front**2,np.tanh(16*beta)*front,lat*w,lat*front,sym])*np.clip((d*10-.17)/.4,0,1)
+ h=radial[:3].sum()+wall[:4].sum();v=radial[3:].sum()+wall[4:].sum()
+ return y+np.array([c*h-s*v,1.25*(s*h+c*v),0])
+@T.no_grad()
+def compare(path,out):
+ r=get(path);p=dual_restore(r)
+ state={k:v.numpy().astype('d') for k,v in p.state_dict().items()}
+ vec=[];err=[]
+ for j in range(12):
+  _,tail=json.load(gzip.open(f'{prior.parent}/BASIC81-20261231-CORRECTIVE/out/CP/{j}.gz'))
+  for _,o,_,_ in tail[::10]:
+   vec.append(o)
+ for j in range(0,256,4):
+  vec.append(json.loads(zlib.decompress((P(get(P(r['path']).parent/'inference.json')['parent']['path']).parent/'0.zlib').read_bytes()))[0][j]['obs'])
+ for d in [0.,.001,.01,.021,.025,.03,.06,.15,p.curve[0]-1e-6,p.curve[0],p.curve[0]+1e-6,.5,1.,10.]:
+  a=vec[0].copy();a[72]=float(np.float32(d/10));vec.append(a)
+ res=[]
+ for o in vec:
+  raw=p.compute(T.tensor([o]))[0].mean[0].numpy()
+  a=infer(p,np.array(o,'f'));assert np.array_equal(a,raw.clip(-1,1))
+  err.append(float(max(abs(independent(state,p.curve,o)-raw))))
+  res.append(dict(obs=o,mean=raw.tolist(),action=a.tolist(),q23=limiter.decode(a)))
+ assert max(err)<1e-5
+ print(path,len(res),max(err))
+ save(out,dict(cp=r,config=sha(P(r['path']).parent/'inference.json'),source=sha('dual.py'),test=sha(__file__),curve=p.curve,vectors=res,max_abs=max(err),runtime_eligible=False))
+if __name__=='__main__':compare(*sys.argv[1:])

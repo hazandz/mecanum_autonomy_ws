@@ -1,0 +1,32 @@
+"""Hàm lưu và đọc nguyên văn từ dev.py của CP100k."""
+import json,os
+from pathlib import Path as P
+from util import serial,sha as h
+
+def syncdir(p):
+ fd=os.open(p,os.O_DIRECTORY)
+ try:os.fsync(fd)
+ finally:os.close(fd)
+def write(p,b):
+ with p.open('xb') as f:f.write(b);f.flush();os.fsync(f.fileno())
+def publish(path,files):
+ p=P(path);w=p.with_suffix('.part')
+ assert not p.exists() and not w.exists()
+ w.mkdir()
+ for k,b in files.items():write(w/k,b)
+ m=serial({k:[len(b),h(b)] for k,b in files.items()})
+ write(w/'manifest.json',m);syncdir(w)
+ write(w/'COMPLETE',h(m).encode());syncdir(w)
+ w.rename(p);syncdir(p.parent)
+ return h(m)
+def read(path,pin):
+ p=P(path);m=(p/'manifest.json').read_bytes()
+ assert h(m)==pin==(p/'COMPLETE').read_text() and not p.name.endswith('.part')
+ manifest=json.loads(m)
+ assert {i.name for i in p.iterdir()}==set(manifest)|{'manifest.json','COMPLETE'}
+ out={}
+ for k,(size,digest) in manifest.items():
+    assert P(k).name==k and not (p/k).is_symlink()
+    b=(p/k).read_bytes();assert len(b)==size and h(b)==digest
+    out[k]=b
+ return out

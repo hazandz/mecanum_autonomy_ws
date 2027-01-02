@@ -1,0 +1,238 @@
+"""Vòng M3 tách khỏi pure core. Cấu hình và bộ nạp kế thừa M3a."""
+import sys,os,time,io,random,math,zipfile,pickletools,json
+from pathlib import Path
+import numpy as np
+import torch as T
+import gymnasium as gym
+import stable_baselines3 as sb
+from stable_baselines3 import PPO
+from stable_baselines3.common.vec_env import DummyVecEnv
+from stable_baselines3.common.buffers import RolloutBuffer
+from stable_baselines3.common.distributions import DiagGaussianDistribution
+from limiter import require
+from util import serial
+from util import sha as h
+from runner import batches
+from world import World
+
+cfg=json.loads(Path(__file__).with_name('m3a.json').read_bytes())
+BPATH=Path('ppo_experiments/EXP_C2_v1_1/evidence/PPO-C2-34-a0bc2c66190552c3c72df3cbbd2f6d57/B.zip')
+versions=[sys.version.split()[0],np.__version__,gym.__version__,T.__version__,sb.__version__]
+require(versions==['3.12.3','1.26.4','1.2.0','2.7.1+cpu','2.7.0'] and sys.flags.isolated and
+        sys.flags.dont_write_bytecode and __debug__ and not any('/.local/' in p for p in sys.path),'phiên bản')
+exe=Path(sys.executable)
+require(h(exe.read_bytes())=='665275d9e92ca17f6d04903b20c235ff1071d121c0a920ce1e08b6f234c7091a' and
+        h((exe.parents[2]/'requirements.lock').read_bytes())=='de73c986dfc8bc987d58773824fe7a040ce5d7e43881adf6e3db2a26078c2c6d','lock')
+T.set_num_threads(1)
+T.set_num_interop_threads(1)
+T.use_deterministic_algorithms(True)
+def eq(x,y):require(np.array_equal(x,y),'vector')
+def valid(x,shape):
+    require(x.device.type=='cpu' and x.shape==shape and x.dtype==T.float32 and T.isfinite(x).all(),'tensor')
+def pack(x):return x.detach().numpy().tolist()
+def fresh(e,seed):
+    m=PPO('MlpPolicy',DummyVecEnv([lambda:e]),seed=seed,policy_kwargs=dict(net_arch=dict(pi=cfg['arch'],vf=cfg['arch']),activation_fn=T.nn.Tanh,optimizer_class=T.optim.Adam,log_std_init=cfg['log_std_init'],squash_output=False),**cfg['ppo'])
+    assert m.num_timesteps==0 and m.n_envs==1 and m.get_vec_normalize_env() is None
+    assert isinstance(m.policy.action_dist,DiagGaussianDistribution) and not m.policy.squash_output
+    assert not m.policy.optimizer.state and m.clip_range(1)==.2
+    return m
+
+@T.no_grad()
+def density(policy,o,z,v,lp):
+    for x,s in zip((o,z,v,lp),((1,81),(1,3),(1,1),(1,))):valid(x,s)
+    v2,l2,_=policy.evaluate_actions(o,z)
+    assert T.equal(v,v2) and T.equal(lp,l2)
+    d=policy.get_distribution(o).distribution
+    mu,sig=d.mean,d.stddev
+    valid(mu,(1,3));valid(sig,(1,3))
+    assert (sig>0).all()
+    manual=(-(z-mu)**2/(2*sig**2)-sig.log()-math.log(math.sqrt(2*math.pi))).sum(1)
+    assert T.equal(manual,lp)
+    err=abs(float(lp.item())-sum(-.5*((a-b)/s)**2-math.log(s)-.5*math.log(2*math.pi) for a,b,s in zip(*[x[0].tolist() for x in (z,mu,sig)])))
+    assert err<=2e-5
+    return dict(obs=pack(o)[0],z=pack(z)[0],v=pack(v)[0][0],lp=pack(lp)[0],mu=pack(mu)[0],sigma=pack(sig)[0],err64=err)
+B='4fbae103170b37acb1c12f34b173f304b48e1ee9c0a312fed7542bc88ef3b1c6'
+FP='1a22b370c3d3ef92318b83edfdbf7b28e2cae205ab9135ba6b50c69e0fc58e8a'
+def c46(d):
+    return h(b''.join(k.encode()+v.detach().numpy().tobytes() for k,v in d.items()))
+def safe(b,expected):
+    # Không giải tuần tự data của SB3 hay đối tượng lạ.
+    assert len(b)<1000000
+    with zipfile.ZipFile(io.BytesIO(b)) as z:
+        assert len(z.namelist())==len(set(z.namelist())) and sum(i.file_size for i in z.infolist())<2000000
+        key,=[n for n in z.namelist() if n.endswith('/data.pkl')]
+        names=[arg for op,arg,_ in pickletools.genops(z.read(key)) if op.name=='GLOBAL']
+        assert set(names)<={'collections OrderedDict','torch._utils _rebuild_tensor_v2','torch FloatStorage','torch LongStorage'}
+    return T.load(io.BytesIO(b),map_location='cpu',weights_only=True)
+def fv(x):return np.asarray(x,dtype=np.float32)
+G=.995
+L=.95
+def gae(rs):
+    tail=fv([0])
+    a64=0.
+    err=0.
+    for r in reversed(rs):
+        mask=fv([0 if r['term'] or r['trunc'] else 1])
+        v=fv([r['v']])
+        rr=fv([r['reward']])
+        r64=r['reward']
+        if r['trunc']:
+            rr[0]+=G*T.tensor(r['vn'],dtype=T.float32)
+            r64+=G*r['vn']
+        vn=fv([r['vn']])
+        delta=rr+G*vn*mask-v
+        tail=delta+G*L*mask*tail
+        a64=r64+G*float(mask[0])*r['vn']-r['v']+G*L*float(mask[0])*a64
+        r.update(mask=int(mask[0]),adjusted=rr.item(),adv=tail.item(),ret=(tail+v).item(),adv64=a64)
+        err=max(err,abs(tail.item()-a64),abs(r['ret']-(a64+r['v'])))
+    return err
+
+def rng():
+    alg,a,*tail=np.random.get_state()
+    return [random.getstate(),[alg,a.tolist(),*tail],T.get_rng_state().tolist()]
+
+def set_rng(s):
+    py,(alg,a,*tail),torch=s
+    random.setstate((py[0],tuple(py[1]),py[2]))
+    np.random.set_state((alg,np.array(a,'uint32'),*tail))
+    T.set_rng_state(T.tensor(torch,dtype=T.uint8))
+    require(serial(rng())==serial(s),'RNG')
+
+def hashes(p):
+    d=p.state_dict()
+    return {k:h(v.detach().numpy().tobytes()) for k,v in d.items()}
+
+def actor(p):
+    d=hashes(p)
+    return [h(serial({k:v for k,v in d.items() if 'policy_net' in k or 'action_net' in k})),d['log_std']]
+
+def real_sample(p,obs,deterministic):
+    with T.no_grad():
+        x=T.from_numpy(obs.reshape(1,81).copy())
+        return density(p,x,*p(x,deterministic=deterministic))
+
+def value(p,obs):
+    with T.no_grad():return p.predict_values(T.from_numpy(obs.reshape(1,81).copy())).item()
+
+def apply(p,loss):
+    p.optimizer.zero_grad()
+    loss.backward()
+    norm=T.nn.utils.clip_grad_norm_(p.parameters(),.5,error_if_nonfinite=True)
+    p.optimizer.step()
+    return norm.item()
+
+def optimize(p,b,apply_fn=apply):
+    p.set_training_mode(True)
+    updates=[]
+    for epoch in range(2):
+        # Đối chiếu chính thứ tự b.get của SB3, không tiêu thêm luồng NumPy.
+        mirror=np.random.RandomState(0)
+        mirror.set_state(np.random.get_state())
+        order=mirror.permutation(b.buffer_size).tolist()
+        for j,data in enumerate(b.get(64)):
+            indices=order[64*j:64*(j+1)]
+            eq(data.observations.numpy(),b.observations[indices])
+            eq(data.actions.numpy(),b.actions[indices])
+            a=data.advantages
+            require(len(a)>1,'minibatch')
+            v,lp,entropy=p.evaluate_actions(data.observations,data.actions)
+            a=(a-a.mean())/(a.std()+1e-8)
+            log=lp-data.old_log_prob
+            ratio=T.exp(log)
+            pi=-T.min(a*ratio,a*T.clamp(ratio,.8,1.2)).mean()
+            vf=T.nn.functional.mse_loss(data.returns,v.flatten())
+            ent=-entropy.mean()
+            loss=pi+.001*ent+.5*vf
+            kl=((ratio-1)-log).mean().item()
+            record=dict(indices=indices,epoch=epoch,n=len(a),loss=loss.item(),policy=pi.item(),vf=vf.item(),
+                        entropy=ent.item(),kl=kl,clip=((ratio-1).abs()>.2).float().mean().item(),
+                        std=pack(p.log_std.exp()),before=actor(p),applied=kl<=.03)
+            serial(record)
+            updates.append(record)
+            if kl>.03:return updates
+            record.update(gradient=apply_fn(p,loss),after=actor(p))
+            serial(record)
+    return updates
+
+def buffer(e,n):
+    return RolloutBuffer(n,e.observation_space,e.action_space,device='cpu',gamma=.995,gae_lambda=.95,n_envs=1)
+
+def transition(b,row,start):
+    r=fv([row['reward']])
+    require(row['trunc']==(row['reason']=='horizon') and not(row['trunc'] and row['term']),'timeout')
+    if row['trunc']:
+        require(row['terminal_observation']==row['next'],'terminal')
+        r[0]+=.995*T.tensor(row['vn'],dtype=T.float32)
+    b.add(fv([row['obs']]),fv([row['z']]),r,np.array([start]),T.tensor([[row['v']]]),T.tensor([row['lp']]))
+
+def check_gae(b,rows):
+    require(b.full and b.pos==len(rows),'prefix')
+    last=rows[-1]
+    b.compute_returns_and_advantage(T.tensor([last['vn']],dtype=T.float32),np.array([last['term'] or last['trunc']]))
+    error=gae(rows)
+    for key,name in [('rewards','adjusted'),('advantages','adv'),('returns','ret')]:
+        eq(getattr(b,key)[:,0],fv([r[name] for r in rows]))
+    return error
+
+class Session:
+    def __init__(self,branch,seed,*,restore=False,fixture=None):
+        self.branch,self.seed=branch,seed
+        self.e=World(branch,seed)
+        self.fixture=fixture
+        self.adam=self.steps=self.rounds=self.epochs=0
+        if fixture is None:
+            m=fresh(self.e,None)
+            assert restore
+            self.vec,self.p=m.env,m.policy
+            self.sample,self.value,self.apply=real_sample,value,apply
+        else:
+            self.vec=DummyVecEnv([lambda:self.e])
+            self.p,self.sample,self.value,self.apply=fixture(seed)
+        self.current=None
+
+    def check_length(self,n):
+        if hasattr(self.e.cur,'window'):
+            require(self.e.reward_arm=='B' and self.steps==50000+256*(self.rounds-196) and
+                    n==256,'lịch DEV')
+        elif self.e.reward_arm is not None:
+            require(self.rounds<196 and self.steps==256*self.rounds and
+                    n==(256 if self.rounds<195 else 80),'lịch A/B')
+        else:
+            require(n in (32,64,168,248,256),'đuôi')
+
+    def collect(self,n):
+        self.check_length(n)
+        if self.current is None:self.current=self.vec.reset()[0]
+        self.p.set_training_mode(False)
+        b=buffer(self.e,n)
+        rows=[]
+        start=time.monotonic_ns()
+        for _ in range(n):
+            first=self.e.state.tick==0
+            row=self.sample(self.p,self.current,False)
+            eq(row['obs'],self.current)
+            a=np.clip(fv(row['z']),-1,1)
+            obs,reward,done,infos=self.vec.step(a[None])
+            info=infos[0]
+            tr=info.pop('TimeLimit.truncated')
+            nxt=info.pop('terminal_observation') if done[0] else obs[0]
+            row.update(info,box=a.tolist(),reward=float(reward[0]),term=bool(done[0] and not tr),trunc=bool(tr),
+                       next=nxt.tolist(),terminal_observation=nxt.tolist() if done[0] else None)
+            if tr:row['vn']=self.value(self.p,nxt)
+            if done[0] and not tr:row['vn']=0.
+            if rows and 'vn' not in rows[-1]:rows[-1]['vn']=row['v']
+            transition(b,row,first)
+            rows.append(row)
+            self.current=obs[0]
+        if 'vn' not in rows[-1]:rows[-1]['vn']=self.value(self.p,self.current)
+        err=check_gae(b,rows)
+        stamp=self.e._snapshot()
+        t=time.monotonic_ns()
+        self.preupdate()
+        updates=optimize(self.p,b,self.apply)
+        require(stamp==self.e._snapshot(),'trôi trong cập nhật')
+        self.adam+=sum(u['applied'] for u in updates)
+        self.steps+=n
+        self.rounds+=1
+        self.epochs+=updates[-1]['epoch']+1
+        return rows,dict(updates=updates,err64=err,collect_ns=t-start,optimizer_ns=time.monotonic_ns()-t)

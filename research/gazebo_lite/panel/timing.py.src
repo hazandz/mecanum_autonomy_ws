@@ -1,0 +1,79 @@
+from metrics import *
+import os
+from checks import scan
+def trace(folder):
+ path=Path(folder);data=events(path)
+ get=lambda k:[x for x in data if x['kind']==k]
+ group=lambda k:{x['ns']:x for x in get(k)}
+ gt,fk,jn,odom,acts,obs,steps=map(group,['gt','fk','joint','odom','script','obs','step_request'])
+ barriers={r['seq']:r for r in get('barrier')}
+ commands=[c for c in get('cmd') if c['phase'] in ('initial','Q23')]
+ complete=get('end_episode')
+ assert len(commands)==len(set(c['ns'] for c in commands))
+ assert len(get('fk'))==2*len(commands)
+ assert len(complete)==len(get('begin'))==len(get('reset'))
+ traces={}
+ for name in ['VelocityControl','MecanumDrive']:
+  table={}
+  for tag,mono,ns,it,num,*v in csv.reader(open(path/'home'/(name+'.csv'))):
+   key=tag,int(num if tag=='rx' else ns)
+   assert key not in table,key
+   table[key]=(int(mono),int(ns),int(it),int(num),np.array(v,float))
+  traces[name]=table
+  if ('rx',0) in table:assert table['rx',0][0]>=get('cmd')[-1]['issue'] and get('cmd')[-1]['phase']=='shutdown' and not any(table['rx',0][4])
+  assert [k[1] for k in table if k[0]=='rx' and 1<=k[1]<=len(commands)]==[c['seq'] for c in commands]
+ rows=[];summary=[];d=10**7
+ for reset,begin,end in zip(get('reset'),get('begin'),complete):
+  ep=begin['epoch'];t0=reset['ns'];fin=end['ns'];start=begin['ns']
+  assert reset['epoch']==ep==end['epoch'] and t0-start==120*d
+  assert obs[t0]['issued']==t0 and obs[t0]['z'][-3:]==[0.]*3 and ep==obs[t0]['epoch']
+  assert all(abs(y)<.01 for y in obs[t0]['v'])
+  assert all(k in gt and k in jn and k in odom for k in range(t0-20*d,t0+1,d))
+  assert all(k in group('scan') for k in range(t0-30*d,t0+1,10*d))
+  seqs=[c for c in commands if c['epoch']==ep]
+  assert [c['ns'] for c in seqs]==list(range(t0,fin,2*d))
+  assert [k for k in obs if t0<=k<fin]==list(range(t0,fin,10*d))
+  pos=tuple(begin['p0']);q=L.REST;prev=np.zeros(3);section=[]
+  for i,c in enumerate(seqs):
+   t=c['ns'];seq=c['seq'];u=np.array(c['u']);issue=c['issue'];ready=barriers[seq]['mono'];go=steps[t]['mono']
+   assert c['ok'] and c['sent']<=ready<=go and steps[t]['n']==2 and barriers[seq]['ns']==t
+   if i%5==0:
+    target=L.decode(np.array(acts[t]['a'],np.float32))
+    assert obs[t]['issued']==max(t0,t-2*d) and obs[t]['epoch']==ep
+   if i:q=L.update(q,target,2*d)
+   assert np.array_equal(u,L.velocity(q))
+   wheel=np.array(ph.wheels(tuple(u)),float)
+   for n in (1,2):
+    k=t+n*d
+    dv=ph.encoder(tuple(u),.01)[1]
+    pos=ph.advance(pos,dv,.01)
+    velerr=np.max(abs(np.array(fk[k]['v'])-dv))
+    speed=np.array([jn[k]['j']['Wheel_'+w+'_Joint'][1] for w in ('LF','RF','LB','RB')])
+    wheelerr=max(abs(speed-wheel))
+    before=vec(gt[k-d]);body=vec(gt[k]);delta=body-before
+    expect=np.array(ph.advance(tuple(before),dv,.01))-before
+    rec=dict(epoch=ep,seq=seq,t=t,k=k,n=n,changed=int(n==1 and np.any(prev!=u)),issue=issue,sent=c['sent'],ready=ready,step=go,FK_error=velerr,wheel_error=wheelerr,GT_delta_m=np.linalg.norm((delta-expect)[:2]),GT_delta_rad=abs(delta[2]-expect[2]),GT_xy=math.dist(body[:2],pos[:2]),GT_yaw=abs(body[2]-pos[2]))
+    for key,vals in [('u',u),('fk',fk[k]['v']),('gt',body),('odom',vec(odom[k])),('gt_v',vel(gt[k])),('odom_v',vel(odom[k])),('gt_delta',delta),('expect',expect)]:
+     for label,v in zip('xyw',vals):rec[key+'_'+label]=v
+    for name,table in traces.items():
+     rx=table['rx',seq]
+     pre,ap,con,post=[table[tag,k] for tag in ('pre','apply','consume','post')]
+     assert issue<=rx[0]<=ready and rx[1]==t and np.array_equal(rx[4],u)
+     assert pre[2]==rx[2]+n==ap[2]==con[2]==post[2]
+     assert go<=pre[0]<=ap[0]<=post[0] and pre[0]<=con[0]<=post[0]
+     assert con[3]==seq and np.array_equal(con[4],u)
+     prefix=name[0]
+     rec.update({prefix+'_rx':rx[0],prefix+'_iteration':pre[2],prefix+'_pre':pre[0],prefix+'_consume':con[0],prefix+'_apply':ap[0],prefix+'_post':post[0],prefix+'_applied_seq':ap[3],prefix+'_error':max(abs(ap[4]-(u if prefix=='V' else wheel)))})
+     for idx,v in enumerate(ap[4]):rec[prefix+'_target'+str(idx)]=v
+    rec['late_seq']=int(any(rec[x+'_applied_seq']!=seq for x in 'VM'))
+    rec['wrong']=int(max(velerr,wheelerr,rec['V_error'],rec['M_error'])>1e-7)
+    rows.append(rec);section.append(rec)
+   prev=u
+  selected=[x for x in section if x['changed']]
+  summary.append(dict(run=folder,case=begin['case'],ep=ep,initial=t0,end=fin,commands=len(seqs),ticks=len(section),changes=len(selected),late_seq=sum(x['late_seq'] for x in section),wrong=sum(x['wrong'] for x in section),wrong_changes=sum(x['wrong'] for x in selected),max_rx_us=max((x[a+'_rx']-x['issue'])/1000 for x in section for a in 'VM'),**{a:max(x[a] for x in section) for a in ['FK_error','wheel_error','V_error','M_error','GT_delta_m','GT_delta_rad','GT_xy','GT_yaw']}))
+ csvout(path/'ticks.csv',rows)
+ csvout(path/'timing.csv',summary)
+ return summary
+if __name__=='__main__':
+ for f in sys.argv[1:]:
+  for row in trace(f):print(row)

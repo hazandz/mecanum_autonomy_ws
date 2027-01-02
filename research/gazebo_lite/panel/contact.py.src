@@ -1,0 +1,144 @@
+import json,sys,os,csv,ast,math
+import numpy as np
+from pathlib import Path
+from scipy.spatial.transform import Rotation
+from gz.msgs10.contacts_pb2 import Contacts
+from collections import Counter
+EPS=1e-12;d=10**7
+def interval(p,q,g,h,blocks):
+ R=Rotation.from_quat(np.roll(p[3:],-1))
+ B=Rotation.from_quat(np.roll(q[3:],-1))
+ v=(R.inv()*B).as_rotvec()
+ ang=np.linalg.norm(v)
+ delta=q[:3]-p[:3]
+ V=np.linalg.norm(delta)+.25*ang
+ assert ang<.03 and V<.01
+ def gap(s):
+  a=R*Rotation.from_rotvec(s*v)
+  z=np.r_[p[:3]+s*delta,np.roll(a.as_quat(),1)]
+  return min(sat(z,b,j) for b,j in blocks)
+ def split(l,r,x,y,n):
+  lower=max(x,y)-V*(r-l)-EPS
+  if lower>0:return 'clear',lower,None
+  if x< -EPS:return 'hit',lower,l
+  if y< -EPS:return 'hit',lower,r
+  if n==0:return 'unknown',lower,None
+  m=(l+r)*.5;z=gap(m)
+  if z< -EPS:return 'hit',lower,m
+  a=split(l,m,x,z,n-1)
+  if a[0]=='hit':return a
+  b=split(m,r,z,y,n-1)
+  if b[0]=='hit':return b
+  return ('clear' if a[0]==b[0]=='clear' else 'unknown'),min(a[1],b[1]),None
+ state,bound,w=split(0.,1.,g,h,30)
+ witness=gap(w) if w!=None else None
+ # Tinh chỉnh chỉ để chẩn đoán. Chấm latency bằng khoảng 10 ms đã bao.
+ lo=0.;hi=w
+ if hi:
+  for _ in range(34):
+   m=(lo+hi)/2
+   if gap(m)<0:hi=m
+   else:lo=m
+ return state,bound,w,witness,hi,V
+def stamp(m):
+ assert m.header.HasField('stamp')
+ return m.header.stamp.sec*10**9+m.header.stamp.nsec
+def rotation(p):
+ w,x,y,z=p[3:]
+ return np.array([[1-2*y*y-2*z*z,2*(x*y-w*z),2*(x*z+w*y)],[2*(x*y+w*z),1-2*x*x-2*z*z,2*(y*z-w*x)],[2*(x*z-w*y),2*(y*z+w*x),1-2*x*x-2*y*y]])
+def sat(p,q,h):
+ # Hộp thân và vật cản, chiếu lên các trục mặt và tích chéo của mọi cặp cạnh.
+ R=rotation(p);A=rotation(q);v=q[:3]-p[:3]
+ axes=np.vstack((R.T,A.T,np.cross(R.T[:,None,:],A.T).reshape(-1,3)))
+ axes=axes[np.linalg.norm(axes,axis=1)>0]
+ axes/=np.linalg.norm(axes,axis=1)[:,None]
+ return max(abs(axes@v)-abs(axes@R)@[.2,.14,.05]-abs(axes@A)@h)
+def readvec(s):return np.array(list(map(float,s.split())))
+def validate(packet,epoch,k,ids,seen):
+ if packet is None or packet['epoch']!=epoch or packet['ns']!=k or packet['time']!=k or packet['ids']!=ids or (epoch,k,tuple(ids)) in seen:raise ValueError
+ seen.add((epoch,k,tuple(ids)))
+def tests(packet,epoch,k,ids):
+ for sample,t,e in [(None,k,epoch),(packet,k+d,epoch),(packet,k,epoch+1)]:
+  try:validate(sample,e,t,ids,set())
+  except ValueError:continue
+  raise AssertionError()
+ seen=set();validate(packet,epoch,k,ids,seen)
+ try:validate(packet,epoch,k,ids,seen)
+ except ValueError:return 4
+ raise AssertionError()
+def write(p,a):
+ with open(p,'x') as f:
+  w=csv.DictWriter(f,a[0],lineterminator='\n');w.writeheader();w.writerows(a)
+for s in sys.argv[1:]:
+ p=Path(s);s=s.removeprefix('z').removeprefix('t');data=list(map(json.loads,open(p/'samples.jsonl')))
+ def rows(k):return [x for x in data if x['kind']==k]
+ ep=rows('reset')[0]['epoch'];start=rows('reset')[0]['ns'];end=rows('end_episode')[0]['ns']
+ assert 'gz::physics::dartsim::Plugin' in (p/'gazebo.log').read_text()
+ assert list(dict.fromkeys(x['ns'] for x in rows('clock') if start<x['ns']<=end))==list(range(start+d,end+d,d))
+ pose={};sh={};up={};post={};raw={};pack={};pub={};rx={};cons={}
+ for line in open(p/'home/ecm.tsv'):
+  phase,it,t,m,k,i,*v=line.rstrip().split('\t');i=int(i);t=int(t)
+  if k=='shape':sh[i]=v
+  if k=='pose':pose[phase,t,i]=readvec(v[0])
+  if not start<t<=end:continue
+  if k=='pair' and phase in ('update','post'):
+   key=t,int(v[0]),int(v[1]);a=up if phase=='update' else post
+   assert key not in a
+   a[key]=int(m);raw[key]=v[2:4]
+ for a in rows('packet'):
+  if not start<a['ns']<=end:continue
+  m=Contacts.FromString(bytes.fromhex(a['wire']))
+  for j,c in enumerate(m.contact):
+   assert stamp(c)==stamp(m)==a['ns'] and a['epoch']==ep
+   key=a['ns'],c.collision1.id,c.collision2.id
+   assert key not in pack
+   pack[key]=[j,len(m.contact),a['rx']]
+ for k,tab in [('touch',rx),('consumed',cons)]:
+  for a in rows(k):
+   if not start<a['ns']<=end:continue
+   key=(a['ns'],*a['ids'])
+   assert key not in tab and a['epoch']==ep
+   tab[key]=a
+ for l in csv.reader(open(p/'home/publication.tsv'),delimiter='\t'):
+  serial,topic,t,j,n,i,b,x,y,ok=l
+  if not start<int(t)<=end:continue
+  key=int(t),int(i),int(b)
+  assert key not in pub and ok=='1'
+  pub[key]=list(map(int,[serial,j,n,x,y]))
+ assert up.keys()==post.keys()==pub.keys()==pack.keys()==rx.keys()==cons.keys()
+ events=[];tests_n=0
+ for key,(seq,j,n,x,y) in pub.items():
+  t,i,b=key;a=rx[key];z=cons[key]
+  assert pack[key]==[j,n,a['rx']] and j==a['index']==z['index'] and z['stamp']==a['time']==t
+  assert up[key]<=x<=y and x<=a['rx']==z['rx']<=a['record']==z['record']<=z['read']<=z['accept']
+  if 'ground_plane' in sh[b][0]:continue
+  c,=[r for r in rows('collision') if r['ns']==t]
+  assert c['pairs'][j]==a['pair'] and c['epoch']==ep and z['accept']<=c['consumer']
+  tests_n+=tests(a,ep,t,a['ids'])
+  events.append(dict(epoch=ep,t=t,a=i,b=b,serial=seq,index=j,count=n,ecm_has_stamp=raw[key][0],update=up[key],post=post[key],publish_start=x,publish_return=y,rx=z['rx'],record=z['record'],read=z['read'],accept=z['accept'],consumer=c['consumer'],clock=c['clock_at_consume']))
+ assert len(events)==sum(len(x['pairs']) for x in rows('collision'))
+ print(s,ep,len(up),len(events),tests_n,[(a['t'],a['serial'],a['index'],a['b']) for a in events])
+ if events:write(p/'receipts.csv',events)
+ body,=[i for i,v in sh.items() if '::base_link::' in v[0]]
+ ids=[i for i,v in sh.items() if i!=body and v[-1].startswith('box ')]
+ assert len(ids)==4+int(bool(rows('begin')[0]['box']))
+ blocks=[(pose['post',start,i],readvec(sh[i][-1][4:])/2) for i in ids]
+ assert np.allclose(readvec(sh[body][-1][4:]),[.4,.28,.10])
+ def gap(a):return min(sat(a,b,h) for b,h in blocks)
+ prev=pose['post',start,body];v=gap(prev);ticks=[]
+ for t in range(start+d,end+1,d):
+  a,b=[pose[k,t,body] for k in ['pre','post']]
+  g,h=gap(a),gap(b)
+  join=interval(prev,a,v,g,blocks);sweep=interval(a,b,g,h,blocks)
+  active=[r['b'] for r in events if r['t']==t]
+  ticks.append(dict(t=t,pre=g,post=h,join=join[0],join_bound=join[1],segment=sweep[0],bound=sweep[1],witness=sweep[2],motion=sweep[-1],ecm=active))
+  prev=b;v=h
+ write(p/'sweep.csv',ticks)
+ assert all('unknown' not in (a['join'],a['segment']) and (a['pre']< -EPS)==bool(a['ecm']) for a in ticks)
+ print('Giao',[(a['t'],a['segment'],a['ecm']) for a in ticks if a['segment']=='hit' or a['ecm']])
+ first=next((a['t'] for a in ticks if a['segment']=='hit' or a['join']=='hit'),None)
+ assert len({(a['epoch'],a['t'],a['a'],a['b']) for a in events})==len(events)
+ assert all(a['t']<=b['t'] and a['consumer']<=b['consumer'] for a,b in zip(events,events[1:]))
+ if events:
+  assert first and events[0]['t']-first+d<=2*d
+  assert events[0]['t']==next(a['t'] for a in ticks if a['segment']=='hit')+d

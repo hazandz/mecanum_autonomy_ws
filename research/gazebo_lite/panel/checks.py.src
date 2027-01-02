@@ -1,0 +1,68 @@
+from rays import *
+from types import SimpleNamespace as N
+import limiter as L,sensor as S,physics as ph
+from copy import deepcopy
+def ns(t):return t
+exec(open('obs.inc').read())
+def scan(x):
+ return N(angle_min=x['amin'],angle_max=x['amax'],angle_increment=x['inc'],range_min=x['rmin'],range_max=x['rmax'],header=N(frame_id=x['frame'],stamp=x['ns']),ranges=list(map(float,x['r'])))
+def reject(name,call):
+ try:call()
+ except (ValueError,TypeError):print('Bác',name);return
+ raise AssertionError(name)
+def tests():
+ x=scan(next(json.loads(l) for l in open('cp1/samples.jsonl') if '"kind": "scan", "ns": 1200000000' in l))
+ t=x.header.stamp
+ for v in (math.nan,0.,-math.inf,.099,8.01):
+  y=deepcopy(x);y.ranges[0]=v
+  reject(str(v),lambda:sectors(y,t,1))
+ for r in [[],[math.inf]*3240]:
+  y=deepcopy(x);y.ranges=r
+  reject('rỗng/toàn vô cực',lambda:sectors(y,t,1))
+ reject('mù',lambda:sectors(x,t,1,frozenset([0])))
+ reject('trễ 1ns',lambda:sectors(x,t+1,1))
+ reject('tương lai',lambda:sectors(x,t-1,1))
+ y=deepcopy(x);y.header.frame_id='other'
+ reject('frame',lambda:sectors(y,t,1))
+ y=deepcopy(x);y.angle_min=float(np.nextafter(np.float32(y.angle_min),np.float32(0)))
+ reject('sai một ULP',lambda:sectors(y,t,1))
+ y=deepcopy(x);y.ranges=[math.inf]*3240
+ for i in range(360):
+  y.ranges[9*i]=1.
+  z=sectors(y,t,1)
+  assert z[i//5]==.125 and sum(z)==71.125
+  y.ranges[9*i]=math.inf
+ assert Li.classify_ray(.1,.1,8.)[0]==Li.Ray.VALID and Li.classify_ray(8.,.1,8.)[0]==Li.Ray.VALID
+ for j in range(1,72):
+  a=math.radians(5*j-180)
+  assert Li._sector(a)==j and Li._sector(math.nextafter(a,-math.inf))==j-1
+ print('360 tia, 71 biên trong, ±π, 0.1 và 8 m',Li._sector(math.pi),Li._sector(-math.pi))
+ for a in [[1.,0.,1.],np.array([0.,0.,0.]),np.ones(2,np.float32),np.array([1.1,0,0],np.float32),np.array([np.nan,0,0],np.float32)]:
+  reject('action',lambda:L.decode(a))
+ for d in [None,0,dt,2*dt+1]:reject('dt',lambda:L.update(L.REST,(0,0,0),d))
+ for folder in ['v1','v2','v3','v4','v5','cp1']:
+  path=Path(folder)
+  scene,e,p,g,b=json.load(open(path/'case.json'))
+  a=events(path)
+  def group(k):return {x['ns']:x for x in a if x['kind']==k}
+  reset=next(iter(group('reset')))
+  cmds={x['ns']:x['u'] for x in a if x['kind']=='cmd' and x['phase']!='shutdown' and x['ok']}
+  observations=group('obs');s=group('scan')
+  for t,row in observations.items():
+   j=(t-reset)//dt;it=row['issued']
+   r=tuple(map(float,s[t]['r'][::9]))
+   assert len(r)==360 and it==max(reset,t-2*dt) and row['epoch']==e
+   u=tuple(round(v*1e6)/m for v,m in zip(cmds[it],L.U))
+   # Đối chiếu thuần bằng giao diện tham chiếu trên dữ liệu phát lại. Không phát gói 2D vào phiên.
+   def packet(t,d,k):return S.Sample(e,t//dt,t,d,k)
+   ref,_=S.assemble(e,j,g,packet(t-reset,r,S.SRC),packet(t-reset,(row['pose'],row['v']),'FK'),packet(it-reset,u,'Q23'))
+   assert np.array_equal(ref,row['z'])
+   px,py,yaw=row['pose'];dx=g[0]-px;dy=g[1]-py;angle=math.atan2(dy,dx)-yaw
+   expected=[min(8.,*r[i:i+5])/8 for i in range(0,360,5)]+[min(1.,math.hypot(dx,dy)/10),math.sin(angle),math.cos(angle)]+[v/k for v,k in zip(row['v'],(.25,.2,.8))]+list(u)
+   assert np.allclose(expected,row['z'],atol=6e-8,rtol=0)
+  print(scene,len(observations),'trùng 81D')
+  if folder=='v1':
+   t=reset;row=observations[t];fk=(e,t,row['pose'],row['v']);c=(e,t,L.REST)
+   for f,q in [(None,c),(fk,None),((e-1,*fk[1:]),c),(fk,(e-1,*c[1:])),(fk,(e,t-2*dt,L.REST)),((e,t-1,*fk[2:]),c)]:
+    reject('thiếu/sai phiên/sai mốc',lambda:encode(e,t,t,scan(s[t]),f,q,g))
+if __name__=='__main__':tests()

@@ -1,0 +1,105 @@
+from limiter import require
+
+class Curriculum:
+    def __init__(self):
+        self.level=0
+        self.pending=None
+        self.mark=0
+        self.blocks=0
+        self.partial=0
+        self.c2_at=0
+        self.records=[]
+        self.completed=0
+
+    def finish_episode(self,rows=None):
+        if self.level==1 and self.partial<8:
+            require(rows is not None,'thiếu C1')
+            self.records.append(evidence(self.completed+1,rows))
+        else:require(rows is None,'khác C1')
+        self.completed+=1
+        self.partial+=1
+        if self.partial==16:
+            self.blocks+=1
+            self.partial=0
+
+    def after_validation(self,row):
+        require(row.level==self.level and self.pending is None and row.blocks==self.blocks
+                and row.mark>self.mark and row.c2_at==self.c2_at,'chuyển cấp')
+        if self.level==1:
+            require(row.coverage==covered(self.records),'phủ sai')
+        self.mark=row.mark
+        candidate=row.promote()
+        if candidate>self.level:
+            self.pending=candidate
+
+    def reset(self):
+        if self.pending is not None:
+            self.level=self.pending
+            self.pending=None
+            self.partial=self.blocks=0
+            if self.level==2:self.c2_at=self.mark
+        return self.level
+
+# Chỉ xử lý timeline trơ. Mọi số đo và kết quả đều nằm trong miền INERT_ONLY.
+CLASSES={'tiến','lùi','ngang','chéo','quay','tăng','giảm'}
+
+def evidence(episode,rows,*,live=False):
+    import math
+    import limiter as q23
+    from journal import serial
+    from storage import sha
+    found={}
+    last=set()
+    prev=0
+    q=q23.REST
+    side=set()
+    first={}
+    old=None
+    require(type(episode) is int and episode>0 and (0<len(rows)<=5999 if live else len(rows)==39),'episode')
+    for i,row in enumerate(rows,1):
+        key,tick,target,state,velocity,distance,source,done=row
+        require(type(tick) is int and tick==2*i and type(key) is int and key==episode and
+                source==('C1_Q23' if live else 'C1_INERT') and done is (i==len(rows)),'chuỗi')
+        require(i==1 or tick%10==0 or target==old,'lệch action')
+        old=target
+        q=q23.update(q,target,20000000)
+        require(serial(q)==serial(state) and serial(q23.velocity(q))==serial(velocity)
+                and math.isfinite(distance) and distance>=0,'Q23 hoặc vận tốc thật')
+        (x,_),(y,_),(z,_)=q
+        sq=x*x+y*y
+        now=set()
+        if sq>30000**2:
+            # So góc với tan(pi/8) và tan(3*pi/8) bằng số nguyên.
+            a,b=abs(x),abs(y)
+            if (a+b)**2<2*a*a:now.add('tiến' if x>0 else 'lùi')
+            elif (a+b)**2<2*b*b:now.add('ngang')
+            else:now.add('chéo')
+            if y:side.add('trái' if y>0 else 'phải')
+        if abs(z)>50000:
+            now.add('quay')
+            side.add('yaw+' if z>0 else 'yaw-')
+        if sq!=prev:now.add('tăng' if sq>prev else 'giảm')
+        for k in sorted(last&now):found.setdefault(k,tick)
+        for cm in (20,15,5):
+            if distance<=cm/100:first.setdefault(str(cm),[tick,sq,q])
+        prev,last=sq,now
+    return [episode,sha(serial(rows)),found,sorted(side),first]
+
+def timeline(episode,slot):
+    import limiter as lim
+    from physics import advance
+    from math import dist
+    q=lim.REST
+    x,y=[(1,0),(-1,0),(0,1),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)][slot]
+    pose=(0.,0.,0.)
+    result=[]
+    for t in range(2,80,2):
+        target=(x*120000,y*120000,200000*(-1)**slot) if t<30 else (0,0,0)
+        q=lim.update(q,target,20000000)
+        v=lim.velocity(q)
+        pose=advance(pose,v,.02)
+        result.append((episode,t,target,q,v,dist(pose[:2],(.18,0.)),'C1_INERT',t==78))
+    return result
+
+def covered(records):
+    return CLASSES<=set().union(*(r[2] for r in records))
