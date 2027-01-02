@@ -3,10 +3,10 @@ from datetime import datetime
 from pathlib import Path
 from PyQt5 import QtWidgets as W
 from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QPainter
+from PyQt5.QtGui import QPainter, QPixmap
 from .control import Player
 from .data import replay
-from .render import REPLAY, LIVE, draw, export, title, sprite
+from .render import REPLAY, LIVE, draw, export, title, sprite, image
 
 STYLE = """
 QWidget {background:#edf2f7; color:#142f46; font:15px 'DejaVu Sans'}
@@ -27,6 +27,7 @@ class Canvas(W.QWidget):
         super().__init__()
         sprite()
         self.content = None
+        self.tilted = False
         self.setMinimumSize(840, 492)
         self.setAccessibleName('Bản đồ, vận tốc và thời gian mô phỏng')
 
@@ -34,13 +35,13 @@ class Canvas(W.QWidget):
         if self.content:
             p = QPainter(self)
             try:
-                draw(p, self.width(), self.height(), *self.content)
+                draw(p, self.width(), self.height(), *self.content, tilted=self.tilted)
             finally:
                 p.end()
 
 
 class Window(W.QWidget):
-    def __init__(self, scenes, selected, root, engine=None):
+    def __init__(self, scenes, selected, root, engine=None, *, tilted=False):
         super().__init__()
         self.setStyleSheet(STYLE)
         self.setWindowTitle('Mecanum   /   '+(LIVE if engine else REPLAY))
@@ -63,20 +64,39 @@ class Window(W.QWidget):
         self.selector.setCurrentIndex(self.selector.findData(selected))
         self.selector.setEnabled(engine is None)
         header.addWidget(self.selector)
+        self.projection = W.QComboBox()
+        self.projection.addItems(['Bản đồ 2D', 'Dựng lại 3D'])
+        self.projection.setAccessibleName('Góc nhìn')
+        self.projection.setCurrentIndex(int(tilted))
+        self.projection.setVisible(engine is None)
+        header.addWidget(self.projection)
         model = W.QComboBox()
         model.setAccessibleName('Mô hình cố định')
         model.addItem('tailFK  ·  CP1792')
+        model.setVisible(engine is not None)
         header.addWidget(model)
         self.full = W.QCheckBox('Toàn cảnh')
+        if not engine:
+            self.full.setChecked(True)
+            self.full.clicked.connect(lambda: self.full.setChecked(True))
+        self.full.setShortcut('M')
+        self.full.setToolTip('Trở về toàn cảnh (M)')
         self.follow = W.QCheckBox('Bám xe')
         self.outline = W.QCheckBox('Biên va chạm')
         for check in (self.full, self.follow, self.outline):
             header.addWidget(check)
         self.full.toggled.connect(lambda on: on and self.follow.setChecked(False))
         self.follow.toggled.connect(lambda on: on and self.full.setChecked(False))
+        if not engine:
+            self.follow.toggled.connect(lambda on: self.full.setChecked(not on))
         self.follow.toggled.connect(self.refresh)
         self.outline.toggled.connect(self.refresh)
         self.canvas = Canvas()
+        self.details = W.QPushButton('Chi tiết')
+        self.details.setVisible(engine is None)
+        self.details.clicked.connect(self.show_details)
+        header.addWidget(self.details)
+        self.projection.currentIndexChanged.connect(self.refresh)
         layout.addWidget(self.canvas, 1)
         self.slider = W.QSlider(Qt.Horizontal)
         self.slider.setAccessibleName('Mốc phát lại')
@@ -102,7 +122,16 @@ class Window(W.QWidget):
         bar.addStretch()
         self.save = W.QPushButton('Xuất PNG + CSV')
         bar.addWidget(self.save)
-        self.save.clicked.connect(self.save_files)
+        self.save.clicked.connect(lambda: self.save_files(False))
+        self.movie = W.QPushButton('Xuất MP4')
+        self.movie.setVisible(engine is None)
+        self.movie.clicked.connect(lambda: self.save_files(True))
+        bar.addWidget(self.movie)
+        if not engine:
+            W.QShortcut('Space', self, activated=self.toggle_play)
+            W.QShortcut('R', self, activated=lambda: self.buttons['reset'].click())
+            W.QShortcut('F', self, activated=self.follow.click)
+            W.QShortcut('D', self, activated=self.details.click)
         self.full.toggled.connect(self.refresh)
         self.selector.currentIndexChanged.connect(self.load)
         self.speed.currentIndexChanged.connect(self.pace)
@@ -137,6 +166,17 @@ class Window(W.QWidget):
         self.buttons['reset'].setEnabled(player is not None and state != 'Đã đóng')
         self.save.setEnabled(state not in ('Đang phát', 'INVALID', 'Đã đóng'))
         self.slider.setEnabled(self.save.isEnabled())
+        self.movie.setEnabled(self.save.isEnabled())
+        self.details.setEnabled(self.save.isEnabled())
+        self.canvas.tilted = self.projection.currentIndex() == 1
+        if self.canvas.tilted:
+            try:
+                from .mesh import renderer
+                renderer()
+            except Exception as exc:
+                self.projection.setCurrentIndex(0)
+                W.QMessageBox.warning(self, 'Không thể dựng 3D', str(exc))
+                return
         self.status.setText(state)
         if player:
             self.status.setToolTip(player.error)
@@ -172,12 +212,49 @@ class Window(W.QWidget):
         if self.player.state == 'Đang phát':
             self.timer.start(self.player.delay)
 
-    def save_files(self):
+    def toggle_play(self):
+        for action in ('start', 'pause', 'resume'):
+            if self.buttons[action].isEnabled():
+                self.command(action)
+                break
+
+    def show_details(self):
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle('Chi tiết bản ghi · '+self.scene.key)
+        layout = W.QHBoxLayout(dialog)
+        plot = W.QLabel()
+        pix = image(*self.canvas.content, details=True)
+        plot.setPixmap(QPixmap.fromImage(pix.copy(1498, 16, 718, 1280))
+                       .scaled(395, 548, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+        layout.addWidget(plot)
+        frame = self.player.current
+        values = W.QPlainTextEdit()
+        values.setMinimumWidth(235)
+        values.setLineWrapMode(W.QPlainTextEdit.NoWrap)
+        values.setReadOnly(True)
+        values.setAccessibleName('Quan sát 81D')
+        values.setPlainText('Quan sát 81D đã ghi\n' + (
+            '\n'.join(f'{i:02}   {v:+.7f}' for i, v in enumerate(frame.observation))
+            if frame.observation else 'Không có tại outcome'))
+        layout.addWidget(values)
+        dialog.exec()
+        self.activateWindow()
+
+    def save_files(self, movie):
         base = W.QFileDialog.getExistingDirectory(self, 'Chọn nơi xuất')
         if base:
             folder = Path(base)/(self.scene.key+datetime.now().strftime('-%Y%m%d-%H%M%S-%f'))
             try:
-                export(folder, *self.canvas.content)
+                progress = W.QProgressDialog('Đang xuất bản ghi…', '', 0,
+                                             len(self.player.frames), self)
+                progress.setCancelButton(None)
+                progress.setWindowModality(Qt.WindowModal)
+                progress.setMinimumDuration(0)
+                try:
+                    export(folder, *self.canvas.content, tilted=self.canvas.tilted,
+                           movie=movie, progress=progress.setValue)
+                finally:
+                    progress.close()
                 W.QMessageBox.information(self, 'Đã lưu', str(folder))
             except Exception as exc:
                 W.QMessageBox.warning(self, 'Xuất chưa đủ', str(exc))

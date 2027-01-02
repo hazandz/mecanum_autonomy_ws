@@ -59,10 +59,17 @@ def title(s):
     return f'{s.key}   {NAMES[s.kind]} · {s.kind}'
 
 
-def draw(p, width, height, s, frames, index, mode=REPLAY, full=False, follow=False, outline=False):
+def draw(p, width, height, s, frames, index, mode=REPLAY, full=False, follow=False, outline=False,
+         tilted=False, details=False):
+    if mode == REPLAY:
+        from .overview import overview
+        overview(p, width, height, s, frames, index, follow, outline, tilted)
+        if not details:
+            return
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
-    p.fillRect(0, 0, width, height, QColor('#edf2f7'))
+    if mode != REPLAY:
+        p.fillRect(0, 0, width, height, QColor('#edf2f7'))
     scale = min(width/1120, height/656)
     p.translate((width-scale*1120)/2, (height-scale*656)/2)
     p.scale(scale, scale)
@@ -89,74 +96,82 @@ def draw(p, width, height, s, frames, index, mode=REPLAY, full=False, follow=Fal
     def line(x, y, u, v):
         p.drawLine(QPointF(x, y), QPointF(u, v))
 
-    box(10, 8, 636, 640, 'white')
-    box(658, 8, 452, 640, 'white')
-    label(30, 40, title(s), 20, INK, True)
-    label(626, 39, 'world   /   mét', 14, MUTED, right=True)
-    view = QRectF(30, 56, 596, 526)
-    p.fillRect(view, QColor('#f4f8fc'))
-    p.save()
-    p.setClipRect(view)
-    points = [s.start[:2], s.goal]
-    if s.box:
-        l, r, b, t = s.box
-        points.extend([(l, b), (r, t)])
-    points.extend(a.pose[:2] for a in frames)
-    xs, ys = zip(*points)
-    cx, cy = (max(xs)+min(xs))/2, (max(ys)+min(ys))/2
-    unit = min(596/(max(xs)-min(xs)+1.65), 526/(max(ys)-min(ys)+1.65))
-    if follow:
-        cx, cy, unit = *f.pose[:2], 595
-    elif full:
-        cx, cy, unit = 0, 0, 61
+    if mode == REPLAY:
+        # Dành bên phải cho đồ thị. Giữ nguyên bản đồ cùng khung giờ ở trái.
+        p.fillRect(QRectF(742, 0, 378, 656), QColor('#edf2f7'))
+        p.translate(210, 0)
+        p.scale(.82, 1)
+        box(658, 8, 438, 640, 'white')
+        yaw = f.pose[2]
+    else:
+        box(10, 8, 636, 640, 'white')
+        box(658, 8, 452, 640, 'white')
+        label(30, 40, title(s), 20, INK, True)
+        label(626, 39, 'world   /   mét', 14, MUTED, right=True)
+        view = QRectF(30, 56, 596, 526)
+        p.fillRect(view, QColor('#f4f8fc'))
+        p.save()
+        p.setClipRect(view)
+        points = [s.start[:2], s.goal]
+        if s.box:
+            l, r, b, t = s.box
+            points.extend([(l, b), (r, t)])
+        points.extend(a.pose[:2] for a in frames)
+        xs, ys = zip(*points)
+        cx, cy = (max(xs)+min(xs))/2, (max(ys)+min(ys))/2
+        unit = min(596/(max(xs)-min(xs)+1.65), 526/(max(ys)-min(ys)+1.65))
+        if follow:
+            cx, cy, unit = *f.pose[:2], 595
+        elif full:
+            cx, cy, unit = 0, 0, 61
 
-    def xy(x, y):
-        return QPointF(328+(x-cx)*unit, 319-(y-cy)*unit)
+        def xy(x, y):
+            return QPointF(328+(x-cx)*unit, 319-(y-cy)*unit)
 
-    def rect(l, r, b, t):
-        return QRectF(xy(l, t), xy(r, b))
+        def rect(l, r, b, t):
+            return QRectF(xy(l, t), xy(r, b))
 
-    pen(LINE)
-    for i in range(-8, 9):
-        p.drawLine(xy(i/2, -4), xy(i/2, 4))
-        p.drawLine(xy(-4, i/2), xy(4, i/2))
-    pen(INK, 3)
-    p.drawRect(rect(-4, 4, -4, 4))
-    if s.box:
-        p.fillRect(rect(*s.box), QColor('#52677e'))
-        p.drawRect(rect(*s.box))
-    x, y, yaw = f.pose
-    center = xy(x, y)
-    origin = xy(x-.031765*math.cos(yaw), y-.031765*math.sin(yaw))
-    pen('#352064bf', 1)
-    for i, ray in enumerate(f.rays):
-        if ray is not None:
-            a = yaw+math.radians(i-180)
-            p.drawLine(origin, origin + QPointF(unit*ray*math.cos(a), -unit*ray*math.sin(a)))
-    pen(TEAL, 4)
-    trail = QPolygonF([xy(*a.pose[:2]) for a in frames[:index+1]])
-    p.drawPolyline(trail)
-    p.drawEllipse(trail[0], 5, 5)
-    pen(BLUE, 1.6, True)
-    p.drawEllipse(center, .35*unit, .35*unit)
-    vehicle(p, center, unit, yaw, outline)
-    goal = xy(*s.goal)
-    if follow and not view.contains(goal):
-        label(328, 83, 'Đích ngoài khung', 14, ORANGE, True)
-    pen(ORANGE, 2)
-    p.drawEllipse(goal, .05*unit, .05*unit)
-    for sign in (-1, 1):
-        p.drawLine(goal+QPointF(-6, sign*6), goal+QPointF(6, -sign*6))
-    length = .2 if follow else (.5 if unit > 100 else 1)
-    pen(INK, 2)
-    line(50, 558, 50+unit*length, 558)
-    label(50, 548, f'{length:g} m', 14, INK, True)
-    p.restore()
-    label(30, 607, '●  Quỹ đạo', 14, TEAL, True)
-    label(162, 607, '×  Đích  5 cm', 14, ORANGE, True)
-    label(296, 607, 'Biên 40 × 28 cm' if outline else 'CAD · nhìn từ trên', 14, TEAL if outline else INK, True)
-    label(625, 607, f'LiDAR  {sum(v is not None for v in f.rays)}/360', 14, BLUE, True, True)
-    label(30, 631, 'Vòng nét đứt  0,35 m  ·  tham chiếu clearance 2D, không bảo đảm an toàn', 14, MUTED)
+        pen(LINE)
+        for i in range(-8, 9):
+            p.drawLine(xy(i/2, -4), xy(i/2, 4))
+            p.drawLine(xy(-4, i/2), xy(4, i/2))
+        pen(INK, 3)
+        p.drawRect(rect(-4, 4, -4, 4))
+        if s.box:
+            p.fillRect(rect(*s.box), QColor('#52677e'))
+            p.drawRect(rect(*s.box))
+        x, y, yaw = f.pose
+        center = xy(x, y)
+        origin = xy(x-.031765*math.cos(yaw), y-.031765*math.sin(yaw))
+        pen('#352064bf', 1)
+        for i, ray in enumerate(f.rays):
+            if ray is not None:
+                a = yaw+math.radians(i-180)
+                p.drawLine(origin, origin + QPointF(unit*ray*math.cos(a), -unit*ray*math.sin(a)))
+        pen(TEAL, 4)
+        trail = QPolygonF([xy(*a.pose[:2]) for a in frames[:index+1]])
+        p.drawPolyline(trail)
+        p.drawEllipse(trail[0], 5, 5)
+        pen(BLUE, 1.6, True)
+        p.drawEllipse(center, .35*unit, .35*unit)
+        vehicle(p, center, unit, yaw, outline)
+        goal = xy(*s.goal)
+        if follow and not view.contains(goal):
+            label(328, 83, 'Đích ngoài khung', 14, ORANGE, True)
+        pen(ORANGE, 2)
+        p.drawEllipse(goal, .05*unit, .05*unit)
+        for sign in (-1, 1):
+            p.drawLine(goal+QPointF(-6, sign*6), goal+QPointF(6, -sign*6))
+        length = .2 if follow else (.5 if unit > 100 else 1)
+        pen(INK, 2)
+        line(50, 558, 50+unit*length, 558)
+        label(50, 548, f'{length:g} m', 14, INK, True)
+        p.restore()
+        label(30, 607, '●  Quỹ đạo', 14, TEAL, True)
+        label(162, 607, '×  Đích  5 cm', 14, ORANGE, True)
+        label(296, 607, 'Biên 40 × 28 cm' if outline else 'CAD · nhìn từ trên', 14, TEAL if outline else INK, True)
+        label(625, 607, f'LiDAR  {sum(v is not None for v in f.rays)}/360', 14, BLUE, True, True)
+        label(30, 631, 'Vòng nét đứt  0,35 m  ·  tham chiếu clearance 2D, không bảo đảm an toàn', 14, MUTED)
 
     label(680, 40, mode, 18, TEAL, True)
     label(1088, 39, 'FINAL48  /  LITE' if mode == REPLAY else mode.split()[-1], 14, MUTED, right=True)
@@ -209,17 +224,17 @@ def draw(p, width, height, s, frames, index, mode=REPLAY, full=False, follow=Fal
     p.restore()
 
 
-def image(scene, frames, index, mode=REPLAY, full=False, follow=False, outline=False):
+def image(scene, frames, index, mode=REPLAY, full=False, follow=False, outline=False, tilted=False, details=False):
     out = QImage(2240, 1312, QImage.Format_RGB32)
     p = QPainter(out)
     try:
-        draw(p, out.width(), out.height(), scene, frames, index, mode, full, follow, outline)
+        draw(p, out.width(), out.height(), scene, frames, index, mode, full, follow, outline, tilted, details)
     finally:
         p.end()
     return out
 
 
-def video(folder, scene, frames, full, follow, outline):
+def video(folder, scene, frames, full, follow, outline, tilted, progress):
     import cv2
     import numpy as np
     cv2.setNumThreads(1)
@@ -228,10 +243,12 @@ def video(folder, scene, frames, full, follow, outline):
     try:
         require(writer.isOpened(), 'Không có encoder mp4v')
         for i in range(len(frames)):
-            im = image(scene, frames, i, REPLAY, full, follow, outline)
+            im = image(scene, frames, i, REPLAY, full, follow, outline, tilted)
             buf = im.constBits().asstring(im.sizeInBytes())
             writer.write(cv2.cvtColor(np.frombuffer(buf, 'u1').reshape(im.height(), im.width(), 4),
                                       cv2.COLOR_BGRA2BGR))
+            if progress:
+                progress(i+1)
     finally:
         writer.release()
     check = cv2.VideoCapture(str(path))
@@ -242,7 +259,7 @@ def video(folder, scene, frames, full, follow, outline):
         check.release()
 
 
-def export(folder, scene, frames, index, mode=REPLAY, full=False, follow=False, outline=False, *, movie=False):
+def export(folder, scene, frames, index, mode=REPLAY, full=False, follow=False, outline=False, *, movie=False, tilted=False, progress=None):
     require(not movie or mode == REPLAY, 'Chỉ video phát lại')
     folder.mkdir(parents=True, exist_ok=False)
     identity = asdict(scene)
@@ -257,16 +274,22 @@ def export(folder, scene, frames, index, mode=REPLAY, full=False, follow=False, 
                 model='tailFK', pins=(ROOT/'research/model.sha256').read_text().splitlines(),
                 pose='world', twist='base_link', period_ns=100000000,
                 cad_sha256=CAD_SHA, cad_side_m=CAD_SIDE, collision_outline=outline,
-                missing='ô trống', view='bám xe' if follow else ('8 m' if full else 'cận cảnh'))
+                missing='ô trống', projection='GAZEBO FINAL48 REPLAY / dựng lại 3D' if tilted else '2D',
+                view='bám xe' if follow else ('8 m' if full or mode == REPLAY else 'cận cảnh'))
+    if mode == REPLAY:
+        meta.update(first_ns=frames[0].ns, last_ns=frames[-1].ns,
+                    outcome_hit=frames[-1].hit, video_fps=10 if movie else None,
+                    camera='trực giao', sensor='lidar_frame', sensor_xyz_m=[-.031765, 0, .14],
+                    reconstruction=True, mesh_joints_rad=0 if tilted else None)
     (folder/'source.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2)+'\n')
     with (folder/'data.csv').open('x', newline='') as file:
         w = csv.writer(file)
-        w.writerow('mode case epoch sim_ns x_m y_m yaw_rad d_m fk_vx fk_vy fk_wz issued_ns cmd_vx cmd_vy cmd_wz state reward'.split())
+        w.writerow('mode case epoch sim_ns x_m y_m yaw_rad d_m fk_vx fk_vy fk_wz issued_ns cmd_vx cmd_vy cmd_wz state reward hit'.split())
         for a in frames:
             w.writerow([mode, scene.key, a.epoch, a.ns, *a.pose, a.distance,
                         *(a.measured or ('',)*3), a.issued_ns, *(a.issued or ('',)*3),
-                        a.state, a.reward])
+                        a.state, a.reward, a.hit])
     for name, i in [('snapshot', index), ('plots', len(frames)-1)]:
-        require(image(scene, frames, i, mode, full, follow, outline).save(str(folder/(name+'.png'))), 'Lỗi PNG')
+        require(image(scene, frames, i, mode, full, follow, outline, tilted, name == "plots").save(str(folder/(name+'.png'))), 'Lỗi PNG')
     if movie:
-        video(folder, scene, frames, full, follow, outline)
+        video(folder, scene, frames, full, follow, outline, tilted, progress)

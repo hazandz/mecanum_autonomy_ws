@@ -82,6 +82,10 @@ class Frame:
     rays: tuple
     state: str
     reward: float | None = None
+    xyz_q: tuple = ()  # world, thứ tự x y z qx qy qz qw
+    observation: tuple = ()
+    hit: bool | None = None
+    no_return: int = 0
 
 
 def lines(path, digest):
@@ -109,7 +113,7 @@ def scan(row):
             (row['amin'], row['amax'], row['inc'], row['rmin'], row['rmax']) ==
             (-3.1415927410125732, 3.1241393089294434, 0.01745329238474369,
              0.10000000149011612, 8.0), 'Lưới Direct360')
-    return tuple(v if isinstance(v, (float, int)) and row['rmin'] <= v <= 8
+    return tuple(v if type(v) in (float, int) and row['rmin'] <= v <= 8
                  else None for v in row['r'])
 
 
@@ -163,8 +167,15 @@ class Stream:
             measured = triple(self.events['fk', t]['v'])
             stamp = cmd = None  # Không có obs tại outcome, không lấy zero đóng phiên.
             state = 'Đạt T5 · giữ 3 s'
+        q = gt['pose']['orientation']
+        transform = (*p[:2], gt['z'], *(q[c] for c in 'xyzw'))
+        require(all(map(math.isfinite, transform)) and
+                abs(math.hypot(*transform[3:])-1) < 1e-8, 'Sai pose 3D')
         return Frame(self.scene.epoch, t, p, math.dist(p[:2], self.scene.goal),
-                     measured, cmd, stamp, scan(self.events['scan', t]), state)
+                     measured, cmd, stamp, scan(self.events['scan', t]), state,
+                     xyz_q=transform, observation=tuple(r.get('z', ())),
+                     hit=r.get('hit') if k == 'outcome' else None,
+                     no_return=sum(v in ('inf', '+inf', math.inf) for v in self.events['scan', t]['r']))
 
 
 PREFIXES = tuple('{"kind": "'+k+'"' for k in

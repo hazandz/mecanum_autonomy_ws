@@ -8,8 +8,8 @@ from .data import DEFAULT, catalog, replay, require
 
 def main():
     parser = argparse.ArgumentParser(description='Mecanum · FINAL48 và SIM')
-    parser.add_argument('view', choices=['2d', '3d'])
-    parser.add_argument('--case', default='fk00')
+    parser.add_argument('view', choices=['2d', '3d', 'replay3d'])
+    parser.add_argument('--case')
     parser.add_argument('--live', action='store_true', help='Yêu cầu BASIC trong job đã duyệt')
     parser.add_argument('--root', type=Path, default=DEFAULT)
     parser.add_argument('--export', type=Path)
@@ -23,10 +23,14 @@ def main():
     parser.add_argument('--show', action='store_true', help='BASIC tự thao tác Start/Pause/Resume')
     parser.add_argument('--reset-check', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    tilted = args.view == 'replay3d'
+    require(not (tilted and args.live), 'Chỉ phát lại 3D')
+    if args.case is None:
+        args.case = 'fk00' if args.live or args.view == '3d' else 'fk44'
     scenes = catalog()
     if args.list:
         for scene in scenes.values():
-            print(scene.key, scene.kind, scene.seed, scene.world, 'REPLAY_ORIGINAL 2D',
+            print(scene.key, scene.kind, scene.seed, scene.world, 'REPLAY_ORIGINAL 2D / dựng lại 3D',
                   'start', scene.start, 'goal', scene.goal)
         return 0
     require(args.case in scenes, 'Chỉ chọn fk00…fk47')
@@ -52,13 +56,13 @@ def main():
         index = len(frames)//2 if args.frame is None else args.frame
         require(0 <= index < len(frames), 'Mốc không có trong trace')
         export(args.export, scene, frames, index, full=args.full, follow=args.follow,
-               outline=args.outline, movie=args.video)
+               outline=args.outline, movie=args.video, tilted=tilted)
         print('REPLAY_ORIGINAL', scene.key, len(frames), frames[index].ns, args.export)
         return 0
     require(not args.video and args.frame is None, 'Cần --export')
     from .ui import Window
-    window = Window(scenes, args.case, args.root, engine)
-    window.full.setChecked(args.full)
+    window = Window(scenes, args.case, args.root, engine, tilted=tilted)
+    window.full.setChecked(args.full or not args.follow)
     window.follow.setChecked(args.follow)
     window.outline.setChecked(args.outline)
     window.show()
