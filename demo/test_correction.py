@@ -70,18 +70,49 @@ class Correction(unittest.TestCase):
                  presets=list(gate.PRESETS),targets=list(gate.TARGETS),
                  commands=['./scripts/live_2d.sh','./scripts/live_3d.sh'],
                  capacity=1,model=gate.MODEL,activated=1,expires=2,
-                 candidate='1'*40,amendment='2'*40)
-        x.update(dict.fromkeys(('source','audit','decision_sha256','image','pins','acr','host_tools'),'3'*64))
+                 candidate='1'*40,amendment='2'*40,canonical='4'*40)
+        x.update(dict.fromkeys(('source','audit','decision_sha256','image','pins','acr','host_tools','proposal'),'3'*64))
         gate.validate(x,1,'fixture')
         for field,value in dict(uid=0,issuer=1000,host='wrong',model=['wrong'],source='bad',
                                 expires=1,activated=2,capacity=2,commands=[],presets=['fk01']).items():
             with self.subTest(field=field),self.assertRaises(ValueError):
                 gate.validate(dict(x,**{field:value}),1,'fixture')
+        x.update(targets=['2d'],commands=['./scripts/live_2d.sh'])
+        gate.validate(x,1,'fixture')
         q = dict(authority=gate.digest(x),scene='fk44',target='2d',nonce='0'*32,requested=1)
+        self.assertEqual(request(q,x,1),('2d',gate.catalog()['fk44']))
         for change in [dict(scene='fk01'),dict(target='3d'),dict(requested=-5),dict(authority=''),
                        dict(argv='other'),dict(nonce='')]:
             with self.assertRaises(ValueError):
-                request(dict(q,**change),x,1,gate.PYTHON+['2d'])
+                request(dict(q,**change),x,1)
+
+    def test_session_scope(self):
+        from .issuer import local_session
+        fields = dict(Scope='session-2.scope',Active='yes',Remote='no',User='1000',
+                      LockedHint='no',Seat='seat0',Class='user',State='active',Type='wayland')
+        cg = '0::/user.slice/user-1000.slice/session-2.scope'
+        local_session('2',fields,cg)
+        for k,v in dict(Seat='',User='0',Remote='yes',LockedHint='yes',Active='no',
+                        Class='greeter',Type='tty',Scope='session-3.scope',State='closing').items():
+            with self.subTest(champ=k),self.assertRaises(ValueError):
+                local_session('2',dict(fields,**{k:v}),cg)
+        for path in (cg+'/session-2.scope',cg.replace('session-2.scope','user@1000.service')):
+            with self.assertRaises(ValueError):
+                local_session('2',fields,path)
+
+    def test_passed_socket(self):
+        a,b = socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+        with a,b:
+            a.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
+            gate.send(b,dict(ok=True))
+            self.assertEqual(gate.packet(a),dict(ok=True))
+            pid = os.fork()
+            if not pid:
+                gate.send(b,dict(ok=True))
+                os._exit(0)
+            self.assertEqual(os.waitpid(pid,0)[1],0)
+            with self.assertRaises(ValueError):
+                gate.packet(a)
 
     def test_no_early_reuse(self):
         with TemporaryDirectory() as tmp:

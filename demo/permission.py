@@ -15,18 +15,20 @@ import time
 from .data import ROOT, require, verify, catalog
 from .session import digest, sha, write
 
+BASIC = '227a0087e94024e7e7ba25c47fcb6edda024233cd303f67b2997a80792739d4e'
+HOST_MIN = 'b2684e5516ecf9ff4670a62825ee73468a8036b342b0b5caa71f153ae6c04930'
 OBSERVED = 'ef9c401b97a4c3b04c6a7b5766aac501b8cd758346641c3849642725f78fd360'
 PROFILE = 'PRESENTATION_SIM_V1'
 BASE = 'ae21f11463385c5619e96c79707b8e59be13841a'
-BRANCH = 'project-finalization/pf03-r6-r1-live-sim-20270102'
+BRANCH = 'project-finalization/pf03-r6-r2-host-20270102'
 AUTH = Path('/var/lib/mecanum-presentation/active.json')
 ADMIN = AUTH.parent
-IMAGE = Path('/opt/pf03-r1/root')
+IMAGE = Path('/opt/pf03-r2/root')
 RUNS = ADMIN/'DEMO_NEW'
 REVOKED = ADMIN/'stop/REVOKED'
 SOCK = ADMIN/'service/start.sock'
 ORIGIN = 'https://github.com/hazandz/mecanum_autonomy_ws.git'
-GOV = 'project-finalization/pf03-r6-r1-authority-20270102'
+GOV = 'project-finalization/pf03-r6-r2-authority-20270102'
 MODEL = ['tailFK',1792,396272,
          '2204f7b7be65ff0290d5f0c8f3dec166aa112f9150da01c51ab6e3699fe9ffa2',
          '83da6c479049c1ea11b12337c3f78ffb7ee05d0cae4c40c237381f33066db970']
@@ -107,14 +109,14 @@ def validate(r, now, host):
             and r['host']==host and r['uid']==1000 and type(r['issuer']) is int
             and r['issuer'] not in (0,1000) and r['issuer']>0
             and r['root']==str(IMAGE/'app') and r['ref']==BRANCH
-            and r['presets']==list(PRESETS) and r['targets']==list(TARGETS)
-            and r['commands']==['./scripts/live_'+k+'.sh' for k in TARGETS]
+            and r['presets']==list(PRESETS) and r['targets'] in (['2d'],list(TARGETS))
+            and r['commands']==['./scripts/live_'+k+'.sh' for k in r['targets']]
             and r['capacity']==1 and r['model']==MODEL
             and all(type(r[k]) is int for k in ('activated','expires'))
             and 0<r['activated']<=now<r['expires']
             and all(re.fullmatch('[0-9a-f]{64}',r[k]) for k in
-                    ('source','audit','decision_sha256','image','pins','acr','host_tools'))
-            and all(re.fullmatch('[0-9a-f]{40}',r[k]) for k in ('candidate','amendment')),LOCAL)
+                    ('source','audit','decision_sha256','image','pins','acr','host_tools','proposal'))
+            and all(re.fullmatch('[0-9a-f]{40}',r[k]) for k in ('candidate','amendment','canonical')),LOCAL)
 
 
 def receipt():
@@ -135,83 +137,108 @@ def receipt():
 
 def remote(r):
     refs = {'refs/heads/'+name:r[k] for name,k in
-            ((BRANCH,'candidate'),(GOV,'amendment'),('integration/implementation','amendment'))}
+            ((BRANCH,'candidate'),(GOV,'amendment'),('integration/implementation','canonical'))}
     rows = sp.check_output(['/usr/bin/git','-c','http.followRedirects=false','ls-remote',
                             '--refs',ORIGIN,*refs],cwd='/',timeout=12,text=True,
                            env=dict(HOME='/nonexistent',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1',
                                     GIT_CONFIG_GLOBAL='/dev/null',GIT_TERMINAL_PROMPT='0'))
-    require({name:v for v,name in map(str.split,rows.splitlines())}==refs,LOCAL)
+    require(len(rows.splitlines())==len(refs) and
+            {name:v for v,name in map(str.split,rows.splitlines())}==refs,LOCAL)
 
 
 def audit(r):
     # Gói quyết định và kết luận được quản trị viên xác thực ngoài ứng dụng.
     for name,key in [('audit.json','audit'),('decision.json','decision_sha256'),
-                     ('amendment.md','acr'),('host.sha256','host_tools')]:
+                     ('amendment.md','acr'),('proposal.md','proposal'),('host.sha256','host_tools')]:
         protected(ADMIN/name)
         verify(ADMIN/name,r[key])
     decision = json.loads((ADMIN/'decision.json').read_bytes())
     require(decision=={k:v for k,v in r.items() if k!='decision_sha256'},LOCAL)
     review = json.loads((ADMIN/'audit.json').read_bytes())
     require(review['status']=='INDEPENDENT_PASS' and all(review[k]==r[k] for k in
-            ('base','candidate','amendment','source','image','pins','acr','host_tools','model')),LOCAL)
-    section = (ADMIN/'amendment.md').read_text().split('\n## 24. ')
-    require(len(section)==2 and all(v in section[1] for v in
-            (BRANCH,BASE,r['candidate'],r['pins'],r['source'],*MODEL[-2:])),LOCAL)
-    protected(ADMIN/'observed.sha256')
-    verify(ADMIN/'observed.sha256',OBSERVED)
-    require(OBSERVED in section[1] and review['observed']==OBSERVED,LOCAL)
+            ('base','candidate','amendment','canonical','proposal','source','image','pins',
+             'acr','host_tools','model','targets','commands','presets','issuer','uid','host','root')),LOCAL)
+    # Đối chiếu đúng mục đã duyệt kể cả khi §23.4 được tích hợp trước.
+    section = (ADMIN/'proposal.md').read_bytes().split(b'\n## 24. ')
+    canonical = (ADMIN/'amendment.md').read_bytes().split(b'\n## 24. ')
+    require(len(section)==len(canonical)==2 and section[1]==canonical[1]
+            and all(v.encode() in section[1] for v in
+                    (BRANCH,GOV,BASE,r['candidate'],r['pins'],r['source'],BASIC,HOST_MIN,*MODEL[-2:])),LOCAL)
+    for name,value in [('basic.sha256',BASIC),('host-min.sha256',HOST_MIN)]:
+        protected(ADMIN/name)
+        verify(ADMIN/name,value)
+    require(review['basic']==BASIC and review['host_min']==HOST_MIN,LOCAL)
+    if '3d' in r['targets']:
+        protected(ADMIN/'observed.sha256')
+        verify(ADMIN/'observed.sha256',OBSERVED)
+        require(OBSERVED.encode() in section[1] and review['observed']==OBSERVED,LOCAL)
     protected(IMAGE)
-    require(os.statvfs(IMAGE).f_flag & os.ST_RDONLY and IMAGE.is_mount(),LOCAL)
+    mount_flags = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV
+    require(os.statvfs(IMAGE).f_flag & mount_flags == mount_flags and IMAGE.is_mount(),LOCAL)
+    mounts = [line.split() for line in Path('/proc/self/mountinfo').read_text().splitlines()]
+    entry, = [row for row in mounts if row[4]==str(IMAGE)]
+    require(entry[3]=='/' and entry[entry.index('-')+1]=='squashfs'
+            and not any(row[4].startswith(str(IMAGE)+'/') for row in mounts),LOCAL)
     require(sources()==r['source'] and sha(ROOT/'demo/presentation.sha256')==r['pins'],LOCAL)
 
 
 def closure(root):
-    # Chốt cả tên, mode, nội dung và đích liên kết của mọi tệp trong ảnh chỉ đọc.
+    """Ảnh phẳng chỉ đọc. Không nhận liên kết, inode chia sẻ, ACL hoặc capability."""
     import hashlib
     import stat
     h = hashlib.sha256()
-    def walk(directory):
-        for child in sorted(directory.iterdir()):
-            yield child
-            if not child.is_symlink() and child.is_dir():
-                require(not child.is_mount(),'Mount lồng trong ảnh')
+
+    def walk(path):
+        yield path
+        if stat.S_ISDIR(path.lstat().st_mode):
+            for child in sorted(path.iterdir()):
                 yield from walk(child)
+
     for p in walk(root):
         st = p.lstat()
-        require(st.st_uid==0 and not st.st_mode & 0o6000,LOCAL)
-        if stat.S_ISLNK(st.st_mode):
-            v = os.readlink(p)
-            require(not os.path.isabs(v) and p.resolve(strict=True).is_relative_to(root),LOCAL)
-        elif stat.S_ISREG(st.st_mode):
+        require(st.st_uid==st.st_gid==0 and st.st_dev==root.stat().st_dev
+                and not os.listxattr(p),LOCAL)
+        if stat.S_ISREG(st.st_mode):
+            require(st.st_nlink==1 and stat.S_IMODE(st.st_mode) in (0o444,0o555),LOCAL)
             v = sha(p)
         else:
-            require(stat.S_ISDIR(st.st_mode),LOCAL)
+            require(stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode)==0o555,LOCAL)
             v = ''
-        h.update(json.dumps([str(p.relative_to(root)),st.st_mode,v]).encode()+b'\n')
+        h.update(json.dumps([str(p.relative_to(root)),st.st_mode,st.st_uid,st.st_gid,v]).encode()+b'\n')
     return h.hexdigest()
 
 
-def preflight(r):
+def preflight(r, target):
+    require(target in TARGETS and target in r['targets'],LOCAL)
     audit(r)
     tools = set()
+    require(set((ADMIN/'host-min.sha256').read_text().splitlines())
+            <= set((ADMIN/'host.sha256').read_text().splitlines()),LOCAL)
     for row in (ADMIN/'host.sha256').read_text().splitlines():
         value,name = row.split()
         require(name.startswith(('/usr/','/lib/','/lib64/')),LOCAL)
-        protected(Path(name).resolve(strict=True))
+        resolved = Path(name).resolve(strict=True)
+        protected(resolved)
+        require(not resolved.stat().st_mode & 0o6000 and not set(os.listxattr(resolved))
+                & {'security.capability','system.posix_acl_access'},LOCAL)
         verify(Path(name),value)
         tools.add(name)
     require({'/usr/bin/'+s for s in ('python3','git','bwrap','systemctl','systemd-run','loginctl','nice','bash')}
             <= tools and '/usr/lib/git-core/git-remote-https' in tools,LOCAL)
     # Tập quan sát là cận dưới. Mọi tệp thêm vào, kể cả plugin nạp muộn,
     # đều phải thuộc digest của toàn ảnh đã được kiểm toán riêng.
-    for row in (ADMIN/'observed.sha256').read_text().splitlines():
+    for row in (ADMIN/'basic.sha256').read_text().splitlines():
         value,name = row.split('  ',1)
-        if name.startswith('/usr/') and name not in tools:
-            raise ValueError('Thiếu phụ thuộc host '+Path(name).name)
-        verify(IMAGE/installed(name).relative_to('/'),value)
+        verify(IMAGE/Path(name).relative_to('/'),value)
+    if target=='3d':
+        for row in (ADMIN/'observed.sha256').read_text().splitlines():
+            value,name = row.split('  ',1)
+            if name.startswith('/usr/') and name not in tools:
+                raise ValueError('Thiếu phụ thuộc host '+Path(name).name)
+            verify(IMAGE/installed(name).relative_to('/'),value)
+        require((IMAGE/'usr/bin/Xvfb').is_file(),'Thiếu Xvfb riêng')
     require(closure(IMAGE)==r['image'],LOCAL)
-    dependencies('3d',IMAGE)
-    require((IMAGE/'usr/bin/Xvfb').is_file(),'Thiếu Xvfb riêng')
+    dependencies(target,IMAGE)
     remote(r)
     require(receipt()==r,LOCAL)
 
@@ -231,12 +258,18 @@ def authorize(target, scene):
             'Chỉ dùng desktop cục bộ với môi trường sạch')
     require(ROOT==IMAGE/'app','Sai commit cài đặt')
     audit(r)
+    require(target in r['targets'],LOCAL)
     layout(scene)
     return r
 
 
 def packet(sock):
-    raw,_,flags,_ = sock.recvmsg(8192)
+    if sock.getsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED):
+        raw,anc,flags,_ = sock.recvmsg(8192,socket.CMSG_LEN(12))
+        require(len(anc)==1 and anc[0][:2]==(socket.SOL_SOCKET,socket.SCM_CREDENTIALS)
+                and anc[0][2]==sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12),LOCAL)
+    else:
+        raw,_,flags,_ = sock.recvmsg(8192)
     require(raw and not flags,'Đóng kênh hoặc quá kích thước')
     return json.loads(raw)
 
@@ -317,9 +350,9 @@ def consume(stamp):
         require(os.getuid() not in (0,1000) and not os.isatty(0),LOCAL)
         r = packet(channel)
         require(r['authority']==digest(auth) and all(r[k]==auth[k] for k in
-                ('candidate','amendment','source','image','expires','issuer','model'))
+                ('candidate','amendment','canonical','source','image','expires','issuer','model'))
                 and digest(r)==stamp and r['issuer']==os.getuid() and r['model']==MODEL
-                and r['target'] in TARGETS and 0<=time.time()-r['issued']<15
+                and r['target'] in auth['targets'] and 0<=time.time()-r['issued']<15
                 and r['issued']<r['expires'] and time.time()<r['expires']
                 and r['source']==sources() and r['profile']==PROFILE and r['capacity']==1
                 and re.fullmatch('pf03-[0-9a-f]{32}',r['id'])

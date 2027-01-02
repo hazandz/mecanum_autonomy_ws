@@ -1,7 +1,8 @@
 """Tiến trình cấp lượt do quản trị viên vận hành bằng UID riêng, không có quyền root."""
 import json
 import os
-import sys
+import struct
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import secrets
@@ -131,37 +132,55 @@ def environment(part, folder):
                 ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',ROS_NAMESPACE='/sim/'+part.replace('-','_'))
 
 
-def request(q, r, now, argv):
+def request(q, r, now):
+    # Chỉ nhận lựa chọn trong danh sách. Không nhận đường dẫn, lệnh, môi trường hoặc seed.
     require(set(q)=={'target','scene','authority','nonce','requested'}
-            and q['target'] in TARGETS and q['scene'] in PRESETS
-            and argv==PYTHON+[q['target']] and q['authority']==digest(r)
+            and q['target'] in TARGETS and q['target'] in r['targets'] and q['scene'] in PRESETS
+            and q['authority']==digest(r) and type(q['requested']) in (int,float)
             and 0<=now-q['requested']<3 and re.fullmatch('[0-9a-f]{32}',q['nonce']),LOCAL)
+    scene = catalog()[q['scene']]
+    layout(scene)
+    return q['target'],scene
+
+
+def local_session(session, fields, cgroup):
+    scope = 'session-'+session+'.scope'
+    require(re.fullmatch('[a-zA-Z0-9]+',session) and fields['Scope']==scope
+            and fields['Active']=='yes' and fields['Remote']=='no' and fields['User']=='1000'
+            and fields['LockedHint']=='no' and fields['Seat']=='seat0' and fields['Class']=='user'
+            and fields['State']=='active' and fields['Type'] in ('x11','wayland')
+            and cgroup.strip()=='0::/user.slice/user-1000.slice/'+scope,LOCAL)
 
 
 def desktop(pid):
-    # Phiên đồ họa đang hoạt động của người vận hành tại chỗ.
     session = sp.check_output(['/usr/bin/loginctl','show-user','1000','-p','Display','--value'],
-                              timeout=2,text=True).strip()
+                              timeout=1,text=True).strip()
     require(re.fullmatch('[a-zA-Z0-9]+',session),LOCAL)
-    output = sp.check_output(['/usr/bin/loginctl','show-session',session,'-p','Remote','-p','Active',
-                              '-p','Type','-p','User'],timeout=2,text=True)
+    props = ('Remote','Active','Type','User','Scope','Seat','Class','State','LockedHint')
+    output = sp.check_output(['/usr/bin/loginctl','show-session',session,
+                              *['--property='+name for name in props]],timeout=1,text=True)
     fields = dict(s.split('=',1) for s in output.splitlines())
-    require(fields['Active']=='yes' and fields['Remote']=='no' and fields['User']=='1000'
-            and fields['Type'] in ('x11','wayland'),LOCAL)
-    proc = Path('/proc')/str(pid)
-    require(('session-'+session+'.scope') in (proc/'cgroup').read_text().strip().split('/'),LOCAL)
-    # Không cấp thêm quyền đọc tiến trình. Nếu kernel che danh tính thì từ chối.
-    require((proc/'exe').samefile(sys.executable),LOCAL)
-    approved = {str(Path(name).resolve()):value for value,name in
-                (row.split() for row in (ADMIN/'host.sha256').read_text().splitlines())}
-    for row in (proc/'maps').read_text().splitlines():
-        fields = row.split(maxsplit=5)
-        if 'x' not in fields[1] or (len(fields)==6 and fields[5] in ('[vdso]','[vsyscall]')):
-            continue
-        require(len(fields)==6 and fields[5] in approved and
-                Path(fields[5]).stat().st_ino==int(fields[4])
-                and sha(Path(fields[5]))==approved[fields[5]],'Ánh xạ thực thi chưa ghim')
-    return (proc/'cmdline').read_bytes().decode().strip('\0').split('\0')
+    local_session(session,fields,(Path('/proc')/str(pid)/'cgroup').read_text())
+    return session
+
+
+@contextmanager
+def connected(sock):
+    # SO_PEERPIDFD của Linux gắn với peer khi kết nối, không mở lại PID theo số.
+    require(sock.getsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED)==1,LOCAL)
+    fd, = struct.unpack('i',sock.getsockopt(socket.SOL_SOCKET,77,4))
+    try:
+        os.set_inheritable(fd,False)
+        pid = peer(sock,1000)
+        require(pid>0 and not select.select([fd],[],[],0)[0],LOCAL)
+        session = desktop(pid)
+        def check():
+            require(not select.select([fd],[],[],0)[0] and desktop(pid)==session
+                    and not select.select([fd],[],[],0)[0],LOCAL)
+        check()
+        yield check
+    finally:
+        os.close(fd)
 
 
 def supervise(sock, scope, part, controls, check, started):
@@ -177,7 +196,7 @@ def supervise(sock, scope, part, controls, check, started):
             continue
         c = packet(sock)
         require(set(c)=={'id','state','speed','seq','mono'} and c['id']==part
-                and c['state'] in ('play','pause','stop','reset') and c['speed'] in Player.speeds
+                and type(c['speed']) in (int,float) and c['state'] in ('play','pause','stop','reset') and c['speed'] in Player.speeds
                 and type(c['seq']) is int and c['seq']>=seq and 0<=time.monotonic()-c['mono']<2
                 and c['mono']>last, 'Sai nhịp desktop')
         require((c['seq']>seq or c['state']==state)
@@ -190,41 +209,45 @@ def supervise(sock, scope, part, controls, check, started):
     require(scope.proc.returncode==0,'Worker lỗi')
 
 
-def admit(sock, scope, channel, r, b, controls):
+def admit(sock, scope, channel, b, controls, check):
     stamp = digest(b)
     channel.settimeout(8)
     send(channel,b)
-    require(packet(channel)==dict(ready=stamp) and receipt()==r and
+    require(packet(channel)==dict(ready=stamp) and
             0<=time.time()-b['issued']<15 and not scope.empty(),LOCAL)
+    check()
+    require(0<=time.time()-b['issued']<15 and not scope.empty(),LOCAL)
     durable(LEDGER/(b['id']+'.consumed'),dict(binding=stamp,time=time.time(),scope=scope.inode))
     begin = time.monotonic()
     send(sock,b)
-    require(select.select([sock],[],[],1.8)[0] and receipt()==r,LOCAL)
+    require(select.select([sock],[],[],1.8)[0],LOCAL)
+    check()
     first = packet(sock)
-    require(first['id']==b['id'] and first['state']=='play' and first['seq']==0
+    require(type(first['seq']) is int and type(first['speed']) in (int,float)
+            and first['id']==b['id'] and first['state']=='play' and first['seq']==0
             and first['speed'] in Player.speeds and begin<first['mono']<=time.monotonic()
             and set(first)=={'id','state','seq','speed','mono'},LOCAL)
     atomic(controls/'control.json',first)
+    require(0<=time.time()-b['issued']<15 and time.monotonic()-first['mono']<2,LOCAL)
     send(channel,dict(consumed=stamp))
-    def check():
-        require(receipt()==r,LOCAL)
     supervise(sock,scope,b['id'],controls,check,first['mono'])
 
 
 def serve(sock):
     sock.settimeout(3)
-    pid = peer(sock,1000)
-    with lock(ADMIN/'capacity'):
+    with lock(ADMIN/'capacity'), connected(sock) as active:
         r = receipt()
         require(os.getuid()==r['issuer'],LOCAL)
         q = packet(sock)
-        request(q,r,time.time(),desktop(pid))
-        target = q['target']
-        scene = catalog()[q['scene']]
-        layout(scene)
-        preflight(r)
+        target,scene = request(q,r,time.time())
+        preflight(r,target)
         m = resources((3000 if target=='3d' else 900)*MIB)
-        require(peer(sock,1000)==pid and desktop(pid)==PYTHON+[target] and receipt()==r,LOCAL)
+
+        def check():
+            active()
+            require(receipt()==r,LOCAL)
+
+        check()
         part = 'pf03-'+secrets.token_hex(16)
         reserve(LEDGER,q['nonce'],part)
         root = RUNS/part
@@ -247,7 +270,7 @@ def serve(sock):
         cmd += ['--ro-bind',str(AUTH),'/run/activation.json']
         b = dict(id=part,inputs=inputs,profile=PROFILE,authority=digest(r),target=target,scene=scene.key,
                  issuer=r['issuer'],host=namespaces(),env=digest(sorted(env.items())),model=MODEL,
-                 source=r['source'],candidate=r['candidate'],amendment=r['amendment'],
+                 source=r['source'],candidate=r['candidate'],amendment=r['amendment'],canonical=r['canonical'],
                  image=r['image'],nonce=q['nonce'],world=scene.world,seed=scene.seed,
                  epoch=scene.epoch if target=='3d' else 1,capacity=1,issued=time.time(),
                  expires=r['expires'],domain=env['ROS_DOMAIN_ID'],cwd=str(folder))
@@ -258,37 +281,50 @@ def serve(sock):
             try:
                 scope.start(cmd+PYTHON[:-1]+['/app/demo/present.py','worker',digest(b)],child,log,m['head'])
                 child.close()
-                admit(sock,scope,parent,r,b,controls)
+                admit(sock,scope,parent,b,controls,check)
             finally:
-                rc = scope.close()
-                durable(LEDGER/(part+'.empty'),dict(id=part,scope=scope.inode,binding=digest(b),
-                        start=sha(LEDGER/(part+'.start')),events=scope.events,rc=rc,time=time.time()))
-        require(rc==0 and receipt()==r,LOCAL)
-        require(scope.events==['empty'],LOCAL)
-        send(sock,dict(exit=0,id=part))
-        # Không ghi .ok cho đến khi desktop kiểm cả kết quả và mốc cuối.
-        end = time.monotonic()+3
-        while True:
-            require(time.monotonic()<end and receipt()==r,LOCAL)
-            ack = packet(sock)
-            if 'result' in ack:
-                break
-            require(ack.get('id')==part and 'mono' in ack,LOCAL)
-        result = folder/'result.json'
-        require(result.is_file() and not result.is_symlink() and result.stat().st_size<=65536
-                and ack==dict(id=part,result=sha(result)),LOCAL)
-        durable(LEDGER/(part+'.ok'),dict(binding=digest(b),result=ack['result'],
-                consumed=sha(LEDGER/(part+'.consumed')),empty=sha(LEDGER/(part+'.empty'))))
+                close_scope(scope,b)
+        acknowledge(sock,scope,b,folder,check)
+
+
+def close_scope(scope,b):
+    part = b['id']
+    rc = scope.close()
+    durable(LEDGER/(part+'.empty'),dict(id=part,scope=scope.inode,binding=digest(b),
+            start=sha(LEDGER/(part+'.start')),events=scope.events,rc=rc,time=time.time()))
+
+
+def acknowledge(sock,scope,b,folder,check):
+    part = b['id']
+    check()
+    require(scope.proc.returncode==0 and scope.events==['empty'] and scope.empty(),LOCAL)
+    send(sock,dict(exit=0,id=part))
+    # ACK chỉ đối chiếu byte với đầu kênh, không chứng minh có người đọc.
+    end = time.monotonic()+3
+    while True:
+        require(time.monotonic()<end,LOCAL)
+        ack = packet(sock)
+        if 'result' in ack:
+            break
+        require(ack.get('id')==part and 'mono' in ack,LOCAL)
+    check()
+    result = folder/'result.json'
+    require(time.monotonic()<end and result.is_file() and not result.is_symlink()
+            and result.stat().st_size<=65536 and ack==dict(id=part,result=sha(result)),LOCAL)
+    durable(LEDGER/(part+'.ok'),dict(binding=digest(b),result=ack['result'],
+            consumed=sha(LEDGER/(part+'.consumed')),empty=sha(LEDGER/(part+'.empty'))))
 
 
 def main():
     require(__debug__ and os.getuid()==receipt()['issuer'],LOCAL)
     os.umask(0o027)
+    os.chdir(RUNS)  # Đo dung lượng vùng ghi, tránh statvfs trên SquashFS.
     from .permission import protected
     protected(ADMIN/'capacity')
     for p in (RUNS, LEDGER, SOCK.parent):
         require(p.resolve()==p and p.stat().st_uid==os.getuid() and not p.stat().st_mode & 0o022,LOCAL)
     with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as listener:
+        listener.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
         listener.bind(str(SOCK))
         SOCK.chmod(0o660)
         listener.listen(1)

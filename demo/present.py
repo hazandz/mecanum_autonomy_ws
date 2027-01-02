@@ -6,6 +6,9 @@ from pathlib import Path
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     if sys.argv[1:]==['issuer']:
+        if not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode):
+            raise SystemExit('Issuer yêu cầu -I -S -B')
+        sys.path.append('/usr/lib/python3/dist-packages')
         from demo.issuer import main
         main()
     elif len(sys.argv)==3 and sys.argv[1]=='worker':

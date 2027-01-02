@@ -2,14 +2,16 @@
 
 ## Trực tiếp PPO · ứng viên chờ kích hoạt
 
-Chỉ mở từ desktop cục bộ của laptop B23 tại /opt/pf03-r1/root/app sau khi cài đặt và kích hoạt riêng. Khi quyền còn khóa, **Bắt đầu** sẽ bị từ chối. Hai lệnh phát lại ở phần sau vẫn dùng được.
+Chỉ mở từ desktop cục bộ của laptop B23 tại /opt/pf03-r2/root/app sau khi cài đặt và kích hoạt riêng. Khi quyền còn khóa, **Bắt đầu** sẽ bị từ chối. Hai lệnh phát lại ở phần sau vẫn dùng được.
 
 | Môi trường | Lệnh |
 | --- | --- |
 | BASIC Python 2D | `./scripts/live_2d.sh` |
 | Gazebo Harmonic 3D | `./scripts/live_3d.sh` |
 
-Thêm `--help` để xem trợ giúp. Phiên cần logind đồ họa cục bộ và dịch vụ issuer do quản trị viên cài bằng UID riêng. Mỗi lần Bắt đầu sẽ kiểm lại GitHub và ảnh chỉ đọc, có thể mất thời gian. Không chạy từ bản sao tự sửa. Ảnh phải có Torch và Gymnasium đã ghim, Python 3.12, Jazzy, gz-sim 8.11, gz-gui 8.4 và Xvfb. Không nạp site người dùng. Chưa có ảnh đã kiểm toán hay quyền chạy.
+Thêm `--help` để xem trợ giúp. Phiên cần logind đồ họa cục bộ và dịch vụ issuer do quản trị viên cài bằng UID riêng. Mỗi lần Bắt đầu sẽ kiểm lại GitHub và ảnh chỉ đọc, có thể mất thời gian. Không chạy từ bản sao tự sửa. R2 đề xuất cài BASIC riêng với Python 3.12, Torch và Gymnasium theo tập basic.sha256. Chỉ khi có quyết định và ảnh riêng bao phủ cả hai đích mới xét thêm Jazzy, gz-sim 8.11, gz-gui 8.4 và Xvfb riêng cho 3D. Nhánh và đường dẫn R1 không cấp quyền R2. Không nạp site người dùng. Chưa có ảnh đã kiểm toán hay quyền chạy.
+
+Dịch vụ chỉ nhận UID 1000 trong đúng scope logind đồ họa đang hoạt động, chưa khóa, seat0. Terminal dưới user@1000.service sẽ bị từ chối dù có DISPLAY. Client không đáng tin cậy. UID và phiên không chứng minh thao tác của con người. Dịch vụ chọn lệnh cố định và dữ liệu từ preset. ACK chỉ xác nhận digest. Chưa có bằng chứng bản cài.
 
 1. Chọn **fk00** phòng trống, **fk16** hộp tĩnh hoặc **fk44** vòng tránh. Từng cảnh dùng seed, góc, độ lệch, điểm đầu và đích cố định. Xem **Chi tiết** để kiểm tọa độ theo mét trong world và góc radian. Không có nhập tọa độ tự do.
 2. Nhấn **Bắt đầu**. Bản đồ luôn hiển thị đủ phòng. Trong 3D, cửa sổ chính hiển thị điểm ảnh RGBA 720×720 từ gz-gui chạy trên Xvfb riêng, cửa sổ Qt phụ hiển thị số đo và điều khiển. Tím là đầu, đỏ là đích, xanh lá là đường đã đi, xanh lam là tia hợp lệ. Vòng đánh dấu trong Gazebo có bán kính 12 cm để dễ nhìn. Ngưỡng chấm T5 vẫn là 50 mm.
@@ -27,7 +29,7 @@ touch /var/lib/mecanum-presentation/stop/REVOKED
 
 ## Phát lại FINAL48 trên B23
 
-Từ thư mục gốc của worktree PF03-R6-R1 trên máy chứa bản ghi, chọn một lệnh.
+Từ thư mục gốc của worktree PF03-R6-R2 trên máy chứa bản ghi, chọn một lệnh.
 
 | Góc nhìn | Lệnh |
 | --- | --- |
