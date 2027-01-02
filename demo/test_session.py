@@ -8,12 +8,12 @@ from unittest.mock import patch
 
 class Guard(TestCase):
     def test_binding(self):
-        r = dict(target='BASIC', job=JOB, authority=DIGEST, id='pf03-'+'a'*32,
+        r = dict(target='BASIC', mode='show', job=JOB, authority=DIGEST, id='pf03-'+'a'*32,
                  issued=3, expires=5, seed=671200000, epoch=1, scene='fk00', capacity=1)
         path = BASE/r['id']/'research/gazebo_lite/fk00'
         r['cwd'] = str(path)
         check_record(r, 'BASIC', path, 4)
-        for k,v in dict(target='LITE', job='wrong', authority='', id='pf03-x', issued=5,
+        for k,v in dict(target='LITE', mode='manual', job='wrong', authority='', id='pf03-x', issued=5,
                         expires=4, seed=1, epoch=501, scene='fk01', capacity=2, cwd='/tmp').items():
             with self.subTest(k=k), self.assertRaises(ValueError):
                 check_record(dict(r, **{k:v}), 'BASIC', path, 4)

@@ -1,23 +1,29 @@
-# Mecanum Nav2 DRL · PF03-R2
+# Mecanum Nav2 DRL · PF03-R3-R1
 
-**Demo nghiên cứu trên B23.** Phát lại độc lập và hai phiên SIM có giám sát. Không khởi động robot thật.
+**Demo nghiên cứu trên B23.** Dùng replay 2D và video camera Gazebo đã ghi. Live bị khóa ngoài job. Không khởi động robot thật.
 
 ## Xem demo trên B23
 
 Dùng Bash từ gốc checkout, Python 3.12, PyQt5 5.15 và zstd có sẵn. Mở cửa sổ trên desktop bằng một lệnh.
 
 ```bash
-scripts/demo_2d.sh --case fk32
+scripts/demo_2d.sh --case fk00 --follow
 ```
 
-**REPLAY_ORIGINAL** phát lại bản ghi Gazebo LITE FINAL48 trên mặt phẳng. Không nạp actor, chạy vật lý hay phát lệnh. Chọn cảnh rồi nhấn **Bắt đầu**. **Tạm dừng** cho phép tua và lưu ảnh. **Tiếp tục** phát từ mốc hiện tại. **Đặt lại** quay về đầu. Tốc độ 0,25× đến 4× chỉ đổi nhịp hiển thị, có thể chậm trên máy bận. **Toàn cảnh** mở rộng tới phòng 8 × 8 m. Dùng Tab và Space để điều khiển bằng bàn phím.
+**Xem 3D đã ghi** bằng VLC trên B23. Khung trái là camera thật của client Gazebo LITE R2 fk00. Khung phải được dựng lại từ chính phiên đó với CAD mới theo các mốc `capture.csv`. Camera có thể trễ so với clock. Video không mở server hoặc điều khiển góc nhìn.
+
+```bash
+vlc --play-and-exit "$HOME/codex-artifacts/B23/PROJECT-FINALIZATION/PF03-R3-R1/70da71a99d5d1438265d87c0f6af1fc6/Gazebo-R2-CAD-fk00.mp4"
+```
+
+**REPLAY_ORIGINAL** phát lại bản ghi Gazebo LITE FINAL48 trên mặt phẳng. Không nạp actor, chạy vật lý hay phát lệnh. Chọn cảnh rồi nhấn **Bắt đầu**. **Tạm dừng** cho phép tua và lưu ảnh. **Tiếp tục** phát từ mốc hiện tại. **Đặt lại** quay về đầu. Tốc độ 0,25× đến 4× chỉ đổi nhịp hiển thị, có thể chậm trên máy bận. **Bám xe** phóng gần, giữ trục world, có cảnh báo khi đích ngoài khung. Bỏ chọn để xem đường đi và đích. **Toàn cảnh** mở rộng tới phòng 8 × 8 m. **Biên va chạm** bật nét đứt xanh lục 0,40 × 0,28 m, tách khỏi hình CAD. Dùng Tab và Space để điều khiển bằng bàn phím.
 
 - Chọn fk00…fk47. Cảnh trống từ fk00, tĩnh từ fk16, vòng tránh rộng từ fk32. Giữ tên gốc open/static/wide của blind.json và scenes.csv. Trường đầu của case trong cases.json là nhãn runner open cho cả 48 cảnh. Giao diện đối chiếu ID, epoch, seed, hộp, bias, start và goal gốc. Không có ID bypass riêng. Từ chối đổi pose hoặc frame vì chưa có contract cho ca mới.
-- Vùng trái hiển thị pose world từ dữ liệu chấm, thân 0,40 × 0,28 m, đích bán kính 5 cm, đường đã đi và tia Direct360 tại lidar_frame lệch −0,031765 m theo x thân. Tia thiếu/ngoài miền không được vẽ hoặc tính là vùng trống. Vòng 0,35 m lấy từ sensor.assemble của BASIC để tham chiếu hình học, không phải giới hạn dừng của LITE hoặc robot thật.
+- Vùng trái hiển thị pose world từ dữ liệu chấm, ảnh CAD xoay theo yaw, đích bán kính 5 cm, đường đã đi và tia Direct360 tại lidar_frame lệch −0,031765 m theo x thân. Tia thiếu/ngoài miền không được vẽ hoặc tính là vùng trống. Vòng 0,35 m lấy từ sensor.assemble của BASIC để tham chiếu hình học, không phải giới hạn dừng của LITE hoặc robot thật.
 - Bên phải có thời gian SIM gốc, bước hiển thị từ 0, khoảng cách, FK đo và lệnh trước đã phát (vx, vy, wz trong base_link). Xanh lam là FK tại obs, cam nét đứt là cmd.u tại obs.issued. Trường trống hiện dấu gạch. Mốc cuối dùng fk và outcome, không có observation mới. Không dùng zero shutdown thế chỗ. Reward không có trong luồng này. Đồ thị và CSV dùng mẫu 100 ms, không chứa mọi tick vật lý. Chỉ hiển thị kết quả T5 và giữ theo bản ghi.
 - Chỉ có tailFK CP1792. Kiểm hash trước khi mở. Nếu INVALID, kiểm tra đường dẫn, tệp gốc và thông báo lỗi. Không tự lấp dữ liệu hoặc chạy lại. CSV chứa vận tốc m/s và rad/s, thời gian ns. Nút xuất tạo thư mục mới gồm snapshot.png, plots.png cuối trace, data.csv và source.json. Giữ video ở máy cục bộ.
 
-Xuất ngoại tuyến không cần màn hình. Đích phải chưa tồn tại. Thêm `--video` khi OpenCV có encoder mp4v để lưu replay.mp4 10 hình/s. Dùng `--full` để xem toàn phòng.
+Xuất ngoại tuyến không cần màn hình. Đích phải chưa tồn tại. Thêm `--video` khi OpenCV có encoder mp4v để lưu replay.mp4 10 hình/s. Ảnh và video xuất ở 2240 × 1312. Dùng `--full` để xem toàn phòng hoặc `--follow` để bám xe. Thêm `--outline` để bật biên.
 
 ```bash
 scripts/demo_2d.sh --case fk16 --frame 205 --export "$HOME/pf03-fk16"
@@ -34,26 +40,26 @@ unzip -n "$Z" results/FINAL48/fk32/{trajectory.csv.zst,samples.jsonl.zst} -d "$D
 scripts/demo_2d.sh --root "$D/results/FINAL48" --case fk32
 ```
 
-### Chạy SIM DEMO_NEW trong job PF03-R2
+### Nguồn hình xe và cách dựng lại
 
-Từ gốc checkout trên desktop B23, chạy từng lệnh riêng. Chỉ có một phiên tại một thời điểm.
+`demo/build_cad.py` kiểm `demo/frozen.sha256`, đọc bảy visual của `research/gazebo_lite/session/model.urdf` (SHA256 `acc37b1defde9f6583ef7ce91762b9356f1149fc4e93823b4a80f61814b1ca51`) và bảy STL của Owner trong `ros2_ws/src/ROBOT_URDF_final_description/meshes/`. Đã đối chiếu với `SOURCE_MAP.csv` và URDF fk00 của FINAL48 trên B23. Áp scale, origin của visual rồi joint tại góc 0. `demo/cad_depth.cc` giữ mặt trên cùng theo Z, dùng màu vật liệu, chiếu sáng và tạo ảnh RGBA 1536². Độ rộng 0,44 m là khung ảnh kể cả lề trong suốt. Tâm là base_link, +X sang phải, +Y lên trên, yaw dương ngược chiều kim đồng hồ. Bánh giữ góc quay tĩnh. Không suy kích thước va chạm hoặc gốc đo từ ảnh.
 
-```bash
-scripts/demo_2d.sh --live --case fk00
-scripts/demo_3d.sh --case fk00
-```
-
-- **BASIC** dùng `blind.json` dòng dữ liệu số 0, seed 671200000, epoch cục bộ 1. Nhấn **Bắt đầu**, **Tạm dừng**, **Tiếp tục**. **Đặt lại** đóng phiên và mở một lượt mới ở trạng thái chờ với guard mới. Tốc độ chỉ đổi khoảng chờ giữa hai lần vẽ. Đóng cửa sổ để kết thúc sớm. Thêm `--show` để tự thao tác hoặc `--reset-check` để kiểm cả luồng đặt lại. Mỗi bước Env gồm 10 tick 10 ms. FK là phép đo của Env. Lệnh hiển thị lấy từ limiter và receipt cùng phiên, kể cả trạng thái nghỉ khởi tạo. Đây là nhánh C, reward B của BASIC, không áp trần LITE cho BASIC.
-- **Gazebo LITE** tự chạy fk00 epoch 501. Chờ kiểm tra tài nguyên, biên dịch riêng và mở hai cửa sổ. Xem robot bằng camera chuột, xem đích, quỹ đạo, FK và lệnh trên cửa sổ dữ liệu. Không điều khiển bằng phím. Đóng sớm làm lượt không hợp lệ. Client chỉ dùng MinimalScene, TransportSceneManager và InteractiveViewControl, bổ sung ánh sáng và tông xám cục bộ cho vật liệu tối. Server giữ nguyên hình học, cảm biến và vật lý. Clock bao gồm 1,2 s khởi tạo. Kiểm từng tick và hai receipt zero trước khi xác nhận đóng.
-- Cả hai dùng tailFK CP1792, chỉ nhận preset fk00 đã kiểm tra. `--list` hiển thị danh mục lịch sử. Không nhập start/goal tùy ý. Console in đường dẫn thư mục bằng chứng của từng lượt. Xem `basic.mp4` hoặc `gazebo.mp4`, PNG, `display/data.csv`, `display/source.json`, `binding.json`, `consumed.json`, `exit.json`. Video lấy mẫu theo nhịp SIM, không phản ánh tốc độ đồng hồ máy. Dùng `capture.csv` để xem mốc chụp LITE, có thể trễ do dựng hình.
-- Chỉ nhận cây tiến trình đúng job Bridge B23 đang chạy với ID và digest đã ghim. Ngoài phạm vi đó, trả `RUNTIME_NOT_APPROVED` trước khi nạp backend. Quyền của job hết khi job kết thúc. Sau đó vẫn xem được MP4 cục bộ và REPLAY_ORIGINAL. Không có cờ mở khóa. Yêu cầu X11/Xwayland cục bộ, systemd người dùng, bwrap, OpenCV và nguồn FINAL48 đã xác thực trên laptop. Mạng riêng chỉ có loopback. Mỗi lượt ghi nguồn, lệnh, hash môi trường, partition và scope riêng.
-
-Kiểm ngoại tuyến khi có bản ghi fk00 và fk16 tại đường dẫn mặc định.
+Dựng ngoại tuyến bằng g++, NumPy, SciPy và Pillow trên B23. Không cần dựng lại để trình chiếu. SHA256 ảnh `e9a03dca0741441b56d94fa993de396783593c76c55782a7b191edf5f0678ba1`.
 
 ```bash
+OUT="$(mktemp -d)"
+OPENBLAS_NUM_THREADS=1 python3 -B -m demo.build_cad "$OUT/cad.png"
+cmp demo/cad.png "$OUT/cad.png"
 sha256sum -c demo/frozen.sha256 --quiet
-QT_QPA_PLATFORM=offscreen python3 -B -m unittest -v demo.test_demo demo.test_session
+sha256sum -c research/model.sha256 --quiet
+QT_QPA_PLATFORM=offscreen python3 -B -m unittest -v demo.test_demo demo.test_session demo.test_cad
 ```
+
+### Quyền và giới hạn
+
+- `scripts/demo_2d.sh --list` in các cặp start/goal gốc theo world. Replay có 48 cảnh. Model duy nhất là tailFK CP1792. Dữ liệu cảnh, seed và hình học đã ghim, chưa có contract kiểm tính hợp lệ của tọa độ mới. BASIC chỉ ghép preset không có block đã đối chiếu. Không chuyển ngầm preset có vật cản sang BASIC.
+- Trong đúng cây tiến trình Bridge PF03-R3-R1 có một lượt kiểm BASIC fk00, seed 671200000, epoch 1, guard chỉ dùng một lần. Lệnh đã dùng là `scripts/demo_2d.sh --live --case fk00 --show`. Đặt lại trong replay chỉ tua về đầu. Lượt live không tự cấp lại khi Reset, đóng hoặc lỗi. Xem bản ghi trong thư mục job tại `pf03-99b413e7f95ec03cccb8d4fbff963581/research/gazebo_lite/fk00/basic.mp4`.
+- `scripts/demo_3d.sh` là điểm vào live, bị chặn. `research/gazebo_lite/session/launch.inc` dùng ROS và ros_gz trong mạng riêng, cần giải quyết ACR Roadmap B §21.2. §21.3, §23.3 và AGENTS §7.3 vẫn giữ cổng từng phiên. Không có quyền chạy trực tiếp sau job, không có cờ mở khóa. Không dùng dữ liệu phiên trước như quyền mới.
 
 ## Bắt đầu từ checkout
 
@@ -121,4 +127,4 @@ S2R kiểm bản ghi bằng verify_record và Observer, loại đứt sequence, 
 
 Offline checks and replay run independently of the job-scoped simulation. From the repository root, verify the six frozen files with `sha256sum -c research/model.sha256` and run `python3 -B research/check_backend.py -v`. The test uses the CPU, compares 138 saved actor outputs byte for byte and checks the Direct360 encoder with synthetic inputs. No episode is started. Use the build commands above for Jazzy, host CTest and the ARM cross-compiler. The optional native build only produces shared libraries.
 
-The historical training and trace review scripts ending in .src preserve research code for inspection. They depend on historical inputs and are not standalone launchers. The Git tree includes the frozen actor and simulation source. It excludes old weights, recording streams, the original job monitor and runtime approvals. Live SIM requires the active PF03-R2 job. Manual SLAM and hardware remain disabled. The historical SIM results do not establish robustness, sim-to-real transfer or operational readiness.
+The historical training and trace review scripts ending in .src preserve research code for inspection. They depend on historical inputs and are not standalone launchers. The Git tree includes the frozen actor and simulation source. It excludes old weights, recording streams, the original job monitor and runtime approvals. RUNTIME_NOT_APPROVED. Manual SLAM and hardware remain disabled. The historical SIM results do not establish robustness, sim-to-real transfer or operational readiness.

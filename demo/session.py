@@ -13,14 +13,15 @@ import time
 
 from .data import ROOT, LITE, PPO, FROZEN, catalog, require, verify
 
-JOB = '8d2543811a81ab894483ceb20ae1dbcf'
-DIGEST = '5f3c49845301c3475602b2be1e1ea7fba5c64d1e106f333b4bc77b66607eca9d'
-BASE = Path('/home/hazan/codex-artifacts/B23/PROJECT-FINALIZATION/PF03-R2') / JOB
+JOB = '70da71a99d5d1438265d87c0f6af1fc6'
+DIGEST = '824318ed780a379ebc2ee43064b9ddc140f7856f09be5d6140af8a66931764c8'
+BASE = Path('/home/hazan/codex-artifacts/B23/PROJECT-FINALIZATION/PF03-R3-R1') / JOB
 DB = 'file:/home/hazan/ubuntu-codex-mcp/.state3/jobs.sqlite?mode=ro'
 ENTRY = ROOT/'demo/worker.py'
 MIB = 1 << 20
 RESERVE = 1073741824 + 449937408
-TARGETS = ('BASIC', 'LITE')
+# LITE cần giải quyết ACR §21.2 trước khi cấp lượt. Không tự mở lại khi Reset.
+TARGETS = ('BASIC',)
 PYTHON = ['/usr/bin/python3', '-I', '-B', '-u', str(ENTRY)]
 
 
@@ -69,7 +70,7 @@ def resources(growth=0):
 def pins():
     lock = ROOT/'demo/frozen.sha256'
     verify(lock, FROZEN)
-    files = list((ROOT/'demo').glob('*.py')) + [lock, ROOT/'demo/observer.config',
+    files = list((ROOT/'demo').glob('*.py')) + [lock, ROOT/'demo/cad.png', ROOT/'demo/observer.config',
              ROOT/'scripts/demo_2d.sh', ROOT/'scripts/demo_3d.sh', ROOT/'research/model.sha256']
     for row in lock.read_text().splitlines():
         value, name = row.split()
@@ -79,7 +80,8 @@ def pins():
 
 
 def check_record(r, target, folder, now):
-    require(target in TARGETS and r['target'] == target and r['seed'] == 671200000
+    require(target in TARGETS and r['target'] == target and r['mode'] == 'show'
+            and r['seed'] == 671200000
             and r['epoch'] == (1 if target == 'BASIC' else 501) and r['job'] == JOB
             and r['authority'] == DIGEST and r['capacity'] == 1 and r['scene'] == 'fk00'
             and r['cwd'] == str(folder) and r['issued'] <= now < r['expires']
@@ -111,6 +113,8 @@ def validate(stamp, target, role):
     require(digest(r) == stamp and r['worker'] == bridge()
             and os.readlink('/proc/self/ns/net') != r['host_net']
             and not (folder/'batch').exists(), 'Sai hash, mạng hoặc batch')
+    require(json.loads((BASE/'issued.json').read_bytes()) ==
+            dict(id=r['id'], binding=stamp, job=JOB, authority=DIGEST), 'Sai lượt của job')
     cg = isolation(r['id'])
     env = dict(os.environ)
     if role not in ('monitor', 'basic'):
@@ -158,6 +162,7 @@ def environment(folder, part, target, worker, limit):
 
 
 def one(target, mode, worker):
+    require(target in TARGETS and mode == 'show' and worker == bridge(), 'Ngoài phạm vi')
     part = 'pf03-'+secrets.token_hex(16)
     root = BASE/part
     root.mkdir(mode=0o700)
@@ -191,9 +196,10 @@ def one(target, mode, worker):
              domain=env['ROS_DOMAIN_ID'], namespace=env['ROS_NAMESPACE'],
              launch=cmd, argv=PYTHON+['monitor',target,'<sha256(binding)>'],
              stop='Mất quyền, GUI, heartbeat, tài nguyên, sai nhịp, lỗi hoặc terminal',
-             criteria='T5/hold và 4 SHA PF03' if target=='LITE' else 'Env, 100 ms, goal hoặc reset có ghi nhận')
+             criteria='T5/hold và 4 SHA PF03' if target=='LITE' else 'Env, 100 ms, T5 và goal, đóng scope')
     stamp = digest(r)
     write(folder/'binding.json', r)
+    write(BASE/'issued.json', dict(id=part, binding=stamp, job=JOB, authority=DIGEST))
     with (folder/'session.log').open('xb') as log:
         rc = sp.call(cmd+[k+'='+v for k,v in env.items()]+PYTHON+['monitor',target,stamp],
                      cwd=folder, stdout=log, stderr=sp.STDOUT)
@@ -209,14 +215,13 @@ def run(target, scene, mode):
         worker = bridge()
     except Exception as exc:
         raise PermissionError('RUNTIME_NOT_APPROVED · ngoài job B23 đã duyệt') from exc
-    require(target in TARGETS and scene == catalog()['fk00'] and mode in ('manual','show','reset')
-            and (target == 'BASIC' or mode == 'manual'), 'Chỉ preset fk00 đã đối chiếu')
+    require(target in TARGETS and scene == catalog()['fk00'] and mode == 'show',
+            'RUNTIME_NOT_APPROVED · chỉ kiểm BASIC fk00 --show trong PF03-R3-R1')
     fd = os.open(BASE, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        while one(target, mode, worker) == 'reset':
-            mode = 'show' if mode == 'reset' else 'manual'
-            worker = bridge()
+        require(not (BASE/'issued.json').exists(), 'Job đã cấp lượt')
+        require(one(target, mode, worker) == 'terminal', 'Phiên chưa đạt trạng thái cuối')
         return 0
     finally:
         os.close(fd)

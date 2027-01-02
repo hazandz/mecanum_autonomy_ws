@@ -14,23 +14,27 @@ def main():
     parser.add_argument('--root', type=Path, default=DEFAULT)
     parser.add_argument('--export', type=Path)
     parser.add_argument('--frame', type=int)
-    parser.add_argument('--full', action='store_true')
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument('--full', action='store_true')
+    view.add_argument('--follow', action='store_true', help='Phóng to và bám xe')
+    parser.add_argument('--outline', action='store_true', help='Vẽ biên va chạm 40 × 28 cm')
     parser.add_argument('--video', action='store_true')
     parser.add_argument('--list', action='store_true')
     parser.add_argument('--show', action='store_true', help='BASIC tự thao tác Start/Pause/Resume')
-    parser.add_argument('--reset-check', action='store_true', help='Kiểm Reset trước khi chạy BASIC')
+    parser.add_argument('--reset-check', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     scenes = catalog()
     if args.list:
         for scene in scenes.values():
-            print(scene.key, scene.kind, scene.seed, scene.world)
+            print(scene.key, scene.kind, scene.seed, scene.world, 'REPLAY_ORIGINAL 2D',
+                  'start', scene.start, 'goal', scene.goal)
         return 0
     require(args.case in scenes, 'Chỉ chọn fk00…fk47')
     scene = scenes[args.case]
     engine = None
     if args.view == '3d' or args.live:
         from .session import run
-        require(not (args.video or args.export or args.full or args.frame is not None)
+        require(not (args.video or args.export or args.full or args.follow or args.outline or args.frame is not None)
                 and args.root == DEFAULT and not (args.reset_check and args.show), 'Sai tùy chọn SIM')
         return run('LITE' if args.view == '3d' else 'BASIC', scene,
                    'reset' if args.reset_check else 'show' if args.show else 'manual')
@@ -47,13 +51,16 @@ def main():
         frames = replay(scene, args.root)
         index = len(frames)//2 if args.frame is None else args.frame
         require(0 <= index < len(frames), 'Mốc không có trong trace')
-        export(args.export, scene, frames, index, full=args.full, movie=args.video)
+        export(args.export, scene, frames, index, full=args.full, follow=args.follow,
+               outline=args.outline, movie=args.video)
         print('REPLAY_ORIGINAL', scene.key, len(frames), frames[index].ns, args.export)
         return 0
     require(not args.video and args.frame is None, 'Cần --export')
     from .ui import Window
     window = Window(scenes, args.case, args.root, engine)
     window.full.setChecked(args.full)
+    window.follow.setChecked(args.follow)
+    window.outline.setChecked(args.outline)
     window.show()
     return app.exec()
 

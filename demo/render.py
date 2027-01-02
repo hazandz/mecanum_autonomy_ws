@@ -4,8 +4,9 @@ from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
 import csv
 import json
 import math
+from functools import lru_cache
 from dataclasses import asdict
-from .data import ROOT, FINAL, FROZEN, INDEX, require
+from .data import ROOT, FINAL, FROZEN, INDEX, require, verify
 
 INK = '#142f46'
 MUTED = '#49637b'
@@ -18,11 +19,47 @@ LIVE = 'SIM DEMO_NEW'
 NAMES = {'open': 'Trống', 'static': 'Tĩnh', 'wide': 'Vòng tránh'}
 
 
+CAD = ROOT/'demo/cad.png'
+CAD_SHA = 'e9a03dca0741441b56d94fa993de396783593c76c55782a7b191edf5f0678ba1'
+CAD_SIDE = .44  # Cạnh khung trong suốt, tính bằng mét, tâm tại base_link.
+
+
+@lru_cache(maxsize=1)
+def sprite():
+    verify(CAD, CAD_SHA)
+    im = QImage(str(CAD))
+    require(im.width() == im.height() == 1536 and im.hasAlphaChannel(), 'Ảnh CAD lỗi')
+    return im.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+
+
+@lru_cache(maxsize=6)
+def level(size):
+    return sprite().scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+
+def vehicle(p, center, unit, yaw, outline=False):
+    """world +X sang phải, +Y lên trên, Qt có trục dọc hướng xuống."""
+    p.save()
+    p.translate(center)
+    p.rotate(-math.degrees(yaw))
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    side = CAD_SIDE*unit
+    t = p.deviceTransform()
+    pixels = side*math.hypot(t.m11(), t.m12())
+    size = next(n for n in (48, 96, 192, 384, 768, 1536) if n >= min(1536, 1.4*pixels))
+    p.drawImage(QRectF(-side/2, -side/2, side, side), level(size))
+    if outline:
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(TEAL), 1.2, Qt.DashLine))
+        p.drawRect(QRectF(-.20*unit, -.14*unit, .40*unit, .28*unit))
+    p.restore()
+
+
 def title(s):
     return f'{s.key}   {NAMES[s.kind]} · {s.kind}'
 
 
-def draw(p, width, height, s, frames, index, mode=REPLAY, full=False):
+def draw(p, width, height, s, frames, index, mode=REPLAY, full=False, follow=False, outline=False):
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
     p.fillRect(0, 0, width, height, QColor('#edf2f7'))
@@ -68,7 +105,9 @@ def draw(p, width, height, s, frames, index, mode=REPLAY, full=False):
     xs, ys = zip(*points)
     cx, cy = (max(xs)+min(xs))/2, (max(ys)+min(ys))/2
     unit = min(596/(max(xs)-min(xs)+1.65), 526/(max(ys)-min(ys)+1.65))
-    if full:
+    if follow:
+        cx, cy, unit = *f.pose[:2], 595
+    elif full:
         cx, cy, unit = 0, 0, 61
 
     def xy(x, y):
@@ -100,30 +139,22 @@ def draw(p, width, height, s, frames, index, mode=REPLAY, full=False):
     p.drawEllipse(trail[0], 5, 5)
     pen(BLUE, 1.6, True)
     p.drawEllipse(center, .35*unit, .35*unit)
-    p.save()
-    p.translate(center)
-    p.rotate(-math.degrees(yaw))
-    pen(INK, 2)
-    p.setBrush(QColor('#d2e2ff'))
-    p.drawRoundedRect(QRectF(-.20*unit, -.14*unit, .40*unit, .28*unit), 3, 3)
-    pen(BLUE, 3)
-    line(-.10*unit, 0, .16*unit, 0)
-    for sign in (-1, 1):
-        line(.09*unit, sign*.06*unit, .16*unit, 0)
-    p.restore()
+    vehicle(p, center, unit, yaw, outline)
     goal = xy(*s.goal)
+    if follow and not view.contains(goal):
+        label(328, 83, 'Đích ngoài khung', 14, ORANGE, True)
     pen(ORANGE, 2)
     p.drawEllipse(goal, .05*unit, .05*unit)
     for sign in (-1, 1):
         p.drawLine(goal+QPointF(-6, sign*6), goal+QPointF(6, -sign*6))
-    length = .5 if unit > 100 else 1
+    length = .2 if follow else (.5 if unit > 100 else 1)
     pen(INK, 2)
     line(50, 558, 50+unit*length, 558)
     label(50, 548, f'{length:g} m', 14, INK, True)
     p.restore()
     label(30, 607, '●  Quỹ đạo', 14, TEAL, True)
     label(162, 607, '×  Đích  5 cm', 14, ORANGE, True)
-    label(323, 607, 'Thân  40 × 28 cm', 14, INK, True)
+    label(296, 607, 'Biên 40 × 28 cm' if outline else 'CAD · nhìn từ trên', 14, TEAL if outline else INK, True)
     label(625, 607, f'LiDAR  {sum(v is not None for v in f.rays)}/360', 14, BLUE, True, True)
     label(30, 631, 'Vòng nét đứt  0,35 m  ·  tham chiếu clearance 2D, không bảo đảm an toàn', 14, MUTED)
 
@@ -178,27 +209,28 @@ def draw(p, width, height, s, frames, index, mode=REPLAY, full=False):
     p.restore()
 
 
-def image(scene, frames, index, mode=REPLAY, full=False):
-    out = QImage(1120, 656, QImage.Format_RGB32)
+def image(scene, frames, index, mode=REPLAY, full=False, follow=False, outline=False):
+    out = QImage(2240, 1312, QImage.Format_RGB32)
     p = QPainter(out)
     try:
-        draw(p, out.width(), out.height(), scene, frames, index, mode, full)
+        draw(p, out.width(), out.height(), scene, frames, index, mode, full, follow, outline)
     finally:
         p.end()
     return out
 
 
-def video(folder, scene, frames, full):
+def video(folder, scene, frames, full, follow, outline):
     import cv2
     import numpy as np
+    cv2.setNumThreads(1)
     path = folder/'replay.mp4'
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), 10, (1120, 656))
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), 10, (2240, 1312))
     try:
         require(writer.isOpened(), 'Không có encoder mp4v')
         for i in range(len(frames)):
-            im = image(scene, frames, i, REPLAY, full)
+            im = image(scene, frames, i, REPLAY, full, follow, outline)
             buf = im.constBits().asstring(im.sizeInBytes())
-            writer.write(cv2.cvtColor(np.frombuffer(buf, 'u1').reshape(656, 1120, 4),
+            writer.write(cv2.cvtColor(np.frombuffer(buf, 'u1').reshape(im.height(), im.width(), 4),
                                       cv2.COLOR_BGRA2BGR))
     finally:
         writer.release()
@@ -210,7 +242,7 @@ def video(folder, scene, frames, full):
         check.release()
 
 
-def export(folder, scene, frames, index, mode=REPLAY, full=False, movie=False):
+def export(folder, scene, frames, index, mode=REPLAY, full=False, follow=False, outline=False, *, movie=False):
     require(not movie or mode == REPLAY, 'Chỉ video phát lại')
     folder.mkdir(parents=True, exist_ok=False)
     identity = asdict(scene)
@@ -224,7 +256,8 @@ def export(folder, scene, frames, index, mode=REPLAY, full=False, movie=False):
                 traces=INDEX if mode == REPLAY else None,
                 model='tailFK', pins=(ROOT/'research/model.sha256').read_text().splitlines(),
                 pose='world', twist='base_link', period_ns=100000000,
-                missing='ô trống', view='8 m' if full else 'cận cảnh')
+                cad_sha256=CAD_SHA, cad_side_m=CAD_SIDE, collision_outline=outline,
+                missing='ô trống', view='bám xe' if follow else ('8 m' if full else 'cận cảnh'))
     (folder/'source.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2)+'\n')
     with (folder/'data.csv').open('x', newline='') as file:
         w = csv.writer(file)
@@ -234,6 +267,6 @@ def export(folder, scene, frames, index, mode=REPLAY, full=False, movie=False):
                         *(a.measured or ('',)*3), a.issued_ns, *(a.issued or ('',)*3),
                         a.state, a.reward])
     for name, i in [('snapshot', index), ('plots', len(frames)-1)]:
-        require(image(scene, frames, i, mode, full).save(str(folder/(name+'.png'))), 'Lỗi PNG')
+        require(image(scene, frames, i, mode, full, follow, outline).save(str(folder/(name+'.png'))), 'Lỗi PNG')
     if movie:
-        video(folder, scene, frames, full)
+        video(folder, scene, frames, full, follow, outline)

@@ -6,7 +6,7 @@ from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QPainter
 from .control import Player
 from .data import replay
-from .render import REPLAY, LIVE, draw, export, title
+from .render import REPLAY, LIVE, draw, export, title, sprite
 
 STYLE = """
 QWidget {background:#edf2f7; color:#142f46; font:15px 'DejaVu Sans'}
@@ -25,6 +25,7 @@ QSlider::handle:horizontal {width:16px; margin:-5px 0; border-radius:8px; backgr
 class Canvas(W.QWidget):
     def __init__(self):
         super().__init__()
+        sprite()
         self.content = None
         self.setMinimumSize(840, 492)
         self.setAccessibleName('Bản đồ, vận tốc và thời gian mô phỏng')
@@ -67,7 +68,14 @@ class Window(W.QWidget):
         model.addItem('tailFK  ·  CP1792')
         header.addWidget(model)
         self.full = W.QCheckBox('Toàn cảnh')
-        header.addWidget(self.full)
+        self.follow = W.QCheckBox('Bám xe')
+        self.outline = W.QCheckBox('Biên va chạm')
+        for check in (self.full, self.follow, self.outline):
+            header.addWidget(check)
+        self.full.toggled.connect(lambda on: on and self.follow.setChecked(False))
+        self.follow.toggled.connect(lambda on: on and self.full.setChecked(False))
+        self.follow.toggled.connect(self.refresh)
+        self.outline.toggled.connect(self.refresh)
         self.canvas = Canvas()
         layout.addWidget(self.canvas, 1)
         self.slider = W.QSlider(Qt.Horizontal)
@@ -137,7 +145,8 @@ class Window(W.QWidget):
             self.slider.setValue(player.index)
             self.slider.blockSignals(False)
             self.canvas.content = (self.scene, player.frames, player.index,
-                                   self.mode, self.full.isChecked())
+                                   self.mode, self.full.isChecked(),
+                                   self.follow.isChecked(), self.outline.isChecked())
             self.canvas.update()
 
     def seek(self, index):
