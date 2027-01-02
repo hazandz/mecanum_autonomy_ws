@@ -5,7 +5,7 @@ from PyQt5 import QtWidgets as W
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QPainter
 from .control import Player
-from .data import Stream, replay
+from .data import replay
 from .render import REPLAY, LIVE, draw, export, title
 
 STYLE = """
@@ -176,40 +176,3 @@ class Window(W.QWidget):
     def closeEvent(self, event):
         self.timer.stop()
         super().closeEvent(event)
-
-
-def observe(scene, session, gui, file):
-    """Cửa sổ phụ chỉ đọc qua kênh sự kiện riêng, không đụng lifecycle runner."""
-    from .backend import available, check_isolation
-    app = W.QApplication.instance() or W.QApplication([])
-    view = Canvas()
-    view.setWindowTitle('SIM DEMO_NEW   /   Gazebo LITE   /   Chỉ xem')
-    view.show()
-    stream = Stream(scene)
-    timer = QTimer(view)
-    frames = ()
-    result = 1
-
-    def poll():
-        nonlocal frames, result
-        try:
-            check_isolation(scene, session)
-            if gui.poll() is not None or session.stale:
-                raise RuntimeError('Mất GUI hoặc dữ liệu')
-            for event in available(file):
-                frame = stream.add(event)
-                if frame:
-                    frames = (*frames[-1230:], frame)
-                    view.content = (scene, frames, len(frames)-1, LIVE+' 3D', False)
-                    view.update()
-                if event['kind'] == 'outcome':
-                    result = 0
-                    app.quit()
-        except Exception as exc:
-            print('INVALID', exc)
-            app.quit()
-    timer.timeout.connect(poll)
-    timer.start(50)
-    app.exec()
-    timer.stop()
-    return result

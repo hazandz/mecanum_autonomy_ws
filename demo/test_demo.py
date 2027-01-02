@@ -143,14 +143,13 @@ class Demo(unittest.TestCase):
 
     def test_no_runtime(self):
         for args in (['2d', '--live'], ['3d']):
-            with patch.object(sys, 'argv', ['demo', *args]), patch('subprocess.Popen') as popen:
+            with patch.object(sys, 'argv', ['demo', *args]), patch('subprocess.Popen') as popen, patch('demo.session.bridge', side_effect=PermissionError):
                 with self.assertRaisesRegex(PermissionError, 'RUNTIME_NOT_APPROVED'):
                     main.main()
                 popen.assert_not_called()
         tree = ast.parse((LITE/'session/live.py').read_text())
         self.assertIsInstance(tree.body[0], ast.Raise)
-        for fn in (backend.basic, backend.attach):
-            self.assertEqual(fn.__code__.co_names[0], 'locked')
+        self.assertFalse(hasattr(backend, 'locked'))
 
     def test_gui(self):
         backend.check_view()

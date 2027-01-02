@@ -215,10 +215,12 @@ def export(folder, scene, frames, index, mode=REPLAY, full=False, movie=False):
     folder.mkdir(parents=True, exist_ok=False)
     identity = asdict(scene)
     if mode != REPLAY:
+        identity['epoch'] = frames[0].epoch
+        identity.pop('world')
         for key in ('ticks', 'trajectory', 'samples'):
             identity.pop(key)
     meta = dict(mode=mode, scene=identity, frame=index, ns=frames[index].ns,
-                source=FINAL if mode == REPLAY else 'BASIC', frozen=FROZEN,
+                source=FINAL if mode == REPLAY else ('BASIC' if mode.endswith('2D') else 'Gazebo LITE'), frozen=FROZEN,
                 traces=INDEX if mode == REPLAY else None,
                 model='tailFK', pins=(ROOT/'research/model.sha256').read_text().splitlines(),
                 pose='world', twist='base_link', period_ns=100000000,

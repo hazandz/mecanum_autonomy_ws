@@ -1,4 +1,4 @@
-"""Điểm vào ngoại tuyến. Không có cờ mở khóa live."""
+"""Phát lại độc lập hoặc chuyển sang giám sát phiên SIM."""
 import argparse
 from pathlib import Path
 import os
@@ -7,16 +7,18 @@ from .data import DEFAULT, catalog, replay, require
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Mecanum · FINAL48 ngoại tuyến')
+    parser = argparse.ArgumentParser(description='Mecanum · FINAL48 và SIM')
     parser.add_argument('view', choices=['2d', '3d'])
     parser.add_argument('--case', default='fk00')
-    parser.add_argument('--live', action='store_true', help='Yêu cầu phiên mới (bị khóa)')
+    parser.add_argument('--live', action='store_true', help='Yêu cầu BASIC trong job đã duyệt')
     parser.add_argument('--root', type=Path, default=DEFAULT)
     parser.add_argument('--export', type=Path)
     parser.add_argument('--frame', type=int)
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--video', action='store_true')
     parser.add_argument('--list', action='store_true')
+    parser.add_argument('--show', action='store_true', help='BASIC tự thao tác Start/Pause/Resume')
+    parser.add_argument('--reset-check', action='store_true', help='Kiểm Reset trước khi chạy BASIC')
     args = parser.parse_args()
     scenes = catalog()
     if args.list:
@@ -26,14 +28,13 @@ def main():
     require(args.case in scenes, 'Chỉ chọn fk00…fk47')
     scene = scenes[args.case]
     engine = None
-    if args.view == '3d':
-        from .backend import attach, check_view
-        check_view()
-        print(scene.key, scene.kind, scene.world, 'tailFK · GUI_UNVERIFIED')
-        return attach(scene)
-    if args.live:
-        from .backend import basic
-        engine = basic(scene)
+    if args.view == '3d' or args.live:
+        from .session import run
+        require(not (args.video or args.export or args.full or args.frame is not None)
+                and args.root == DEFAULT and not (args.reset_check and args.show), 'Sai tùy chọn SIM')
+        return run('LITE' if args.view == '3d' else 'BASIC', scene,
+                   'reset' if args.reset_check else 'show' if args.show else 'manual')
+    require(not (args.reset_check or args.show), 'Cần --live')
     if args.export:
         os.environ['QT_QPA_PLATFORM'] = 'offscreen'
     require(os.getenv('DISPLAY') or os.getenv('WAYLAND_DISPLAY') or args.export,

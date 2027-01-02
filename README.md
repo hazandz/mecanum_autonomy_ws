@@ -1,6 +1,6 @@
-# Mecanum Nav2 DRL · PF-03
+# Mecanum Nav2 DRL · PF03-R2
 
-**Chỉ kiểm thử ngoại tuyến · SIM research only · No hardware launch.** Bản nguồn này tách hệ thống chính thức khỏi Python 2D, Gazebo LITE và chẩn đoán S2R. PF-03 bổ sung giao diện phát lại. Không có quyền chạy ROS, Gazebo, training, HIL hay robot thật từ bản bàn giao này.
+**Demo nghiên cứu trên B23.** Phát lại độc lập và hai phiên SIM có giám sát. Không khởi động robot thật.
 
 ## Xem demo trên B23
 
@@ -34,19 +34,25 @@ unzip -n "$Z" results/FINAL48/fk32/{trajectory.csv.zst,samples.jsonl.zst} -d "$D
 scripts/demo_2d.sh --root "$D/results/FINAL48" --case fk32
 ```
 
-### SIM DEMO_NEW bị khóa
+### Chạy SIM DEMO_NEW trong job PF03-R2
 
-`scripts/demo_3d.sh --list` liệt kê ID, seed và world. Điểm vào 3D `scripts/demo_3d.sh --case fk00` và yêu cầu BASIC `scripts/demo_2d.sh --live --case fk00` dừng với RUNTIME_NOT_APPROVED trước import runtime. Không có cờ mở khóa. Không hỗ trợ replay 3D. Dùng giao diện 2D cho bản ghi.
+Từ gốc checkout trên desktop B23, chạy từng lệnh riêng. Chỉ có một phiên tại một thời điểm.
 
-- BASIC chuẩn bị ghép đúng Env của training/core.py.src với Fixture nhánh C, reward arm B và adapter.target của tailFK. Qt tuần tự hóa yêu cầu giữa các bước. Pause không phát zero. Reset đóng lượt live, không cấp lượt mới. Dừng theo kết quả của Env, không chạy probe hậu kiểm của panel.
-- LITE dùng runner PF-02, world, model.urdf, bảy mesh và actor qua pipe. Cấu hình [observer](demo/observer.config) dùng gz-gui 8, OGRE2, MinimalScene, TransportSceneManager và InteractiveViewControl. Cửa sổ chỉ số riêng đọc samples.jsonl, không gửi yêu cầu điều khiển. Chưa xác minh thực tế việc nạp mesh, camera, chặn phím, cô lập transport hoặc teardown. Không mở GUI độc lập bằng cấu hình này.
-- Cần Owner duyệt riêng từng target, phê duyệt Bridge đúng job và digest, runner/monitor đã review, hash, partition và ROS SIM cô lập, guard capacity-one, tiêu chí so sánh và dừng. PF-02 còn khóa live.py và close.inc gắn tiền tố partition cũ. Cần xử lý binding và kiểm lại hash trong phạm vi riêng trước khi chạy. Không tái dùng phiên lịch sử.
+```bash
+scripts/demo_2d.sh --live --case fk00
+scripts/demo_3d.sh --case fk00
+```
+
+- **BASIC** dùng `blind.json` dòng dữ liệu số 0, seed 671200000, epoch cục bộ 1. Nhấn **Bắt đầu**, **Tạm dừng**, **Tiếp tục**. **Đặt lại** đóng phiên và mở một lượt mới ở trạng thái chờ với guard mới. Tốc độ chỉ đổi khoảng chờ giữa hai lần vẽ. Đóng cửa sổ để kết thúc sớm. Thêm `--show` để tự thao tác hoặc `--reset-check` để kiểm cả luồng đặt lại. Mỗi bước Env gồm 10 tick 10 ms. FK là phép đo của Env. Lệnh hiển thị lấy từ limiter và receipt cùng phiên, kể cả trạng thái nghỉ khởi tạo. Đây là nhánh C, reward B của BASIC, không áp trần LITE cho BASIC.
+- **Gazebo LITE** tự chạy fk00 epoch 501. Chờ kiểm tra tài nguyên, biên dịch riêng và mở hai cửa sổ. Xem robot bằng camera chuột, xem đích, quỹ đạo, FK và lệnh trên cửa sổ dữ liệu. Không điều khiển bằng phím. Đóng sớm làm lượt không hợp lệ. Client chỉ dùng MinimalScene, TransportSceneManager và InteractiveViewControl, bổ sung ánh sáng và tông xám cục bộ cho vật liệu tối. Server giữ nguyên hình học, cảm biến và vật lý. Clock bao gồm 1,2 s khởi tạo. Kiểm từng tick và hai receipt zero trước khi xác nhận đóng.
+- Cả hai dùng tailFK CP1792, chỉ nhận preset fk00 đã kiểm tra. `--list` hiển thị danh mục lịch sử. Không nhập start/goal tùy ý. Console in đường dẫn thư mục bằng chứng của từng lượt. Xem `basic.mp4` hoặc `gazebo.mp4`, PNG, `display/data.csv`, `display/source.json`, `binding.json`, `consumed.json`, `exit.json`. Video lấy mẫu theo nhịp SIM, không phản ánh tốc độ đồng hồ máy. Dùng `capture.csv` để xem mốc chụp LITE, có thể trễ do dựng hình.
+- Chỉ nhận cây tiến trình đúng job Bridge B23 đang chạy với ID và digest đã ghim. Ngoài phạm vi đó, trả `RUNTIME_NOT_APPROVED` trước khi nạp backend. Quyền của job hết khi job kết thúc. Sau đó vẫn xem được MP4 cục bộ và REPLAY_ORIGINAL. Không có cờ mở khóa. Yêu cầu X11/Xwayland cục bộ, systemd người dùng, bwrap, OpenCV và nguồn FINAL48 đã xác thực trên laptop. Mạng riêng chỉ có loopback. Mỗi lượt ghi nguồn, lệnh, hash môi trường, partition và scope riêng.
 
 Kiểm ngoại tuyến khi có bản ghi fk00 và fk16 tại đường dẫn mặc định.
 
 ```bash
 sha256sum -c demo/frozen.sha256 --quiet
-QT_QPA_PLATFORM=offscreen python3 -B -m unittest -v demo.test_demo
+QT_QPA_PLATFORM=offscreen python3 -B -m unittest -v demo.test_demo demo.test_session
 ```
 
 ## Bắt đầu từ checkout
@@ -67,7 +73,7 @@ python3 -B research/check_backend.py -v
 `python3 -B research/check_backend.py Backend.test_lite_sources Backend.test_control Backend.test_actor_pipe` kiểm nguồn phiên, 48 cấu hình, động học, ABI B, giới hạn và ống dữ liệu actor. Build bảy thư viện bằng `bash research/gazebo_lite/native/build.sh "$OUT/plugins"` sau khi đặt OUT như bên dưới. Cần Jazzy, gz-sim8 8.11.0, gz-plugin2, gz-common5, gz-transport13, gz-msgs10, gz-rendering8-ogre2, OGRE-Next, VTK 9.1, pkg-config và g++.
 
 - Điểm đọc của PF-03 là research/gazebo_lite/cases.json. Mỗi id fk00…fk47 liên kết seed, case (cảnh, epoch, start, goal, hộp), bias và tệp trong worlds. session chứa model.urdf dùng bảy mesh của ROBOT_URDF_final_description, template launch.inc, control.inc, quan sát, nhận lệnh, chấm và đóng phiên. Dữ liệu theo phiên được biểu diễn trong cases.json thay vì giữ 48 thư mục chạy. SDF giữ tiền tố gz: của nguồn.
-- live.py bị khóa trước mọi import runtime. Một phiên sau này cần cấp quyền riêng, cô lập GZ_PARTITION và ROS, binding model, plugin, seed.json, boxes.sdf, case.json, bias.json, monitor, guard và teardown riêng. Không có guard hoặc lệnh cấp quyền trong candidate. Đây là wp06_scan_probe_world / Direct360, không dùng launcher tugbot_depot. Gazebo Transport nội bộ dùng /cmd_vel trong partition, runner kiểm không có endpoint ROS trên topic này.
+- `research/gazebo_lite/session/live.py` vẫn khóa chạy trực tiếp. `demo/lite.py` đối chiếu SOURCE_MAP, run.lock và fresh.lock, dùng monitor, runner và model gốc với bản riêng cho định danh và observer. Xem `controlled.diff` ở từng lượt. Chỉ có một server wp06_scan_probe_world. Gazebo Transport dùng /cmd_vel trong partition riêng. Runner kiểm không có endpoint ROS trên topic này.
 - Chỉ có một actor. `panel/actor.py tailFK` là giao thức pipe cho fixture, trả OK lúc sẵn sàng, nhận đúng 324 byte float32 little-endian rồi trả 36 byte gồm mean, action đã clip, đích Q23 int32. Không đưa GT vào pipe. Kiểm chứng bằng test_actor_pipe, không truyền lệnh ra robot.
 
 ### Model và hợp đồng
@@ -113,6 +119,6 @@ S2R kiểm bản ghi bằng verify_record và Observer, loại đứt sequence, 
 
 ## English quick start
 
-This candidate is for offline development. From the repository root, verify the six frozen files with `sha256sum -c research/model.sha256` and run `python3 -B research/check_backend.py -v`. The test uses the CPU, compares 138 saved actor outputs byte for byte and checks the Direct360 encoder with synthetic inputs. No episode is started. Use the build commands above for Jazzy, host CTest and the ARM cross-compiler. The optional native build only produces shared libraries.
+Offline checks and replay run independently of the job-scoped simulation. From the repository root, verify the six frozen files with `sha256sum -c research/model.sha256` and run `python3 -B research/check_backend.py -v`. The test uses the CPU, compares 138 saved actor outputs byte for byte and checks the Direct360 encoder with synthetic inputs. No episode is started. Use the build commands above for Jazzy, host CTest and the ARM cross-compiler. The optional native build only produces shared libraries.
 
-The historical training and trace review scripts ending in .src preserve research code for inspection. They depend on historical inputs and are not standalone launchers. The Git tree includes the frozen actor and simulation source. It excludes old weights, recording streams, the original job monitor and runtime approvals. Manual SLAM, hardware and live LITE launch remain disabled. The historical SIM results do not establish robustness, sim-to-real transfer or operational readiness.
+The historical training and trace review scripts ending in .src preserve research code for inspection. They depend on historical inputs and are not standalone launchers. The Git tree includes the frozen actor and simulation source. It excludes old weights, recording streams, the original job monitor and runtime approvals. Live SIM requires the active PF03-R2 job. Manual SLAM and hardware remain disabled. The historical SIM results do not establish robustness, sim-to-real transfer or operational readiness.
