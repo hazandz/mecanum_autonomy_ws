@@ -1,6 +1,53 @@
-# Mecanum Nav2 DRL · PF-02
+# Mecanum Nav2 DRL · PF-03
 
-**Chỉ kiểm thử ngoại tuyến · SIM research only · No hardware launch.** Bản nguồn này tách hệ thống chính thức khỏi Python 2D, Gazebo LITE và chẩn đoán S2R. PF-03 mới phụ trách UI. Không có quyền chạy ROS, Gazebo, training, HIL hay robot thật từ bản bàn giao này.
+**Chỉ kiểm thử ngoại tuyến · SIM research only · No hardware launch.** Bản nguồn này tách hệ thống chính thức khỏi Python 2D, Gazebo LITE và chẩn đoán S2R. PF-03 bổ sung giao diện phát lại. Không có quyền chạy ROS, Gazebo, training, HIL hay robot thật từ bản bàn giao này.
+
+## Xem demo trên B23
+
+Dùng Bash từ gốc checkout, Python 3.12, PyQt5 5.15 và zstd có sẵn. Mở cửa sổ trên desktop bằng một lệnh.
+
+```bash
+scripts/demo_2d.sh --case fk32
+```
+
+**REPLAY_ORIGINAL** phát lại bản ghi Gazebo LITE FINAL48 trên mặt phẳng. Không nạp actor, chạy vật lý hay phát lệnh. Chọn cảnh rồi nhấn **Bắt đầu**. **Tạm dừng** cho phép tua và lưu ảnh. **Tiếp tục** phát từ mốc hiện tại. **Đặt lại** quay về đầu. Tốc độ 0,25× đến 4× chỉ đổi nhịp hiển thị, có thể chậm trên máy bận. **Toàn cảnh** mở rộng tới phòng 8 × 8 m. Dùng Tab và Space để điều khiển bằng bàn phím.
+
+- Chọn fk00…fk47. Cảnh trống từ fk00, tĩnh từ fk16, vòng tránh rộng từ fk32. Giữ tên gốc open/static/wide của blind.json và scenes.csv. Trường đầu của case trong cases.json là nhãn runner open cho cả 48 cảnh. Giao diện đối chiếu ID, epoch, seed, hộp, bias, start và goal gốc. Không có ID bypass riêng. Từ chối đổi pose hoặc frame vì chưa có contract cho ca mới.
+- Vùng trái hiển thị pose world từ dữ liệu chấm, thân 0,40 × 0,28 m, đích bán kính 5 cm, đường đã đi và tia Direct360 tại lidar_frame lệch −0,031765 m theo x thân. Tia thiếu/ngoài miền không được vẽ hoặc tính là vùng trống. Vòng 0,35 m lấy từ sensor.assemble của BASIC để tham chiếu hình học, không phải giới hạn dừng của LITE hoặc robot thật.
+- Bên phải có thời gian SIM gốc, bước hiển thị từ 0, khoảng cách, FK đo và lệnh trước đã phát (vx, vy, wz trong base_link). Xanh lam là FK tại obs, cam nét đứt là cmd.u tại obs.issued. Trường trống hiện dấu gạch. Mốc cuối dùng fk và outcome, không có observation mới. Không dùng zero shutdown thế chỗ. Reward không có trong luồng này. Đồ thị và CSV dùng mẫu 100 ms, không chứa mọi tick vật lý. Chỉ hiển thị kết quả T5 và giữ theo bản ghi.
+- Chỉ có tailFK CP1792. Kiểm hash trước khi mở. Nếu INVALID, kiểm tra đường dẫn, tệp gốc và thông báo lỗi. Không tự lấp dữ liệu hoặc chạy lại. CSV chứa vận tốc m/s và rad/s, thời gian ns. Nút xuất tạo thư mục mới gồm snapshot.png, plots.png cuối trace, data.csv và source.json. Giữ video ở máy cục bộ.
+
+Xuất ngoại tuyến không cần màn hình. Đích phải chưa tồn tại. Thêm `--video` khi OpenCV có encoder mp4v để lưu replay.mp4 10 hình/s. Dùng `--full` để xem toàn phòng.
+
+```bash
+scripts/demo_2d.sh --case fk16 --frame 205 --export "$HOME/pf03-fk16"
+```
+
+### Khôi phục bản ghi
+
+Mặc định đọc `~/codex-artifacts/B23/LITE-3D-EVAL/b2edc5a85bd275c9063baeecced31425/<id>/`. Trace nằm ngoài Git. Nếu chỉ có ZIP, kiểm SHA256 của TAILFK48.zip là `0e236676d231f45e032e82aaa855d9232f715f35b397a73c4ace8a27c0697243` theo PACKAGE_INDEX.json trước khi lấy đúng hai member. Ví dụ với fk32 trong thư mục mới, script tự kiểm SHA256 theo [chỉ mục](demo/traces.csv) trước khi giải nén luồng zstd. Có thể thay fk32 bằng đúng một ID khác ở cả ba vị trí.
+
+```bash
+Z="$HOME/codex-artifacts/B23/TAILFK48-FINAL-DELIVERY/b920350afe0ceca16a5fb5c80f71bfc7/TAILFK48.zip"
+D="$(mktemp -d)"
+unzip -n "$Z" results/FINAL48/fk32/{trajectory.csv.zst,samples.jsonl.zst} -d "$D"
+scripts/demo_2d.sh --root "$D/results/FINAL48" --case fk32
+```
+
+### SIM DEMO_NEW bị khóa
+
+`scripts/demo_3d.sh --list` liệt kê ID, seed và world. Điểm vào 3D `scripts/demo_3d.sh --case fk00` và yêu cầu BASIC `scripts/demo_2d.sh --live --case fk00` dừng với RUNTIME_NOT_APPROVED trước import runtime. Không có cờ mở khóa. Không hỗ trợ replay 3D. Dùng giao diện 2D cho bản ghi.
+
+- BASIC chuẩn bị ghép đúng Env của training/core.py.src với Fixture nhánh C, reward arm B và adapter.target của tailFK. Qt tuần tự hóa yêu cầu giữa các bước. Pause không phát zero. Reset đóng lượt live, không cấp lượt mới. Dừng theo kết quả của Env, không chạy probe hậu kiểm của panel.
+- LITE dùng runner PF-02, world, model.urdf, bảy mesh và actor qua pipe. Cấu hình [observer](demo/observer.config) dùng gz-gui 8, OGRE2, MinimalScene, TransportSceneManager và InteractiveViewControl. Cửa sổ chỉ số riêng đọc samples.jsonl, không gửi yêu cầu điều khiển. Chưa xác minh thực tế việc nạp mesh, camera, chặn phím, cô lập transport hoặc teardown. Không mở GUI độc lập bằng cấu hình này.
+- Cần Owner duyệt riêng từng target, phê duyệt Bridge đúng job và digest, runner/monitor đã review, hash, partition và ROS SIM cô lập, guard capacity-one, tiêu chí so sánh và dừng. PF-02 còn khóa live.py và close.inc gắn tiền tố partition cũ. Cần xử lý binding và kiểm lại hash trong phạm vi riêng trước khi chạy. Không tái dùng phiên lịch sử.
+
+Kiểm ngoại tuyến khi có bản ghi fk00 và fk16 tại đường dẫn mặc định.
+
+```bash
+sha256sum -c demo/frozen.sha256 --quiet
+QT_QPA_PLATFORM=offscreen python3 -B -m unittest -v demo.test_demo
+```
 
 ## Bắt đầu từ checkout
 

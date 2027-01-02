@@ -1,0 +1,64 @@
+"""Điểm vào ngoại tuyến. Không có cờ mở khóa live."""
+import argparse
+from pathlib import Path
+import os
+import sys
+from .data import DEFAULT, catalog, replay, require
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Mecanum · FINAL48 ngoại tuyến')
+    parser.add_argument('view', choices=['2d', '3d'])
+    parser.add_argument('--case', default='fk00')
+    parser.add_argument('--live', action='store_true', help='Yêu cầu phiên mới (bị khóa)')
+    parser.add_argument('--root', type=Path, default=DEFAULT)
+    parser.add_argument('--export', type=Path)
+    parser.add_argument('--frame', type=int)
+    parser.add_argument('--full', action='store_true')
+    parser.add_argument('--video', action='store_true')
+    parser.add_argument('--list', action='store_true')
+    args = parser.parse_args()
+    scenes = catalog()
+    if args.list:
+        for scene in scenes.values():
+            print(scene.key, scene.kind, scene.seed, scene.world)
+        return 0
+    require(args.case in scenes, 'Chỉ chọn fk00…fk47')
+    scene = scenes[args.case]
+    engine = None
+    if args.view == '3d':
+        from .backend import attach, check_view
+        check_view()
+        print(scene.key, scene.kind, scene.world, 'tailFK · GUI_UNVERIFIED')
+        return attach(scene)
+    if args.live:
+        from .backend import basic
+        engine = basic(scene)
+    if args.export:
+        os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+    require(os.getenv('DISPLAY') or os.getenv('WAYLAND_DISPLAY') or args.export,
+            'Cần màn hình Qt hoặc --export cho replay')
+    from PyQt5.QtWidgets import QApplication
+    app = QApplication([])
+    if args.export:
+        require(not engine, 'Chỉ xuất replay')
+        from .render import export
+        frames = replay(scene, args.root)
+        index = len(frames)//2 if args.frame is None else args.frame
+        require(0 <= index < len(frames), 'Mốc không có trong trace')
+        export(args.export, scene, frames, index, full=args.full, movie=args.video)
+        print('REPLAY_ORIGINAL', scene.key, len(frames), frames[index].ns, args.export)
+        return 0
+    require(not args.video and args.frame is None, 'Cần --export')
+    from .ui import Window
+    window = Window(scenes, args.case, args.root, engine)
+    window.full.setChecked(args.full)
+    window.show()
+    return app.exec()
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        sys.exit(f'Không thể tiếp tục · {exc}')
