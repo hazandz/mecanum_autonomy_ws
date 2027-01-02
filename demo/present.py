@@ -5,7 +5,10 @@ from pathlib import Path
 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    if len(sys.argv)==3 and sys.argv[1]=='worker':
+    if sys.argv[1:]==['issuer']:
+        from demo.issuer import main
+        main()
+    elif len(sys.argv)==3 and sys.argv[1]=='worker':
         from demo.episode import run
         run(sys.argv[2])
     else:

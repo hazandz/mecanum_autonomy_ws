@@ -2,32 +2,32 @@
 
 ## Trực tiếp PPO · ứng viên chờ kích hoạt
 
-Chỉ mở từ desktop cục bộ của laptop B23 tại gốc worktree R6. Khi quyền còn khóa, **Bắt đầu** sẽ bị từ chối. Hai lệnh phát lại ở phần sau vẫn dùng được.
+Chỉ mở từ desktop cục bộ của laptop B23 tại /opt/pf03-r1/root/app sau khi cài đặt và kích hoạt riêng. Khi quyền còn khóa, **Bắt đầu** sẽ bị từ chối. Hai lệnh phát lại ở phần sau vẫn dùng được.
 
 | Môi trường | Lệnh |
 | --- | --- |
 | BASIC Python 2D | `./scripts/live_2d.sh` |
 | Gazebo Harmonic 3D | `./scripts/live_3d.sh` |
 
-Thêm `--help` để xem trợ giúp. Không cần nhập mã phiên. Dùng terminal desktop sạch có X11, user systemd và bubblewrap. Launcher dùng `/usr/bin/python3 -I -B -u` 3.12.3, Qt 5.15, NumPy 1.26, SciPy 1.11 và OpenCV 4.6. Riêng backend dùng Torch 2.13 CPU và Gymnasium 1.3 tại site người dùng Python 3.12. Cấu hình 3D nạp Jazzy có sẵn tại `/opt/ros/jazzy`, gz-sim 8.11 và gz-gui 8.4. Không cần source ROS trong terminal. Đường dẫn và hash binary nằm trong `demo/presentation.sha256`. Thiếu phụ thuộc hoặc sai pin thì dừng và kiểm tra đường dẫn. Không thay file khóa để ép chạy.
+Thêm `--help` để xem trợ giúp. Phiên cần logind đồ họa cục bộ và dịch vụ issuer do quản trị viên cài bằng UID riêng. Mỗi lần Bắt đầu sẽ kiểm lại GitHub và ảnh chỉ đọc, có thể mất thời gian. Không chạy từ bản sao tự sửa. Ảnh phải có Torch và Gymnasium đã ghim, Python 3.12, Jazzy, gz-sim 8.11, gz-gui 8.4 và Xvfb. Không nạp site người dùng. Chưa có ảnh đã kiểm toán hay quyền chạy.
 
 1. Chọn **fk00** phòng trống, **fk16** hộp tĩnh hoặc **fk44** vòng tránh. Từng cảnh dùng seed, góc, độ lệch, điểm đầu và đích cố định. Xem **Chi tiết** để kiểm tọa độ theo mét trong world và góc radian. Không có nhập tọa độ tự do.
-2. Nhấn **Bắt đầu**. Bản đồ luôn hiển thị đủ phòng. Trong 3D, cửa sổ chính là gz-gui, cửa sổ Qt phụ hiển thị số đo và điều khiển. Tím là đầu, đỏ là đích, xanh lá là đường đã đi, xanh lam là tia hợp lệ. Vòng đánh dấu trong Gazebo có bán kính 12 cm để dễ nhìn. Ngưỡng chấm T5 vẫn là 50 mm.
+2. Nhấn **Bắt đầu**. Bản đồ luôn hiển thị đủ phòng. Trong 3D, cửa sổ chính hiển thị điểm ảnh RGBA 720×720 từ gz-gui chạy trên Xvfb riêng, cửa sổ Qt phụ hiển thị số đo và điều khiển. Tím là đầu, đỏ là đích, xanh lá là đường đã đi, xanh lam là tia hợp lệ. Vòng đánh dấu trong Gazebo có bán kính 12 cm để dễ nhìn. Ngưỡng chấm T5 vẫn là 50 mm.
 3. **Tạm dừng** có hiệu lực khi hiện “Đã tạm dừng”, sau bước đang thực hiện. **Tiếp tục** giữ nguyên thế giới. Tốc độ 0,25–4× đặt trần nhịp giao diện, không thay đổi bước 100/20/10 ms. **Dừng** kết thúc lượt. **Đặt lại** đóng lượt và trở về lựa chọn đầu cảnh. Chỉ Bắt đầu mới xin lượt kỹ thuật tiếp theo.
-4. Dùng **Xuất** khi tạm dừng hoặc kết thúc. Ảnh Gazebo chỉ lấy từ cửa sổ gốc đang tạm dừng. PNG, CSV, đồ thị và video MP4 10 hình/s của bản đồ dùng dữ liệu phiên mới. Chỉ mã hóa video sau khi dừng. Xem đường dẫn ở **Chi tiết**. Mỗi lượt ghi vào thư mục mới dưới `~/codex-artifacts/B23/PROJECT-FINALIZATION/DEMO_NEW/pf03-*/research/gazebo_lite/<cảnh>/`, gồm binding, dấu tiêu thụ, frames.jsonl, events.jsonl, session.log, kết quả nếu có và samples.jsonl cho Gazebo. Khi lỗi, đọc session.log và gui.log, không coi lỗi hạ tầng là thất bại nhiệm vụ.
+4. Dùng **Xuất** khi tạm dừng hoặc kết thúc. Ảnh Gazebo lấy từ bộ đệm của cửa sổ xem khi tạm dừng. Bản xuất thuộc `~/codex-artifacts/B23/PROJECT-FINALIZATION/DEMO_NEW/<id>/`. Video 10 Hz chỉ có khi mọi mẫu cách nhau 100 ms. Mốc lẻ được bảo toàn trong CSV và `terminal.json`.
+5. Dữ liệu gốc chỉ đọc với người trình diễn, dưới `/var/lib/mecanum-presentation/DEMO_NEW/<id>/`. Xem `binding.json`, `session.log` và `research/gazebo_lite/<cảnh>/`. Phân biệt `frames.jsonl` theo bước với sự kiện cuối ở `events.jsonl` và `terminal.json` khi có. Trace 2D ghi giây tiếp xúc, tick vật lý và tick logic. LITE lưu thời điểm cặp tiếp xúc và pose tại biên kết thúc. Không bổ sung scan tại biên không đo.
 
-BASIC dùng Env, reward và điều kiện kết thúc gốc. LITE lịch sử dùng ROS, ros_gz, Direct360, MecanumDrive và VelocityControl thân trong mạng riêng, với kiểm T5 và giữ thêm 3 s. LITE không tương đương vật lý tiếp xúc bánh nghiêm ngặt, không thuộc RESEARCH_GZ3D_LITE_V1. Đo FK, quét, tiếp xúc và đáp ứng cơ cấu khác nhau nên quỹ đạo hai môi trường có thể khác. Không dùng DEMO_NEW để mở rộng FINAL48 hay suy ra kết quả phần cứng.
+BASIC dùng Env, reward và T5 gốc, không xác nhận giữ thêm 3 giây. LITE lịch sử dùng ROS, ros_gz, Direct360, MecanumDrive và VelocityControl thân trong mạng riêng, với kiểm T5 và giữ thêm 3 s. LITE không tương đương vật lý tiếp xúc bánh nghiêm ngặt, không thuộc RESEARCH_GZ3D_LITE_V1. Đo FK, quét, tiếp xúc và đáp ứng cơ cấu khác nhau nên quỹ đạo hai môi trường có thể khác. Không dùng DEMO_NEW để mở rộng FINAL48 hay suy ra kết quả phần cứng.
 
 Quyền PRESENTATION_SIM_V1 chỉ có hiệu lực sau kiểm toán độc lập, quyết định Owner, FF đã xác minh và cấp biên nhận quản trị cho laptop. Chưa có biên nhận khi bàn giao. Để khóa ngay mọi Bắt đầu mới, Owner dùng lệnh sau trên B23. Ứng dụng đang chạy sẽ dừng khi phát hiện thu hồi. Thu hồi bền bằng cách vô hiệu hóa biên nhận trong quy trình quản trị riêng.
 
 ```bash
-mkdir -p ~/codex-artifacts/B23/PROJECT-FINALIZATION/DEMO_NEW
-touch ~/codex-artifacts/B23/PROJECT-FINALIZATION/DEMO_NEW/REVOKED
+touch /var/lib/mecanum-presentation/stop/REVOKED
 ```
 
 ## Phát lại FINAL48 trên B23
 
-Từ thư mục gốc của worktree PF03-R6 trên máy chứa bản ghi, chọn một lệnh.
+Từ thư mục gốc của worktree PF03-R6-R1 trên máy chứa bản ghi, chọn một lệnh.
 
 | Góc nhìn | Lệnh |
 | --- | --- |

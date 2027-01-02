@@ -9,7 +9,8 @@ import time
 from .basic import exact
 from .control import Player
 from .data import PERIOD, require
-from .permission import SITE, consume, digest, receipt, resources, write, LOCAL
+from .permission import consume, LOCAL
+from .session import digest, resources, write
 
 
 def atomic(name, value):
@@ -38,11 +39,9 @@ class Episode:
         stamp = digest(self.r)
         require(sys.orig_argv==PYTHON+['worker',stamp] and self.scene==scene
                 and self.r['target']==target and self.r['scene']==scene.key
-                and self.r['authority']==digest(receipt())
+                and time.time()<self.r['expires']
                 and Path.cwd()==Path(self.r['cwd']), 'Sai quyền chạy')
-        isolated(self.r['id'],self.r['host_net'])
-        claim = json.loads(Path('consumed.json').read_bytes())
-        require(claim['pid']==os.getpid()==2 and claim['binding']==stamp, 'Sai lượt')
+        isolated(self.r['id'],self.r['host'])
         write(Path('entered.json'),dict(binding=stamp,target=target))
 
     def record(self, event, **kw):
@@ -50,7 +49,7 @@ class Episode:
                          allow_nan=False, default=exact), file=self.log)
 
     def check_resources(self, stage):
-        require(digest(receipt()) == self.r['authority'], LOCAL)
+        require(time.time()<self.r['expires'],LOCAL)
         require(time.monotonic()-self.start < 1770, 'Hết thời gian kỹ thuật')
         resources()
 
@@ -60,7 +59,7 @@ class Episode:
             self.check_resources('pace')
             if self.r.get('target')=='3d':
                 require(time.time()-Path('gui.pulse').stat().st_mtime < 2, 'Mất GUI Gazebo')
-            control = json.loads(Path('control.json').read_bytes())
+            control = json.loads(Path('/run/ui/control.json').read_bytes())
             now = time.monotonic()
             mode, speed = control['state'], control['speed']
             require(0 <= now-control['mono'] < 2 and speed in Player.speeds
@@ -84,14 +83,24 @@ class Episode:
         self.path.append(f.pose[:2])
         print(json.dumps(asdict(f),allow_nan=False,default=exact),file=self.trace)
 
+    def terminal(self, f, **details):
+        require(self.last is not None and 0 <= f.ns-self.last <= PERIOD
+                and f.epoch == self.r['epoch'] and not f.observation, 'Sai mốc cuối')
+        self.record('terminal', frame=asdict(f), **details)
+        atomic('terminal.json', dict(frame=json.loads(json.dumps(asdict(f),default=exact)),
+                                     **details))
+
     def basic(self):
         from .backend import basic
-        sys.path.append(str(SITE))
         f, advance = basic(self.scene,self)
         self.frame(f)
         while True:
             self.pace()
             f, done = advance()
+            if f.hit:
+                self.terminal(f, reason='collision', logical_tick=self.engine.state.tick,
+                              contact_s=self.engine.state.contact[0])
+                return dict(reason='collision', ns=f.ns, hit=True, distance=f.distance)
             self.frame(f)
             if done:
                 return dict(reason=f.state,ns=f.ns,hit=f.hit,distance=f.distance)

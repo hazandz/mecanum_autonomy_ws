@@ -10,33 +10,34 @@ import time
 
 from .data import Frame, LITE, PPO, ROOT, require
 from .episode import atomic
-from .lite import H, SOURCE, PLUGINS, VENDOR, change, originals, server
-from .permission import dependencies, write
+from .lite import PLUGINS, VENDOR, change, server
+from .permission import dependencies, installed, write
 from .session import isolation
 from .world import beams, solids
 
 
-def prepare(folder, scene):
-    originals()
-    files = {Path(k).name:Path(k) for k in dependencies('3d')}
+def prepare(folder, scene, image=None):
+    # Tạo trên phía issuer, đường dẫn đích luôn thuộc ảnh đã ghim.
+    files = {}
+    for k in dependencies('3d',image):
+        path = installed(k) if image is None else Path('/')/Path(k).relative_to(image)
+        files[path.name] = path
+    app = Path('/app')
     root = folder.parent
-    (root.parent/'ppo2d').symlink_to(PPO)
+    (root.parent/'ppo2d').symlink_to(app/PPO.relative_to(ROOT))
     for p in [LITE/'panel', LITE/'profile.json', *LITE.glob('*.py')]:
-        (root/p.name).symlink_to(p)
+        (root/p.name).symlink_to(app/p.relative_to(ROOT))
     source = LITE/'session'
     ref = json.loads((LITE/'cases.json').read_bytes())[int(scene.key[2:])]
     require(ref['id']==scene.key and ref['seed']==scene.seed, 'Sai cảnh')
     for key in ('case','bias','seed'):
         write(folder/(key+'.json'),ref[key])
-    # Kiểm hình học sau khi giải đường dẫn binary theo bản FINAL48.
+    # Dùng hình học từ nguồn đã ghim, không mở kho trace của host.
     for name, src in [('boxes.sdf', LITE/'worlds'/scene.world), ('model.urdf',source/'model.urdf')]:
-        original = (H/scene.key/name).read_text()
-        body = re.sub(r'filename="/[^"]+/([^/]+\.so)"',r'filename="\1"',original)
-        body = re.sub('file://[^"]+/meshes/','package://ROBOT_URDF_final_description/meshes/',body)
-        require(body.strip()==src.read_text().strip(), 'Lệch hình học FINAL48')
+        body = src.read_text()
         body = re.sub(r'filename="([^/]+\.so)"',lambda m:f'filename="{files[m[1]]}"',body)
         body = body.replace('package://ROBOT_URDF_final_description/',
-                            (ROOT/'ros2_ws/src/ROBOT_URDF_final_description').as_uri()+'/')
+                            (app/'ros2_ws/src/ROBOT_URDF_final_description').as_uri()+'/')
         (folder/name).write_text(body)
     for name in ('mode','model','scenes.json','obs.inc','observe.inc','launch.inc','control.inc'):
         (folder/name).write_bytes((source/name).read_bytes())
@@ -59,9 +60,7 @@ def prepare(folder, scene):
     exp += '\ndisplay.end(globals())\n'
     (folder/'experiment.inc').write_text(exp)
     # So với bản nguồn PF02 chỉ đọc. Không gọi entry hay guard của job cũ.
-    live = change((SOURCE/'live.py').read_text(), "'/home/hazan/codex-artifacts/PPO/YIELD/M39/candidate'",
-                  "str(Path.cwd().parents[1]/'ppo2d')")
-    require(live == (source/'live.py').read_text().split('\n',1)[1], 'Sai runner')
+    live = (source/'live.py').read_text().split('\n',1)[1]
     live = change(live, " batch=Path('batch').exists()", " assert not Path('batch').exists()\n batch=False")
     live = change(live,' pub=gz.advertise',' display.start(wait)\n pub=gz.advertise')
     live = change(live,' health()\n now=', ' health()\n display.check()\n now=')
@@ -72,13 +71,13 @@ def prepare(folder, scene):
         compile((folder/name).read_bytes(),name,'exec')
     for name in ('launch.inc','close.inc'):
         compile('if True:\n'+(folder/name).read_text(),name,'exec')
-    return sorted(p for p in files.values() if str(p).startswith('/home/hazan/codex-artifacts/'))
+    return sorted(p for p in files.values() if p.parent==Path('/opt/pins'))
 
 
 class Display:
     def __init__(self, episode):
         self.e, self.r = episode,episode.r
-        self.gui = None
+        self.gui = self.screen = None
         self.last_check = 0
         self.result = None
         self.rc = None
@@ -95,8 +94,22 @@ class Display:
         self.cg = isolation(part)
         self.server = server(self.cg,part)
         expected = {PLUGINS/f'lib{p}.so' for p in ('MinimalScene','TransportSceneManager')}
-        binary, = [p for p in dependencies('3d') if p.endswith('/view')]
-        env = dict(os.environ, HOME=str(Path.cwd()/'gui'),
+        binary, = [p for p in dependencies('3d',Path('/')) if p.endswith('/view')]
+        # X riêng chỉ tồn tại trong /tmp của namespace, không mở TCP.
+        import secrets
+        import struct
+        def field(data):
+            return struct.pack('>H',len(data))+data
+        auth = Path('/run/private.auth')
+        with auth.open('xb') as stream:
+            os.fchmod(stream.fileno(),0o600)
+            stream.write(b'\xff\xff'+field(b'')+field(b'91')+field(b'MIT-MAGIC-COOKIE-1')
+                         +field(secrets.token_bytes(16)))
+        self.screen = sp.Popen(['/usr/bin/Xvfb',':91','-screen','0','816x816x24',
+                                '-nolisten','tcp','-auth',str(auth)],stdin=sp.DEVNULL)
+        wait(lambda:Path('/tmp/.X11-unix/X91').is_socket(),4)
+        require(self.screen.poll() is None,'Mất X riêng')
+        env = dict(os.environ, DISPLAY=':91',XAUTHORITY=str(auth),HOME=str(Path.cwd()/'gui'),
                    GZ_GUI_PLUGIN_PATH=str(PLUGINS), GZ_CONFIG_PATH=str(VENDOR/'gz_gui_vendor/share/gz'))
         write(Path('observer.json'),dict(pid=os.getpid(),server=int(self.server.name),partition=part))
         with open('gui.log','xb') as log:
@@ -111,7 +124,7 @@ class Display:
             require(name in maps,'Sai thư viện server '+Path(name).name)
 
     def check(self):
-        require(self.gui.poll() is None and time.time()-Path('gui.pulse').stat().st_mtime<2,
+        require(self.screen.poll() is None and self.gui.poll() is None and time.time()-Path('gui.pulse').stat().st_mtime<2,
                 'Mất GUI Gazebo')
         if time.monotonic()-self.last_check > .5:
             from .observer import plugins
@@ -125,22 +138,28 @@ class Display:
         self.e.pace()
         self.check()
 
-    def show(self, ctx, t, z, final=False):
+    def show(self, ctx, t, z, final=False, contacts=None):
         g = ctx['odoms']['gt'][t].pose.pose
         q = g.orientation
         p = g.position
         yaw = math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))
-        rays = tuple(v if math.isfinite(v) else None for v in ctx['raw'][t].ranges)
+        policy_boundary = not final or t == self.e.last+100_000_000
+        rays = (tuple(v if math.isfinite(v) else None for v in ctx['raw'][t].ranges)
+                if policy_boundary else (None,)*360)
         require(len(rays)==360,'Thiếu tia')
         _, stamp, issued = ctx['issued']
         state = 'Giữ sau T5' if ctx['success'] else 'Tiếp cận'
         if final:
-            state = 'Kết thúc'
+            state = 'Va chạm' if ctx['hit'] else 'Kết thúc'
         f = Frame(ctx['epoch'],t,(p.x,p.y,yaw),math.dist((p.x,p.y),self.e.scene.goal),
                   ctx['readfk'](t),ctx['L'].velocity(issued),stamp,rays,
                   state, hit=ctx['hit'] if final else None,
                   xyz_q=(p.x,p.y,p.z,q.x,q.y,q.z,q.w),observation=tuple(map(float,z)))
-        self.e.frame(f)
+        if final:
+            self.e.terminal(f, reason=ctx['reason'], contacts=contacts)
+            self.e.path.append(f.pose[:2])
+        else:
+            self.e.frame(f)
         origin, pts, good, _ = beams(f,solids(self.e.scene))
         atomic('marks.json',dict(ns=t, start=self.e.scene.start,goal=self.e.scene.goal,
                origin=origin.tolist(), rays=pts[good].tolist(),path=self.e.path))
@@ -148,18 +167,29 @@ class Display:
     def end(self, ctx):
         require(not ctx['fault'],'Dữ liệu LITE không hợp lệ')
         t = ctx['finish']
-        if t == self.e.last+100_000_000:
-            self.show(ctx,t,(),final=True)
+        gap = t-self.e.last
+        require(gap in range(20_000_000,100_000_001,20_000_000)
+                and ctx['hit']==(ctx['reason']=='collision')
+                and (ctx['hit'] or gap==100_000_000), 'Sai biên cuối LITE')
+        contacts = [dict(ns=k,pairs=pairs) for k in (t-10_000_000,t)
+                    if (pairs:=ctx['collision'](k))]
+        require(bool(contacts)==ctx['hit'], 'Sai vết va chạm')
+        self.show(ctx,t,(),final=True,contacts=contacts)
         pos = ctx['state_at'](t)[0]
         t5 = ctx['success']
+        hold = self.hold(ctx)
+        self.result = dict(reason=ctx['reason'],ns=t,hit=ctx['hit'],contacts=contacts,t5_ns=t5,hold=hold,
+                           distance=math.dist(pos,self.e.scene.goal))
+
+    def hold(self,ctx):
+        t,t5 = ctx['finish'],ctx['success']
         hold = False
         if t5 and not ctx['hit'] and t-t5==3_000_000_000:
             initial = ctx['state_at'](t5)[0]
             hold = all(math.dist(p,self.e.scene.goal)<=.05 and math.dist(p,initial)<=.01
                        and v<=.01 and w<=.02 for p,v,w in
                        (ctx['state_at'](k) for k in range(t5,t+1,10_000_000)))
-        self.result = dict(reason=ctx['reason'],ns=t,hit=ctx['hit'],t5_ns=t5,hold=hold,
-                           distance=math.dist(pos,self.e.scene.goal))
+        return hold
 
     def finish(self):
         if self.gui is not None:
@@ -167,18 +197,32 @@ class Display:
                 self.rc = self.gui.wait(timeout=3)
             except sp.TimeoutExpired:
                 self.gui.kill()
-                self.rc = self.gui.wait()
+                self.rc = self.gui.wait(timeout=1)
+        if self.screen is not None:
+            if self.screen.poll() is not None:
+                self.rc = -1
+                return
+            self.screen.terminate()
+            try:
+                self.screen.wait(timeout=1)
+            except sp.TimeoutExpired:
+                self.screen.kill()
+                self.screen.wait(timeout=1)
+                self.rc = -1
 
 
 def run_lite(episode):
     from .episode import Episode, Halt
     require(type(episode) is Episode,'Cần phiên trình diễn')
     episode.confirm('3d',episode.scene)
-    from .data import verify
+    raw = sp.check_output(['/bin/bash','-ec','source /opt/ros/jazzy/setup.bash; env -0'])
+    env = dict(s.split('=',1) for s in raw.decode().split('\0') if s)
+    require(all(env[k]==os.environ[k] for k in ('GZ_PARTITION','GZ_IP','ROS_DOMAIN_ID',
+            'ROS_NAMESPACE','ROS_AUTOMATIC_DISCOVERY_RANGE')), 'Sai môi trường Jazzy')
+    os.environ.update(env)
     sys.path.insert(0,'/opt/ros/jazzy/lib/python3.12/site-packages')
     display = Display(episode)
     runner = Path('runner.inc')
-    verify(runner,episode.r['files'][runner.name])
     ctx = dict(__file__=str(Path.cwd()/runner),__name__='__main__',display=display)
     # Tiến trình cha giám sát nhịp. Các tiến trình con thuộc namespace riêng.
     os.environ['MONITOR']=str(os.getpid())
@@ -199,13 +243,33 @@ def run_lite(episode):
             traceback.print_exc()
             os._exit(1)
         os._exit(0)
-    while True:
-        done,status = os.waitpid(pid,os.WNOHANG)
-        if done:
-            require(status==0,'Lỗi phiên Gazebo, xem session.log')
-            return json.loads(Path('lite.json').read_bytes())
-        episode.check_resources('monitor')
-        control = json.loads(Path('control.json').read_bytes())
-        require(0<=time.monotonic()-control['mono']<2,'Giao diện bị gián đoạn')
-        atomic('pulse',time.monotonic())
-        time.sleep(.1)
+    try:
+        while True:
+            done,status = os.waitpid(pid,os.WNOHANG)
+            if done:
+                pid = None
+                require(status==0,'Lỗi phiên Gazebo, xem session.log')
+                return json.loads(Path('lite.json').read_bytes())
+            episode.check_resources('monitor')
+            control = json.loads(Path('/run/ui/control.json').read_bytes())
+            require(0<=time.monotonic()-control['mono']<2,'Giao diện bị gián đoạn')
+            atomic('pulse',time.monotonic())
+            time.sleep(.1)
+    finally:
+        if pid is not None:
+            reap(pid)
+
+
+def reap(pid):
+    # Chỉ PID con chưa wait, không có cơ hội tái sử dụng trước khi thu hồi.
+    import signal
+    for sig in (signal.SIGTERM,signal.SIGKILL):
+        if os.waitpid(pid,os.WNOHANG)[0]:
+            return
+        os.kill(pid,sig)
+        end = time.monotonic()+.6
+        while time.monotonic()<end:
+            if os.waitpid(pid,os.WNOHANG)[0]:
+                return
+            time.sleep(.02)
+    raise TimeoutError('Chưa thu hồi con, phải khóa scope')

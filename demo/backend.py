@@ -30,6 +30,44 @@ def _definitions(path, names, scope):
     exec(compile(ast.Module(nodes, []), str(path), 'exec'), scope)
 
 
+def fixture_type(guard):
+    sys.path[:0] = [str(PPO), str(LITE)]
+    import fixture_env
+    import physics
+    import sensor
+    import limiter
+
+    scope = dict(math=math, ph=physics, F=fixture_env, sensor=sensor,
+                 local=physics.local, advance=physics.advance, extrema=physics.extrema)
+    _definitions(PPO/'training/candidate/world.py.src', {'approach'}, scope)
+    scope.update(world=SimpleNamespace(approach=scope['approach']),
+                 guard=guard)
+    _definitions(PPO/'training/core.py.src', {'moving', 'scan', 'travel', 'Env'}, scope)
+    return scope['Env']
+
+
+def step_end(engine, info, done, truncated, start):
+    """Mốc logic thuộc gói quan sát. Mốc tiếp xúc thuộc sweep vật lý."""
+    s = engine.state
+    require(info['dt_step'] == .1 and info['tick'] == s.tick == engine.endtick == start+10
+            and len(engine.last_ticks) == 10 and bool(s.contact) == (info['reason']=='collision'),
+            'Sai bước BASIC')
+    if not s.contact:
+        require(engine.k == s.tick, 'Thiếu tick vật lý')
+        return None
+    # Sau va chạm, Fixture không ghi thêm hàng vật lý cho phần đệm logic.
+    # Đối chiếu riêng bản ghi cuối, không yêu cầu đuôi hold của bước tiếp theo.
+    when, pair, pose = s.contact
+    i = engine.k-start-1
+    require(done and not truncated and s.done and 0 <= i < 10 and pair and
+            [j for j,e in enumerate(engine.events) if e[3]] == [i], 'Va chạm thiếu chứng cứ')
+    tick, _, _, dt, _, _, p = engine.last_ticks[i]
+    require(tick == engine.k-1 and 0 <= dt <= .01 and when == tick/100+dt
+            and p == pose == s.p and all(row[3]==0 and row[6]==pose
+                                        for row in engine.last_ticks[i+1:]), 'Sai tiếp xúc BASIC')
+    return dict(ns=round(when*1e9), seconds=when, pair=pair, pose=pose, tick=tick, dt=dt)
+
+
 def basic(scene, session):
     from .episode import Episode
     if type(session) is Episode:
@@ -41,24 +79,14 @@ def basic(scene, session):
     session.check_resources('reset')
     # Chỉ ghép trong tiến trình riêng của đúng một cảnh vì Env gắn F.rays và F.sweep.
     validate_layout(scene, scene.start, scene.goal)
-    sys.path[:0] = [str(PPO), str(LITE)]
+    factory = fixture_type(session.check_resources)
     import adapter
-    import fixture_env
-    import physics
-    import sensor
     import limiter
-
-    scope = dict(math=math, ph=physics, F=fixture_env, sensor=sensor,
-                 local=physics.local, advance=physics.advance, extrema=physics.extrema)
-    _definitions(PPO/'training/candidate/world.py.src', {'approach'}, scope)
-    scope.update(world=SimpleNamespace(approach=scope['approach']),
-                 guard=session.check_resources)
-    _definitions(PPO/'training/core.py.src', {'moving', 'scan', 'travel', 'Env'}, scope)
     ref = json.loads((PPO/'blind.json').read_bytes())[int(scene.key[2:])]
     require(ref['seed'] == scene.seed and ref['kind'] == scene.kind and not ref['motion']
             and tuple(ref['start']) == scene.start and tuple(ref['goal']) == scene.goal
             and tuple(ref['bias']) == scene.bias and ref['blocks'] == ([list(scene.box)] if scene.box else []), 'Sai BASIC')
-    engine = scope['Env']([ref])
+    engine = factory([ref])
     policy = adapter.load('tailFK')
     session.engine = engine
     observation, _ = engine.reset()
@@ -78,12 +106,19 @@ def basic(scene, session):
         session.check_resources('step')
         before = observation
         mean, action, target = adapter.target(policy, observation)
+        start = engine.k
         observation, reward, done, truncated, info = engine.step(action)
-        require(info['dt_step'] == .1 and engine.k == info['tick'], 'Sai bước BASIC')
-        session.record('step', ns=engine.k*10**7, obs=before.tolist(), mean=mean.tolist(),
+        contact = step_end(engine, info, done, truncated, start)
+        session.record('step', ns=contact['ns'] if contact else info['tick']*10**7,
+                       logical_tick=info['tick'], physics_ticks=engine.k, contact=contact, obs=before.tolist(), mean=mean.tolist(),
                        action=action.tolist(), target=target, ticks=engine.last_ticks,
                        margin=engine.margin, length=engine.length, reason=info['reason'],
                        reward=reward, T5=info['T5'])
+        if contact:
+            x,y,a = contact['pose']
+            return Frame(engine.state.epoch,contact['ns'],(x,y,a),engine.state.distance,
+                         None,None,None,(None,)*360,'Va chạm',reward,
+                         xyz_q=(x,y,0.,0.,0.,math.sin(a/2),math.cos(a/2)),hit=True), True
         return snapshot(info['reason'] or 'Tiếp cận', reward), done or truncated
 
     return snapshot('Khởi tạo'), advance

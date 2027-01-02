@@ -19,6 +19,7 @@
 
 #ifdef PRESENTATION
 #include "marks.hh"
+#include <QSaveFile>
 #endif
 class Camera final : public QObject {
 #ifdef PRESENTATION
@@ -113,6 +114,12 @@ int main(int argc, char **argv) {
   QTimer timer;
   QObject::connect(&timer,&QTimer::timeout,[&]() {
     if (QFile::exists("../closing")) { app.quit(); return; }
+    // Chỉ xuất điểm ảnh RGBA kích thước cố định. Không nhận sự kiện desktop.
+    auto pixels = w->grabWindow().scaled(720,720).convertToFormat(QImage::Format_RGBA8888);
+    QSaveFile out("../viewer.rgba");
+    if (pixels.sizeInBytes()!=720*720*4 || !out.open(QIODevice::WriteOnly)
+        || out.write(reinterpret_cast<const char *>(pixels.constBits()),720*720*4)!=720*720*4
+        || !out.commit()) { app.exit(5); return; }
     QFile pulse("../gui.pulse");
     if (pulse.open(QIODevice::WriteOnly)) pulse.write("1");
     if (QFile::exists("../capture")) {

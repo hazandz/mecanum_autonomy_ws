@@ -77,7 +77,7 @@ class Offline(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.dependencies('real')
         with self.assertRaises(ValueError):
-            gate.sandbox(ROOT,'3d',dict(DISPLAY='host:11',XAUTHORITY='/tmp/x'),[])
+            gate.sandbox(ROOT,ROOT,ROOT,dict(DISPLAY='host:11',XAUTHORITY='/tmp/x'))
         with patch.object(gate,'receipt',return_value={}), \
                 patch.object(gate.sys,'orig_argv',gate.PYTHON+['2d']), \
                 patch.dict(os.environ,SSH_CONNECTION='test'):
@@ -102,6 +102,8 @@ class Offline(unittest.TestCase):
                 folder = Path(tmp)/'research/gazebo_lite'/key
                 folder.mkdir(parents=True)
                 self.assertEqual(len(prepare(folder,s)),8)
+                expected = json.loads((ROOT/'demo/inputs.json').read_bytes())[key]
+                self.assertEqual({p.name:gate.sha(p) for p in folder.iterdir() if p.is_file()},expected)
                 self.assertEqual(json.loads((folder/'seed.json').read_bytes()),s.seed)
                 self.assertEqual(json.loads((folder/'case.json').read_bytes())[1:],
                                  [s.epoch,list(s.start),list(s.goal),list(s.box)])
@@ -185,12 +187,10 @@ class Offline(unittest.TestCase):
         # Kiểm thuần phép tổng hợp với hàm đọc trơ, không ghi outcome.
         d = Display(SimpleNamespace(r={},scene=self.scene,last=3000000000))
         for v,ok in ((.01,True),(.01001,False)):
-            d.end(dict(finish=3000000000,success=0,hit=False,fault=False,reason='horizon',
-                       state_at=lambda t:(self.scene.goal,v,0.)))
-            self.assertFalse(d.result['hold'])
-            d.end(dict(finish=3010000000,success=10000000,hit=False,fault=False,reason='goal',
-                       state_at=lambda t:(self.scene.goal,v,0.)))
-            self.assertEqual(d.result['hold'],ok)
+            self.assertFalse(d.hold(dict(finish=3000000000,success=0,hit=False,fault=False,reason='horizon',
+                       state_at=lambda t:(self.scene.goal,v,0.))))
+            self.assertEqual(d.hold(dict(finish=3010000000,success=10000000,hit=False,fault=False,reason='goal',
+                       state_at=lambda t:(self.scene.goal,v,0.))),ok)
 
     def test_denied_without_launch(self):
         with patch.object(gate, 'receipt',side_effect=ValueError(gate.LOCAL)), \

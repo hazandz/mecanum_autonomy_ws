@@ -7,19 +7,29 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import socket
+import struct
 import subprocess as sp
 import time
 
 from .data import ROOT, require, verify, catalog
-from .session import digest, sha, write, resources, MIB
+from .session import digest, sha, write
 
+OBSERVED = 'ef9c401b97a4c3b04c6a7b5766aac501b8cd758346641c3849642725f78fd360'
 PROFILE = 'PRESENTATION_SIM_V1'
 BASE = 'ae21f11463385c5619e96c79707b8e59be13841a'
-BRANCH = 'project-finalization/pf03-r6-live-sim-20270102'
+BRANCH = 'project-finalization/pf03-r6-r1-live-sim-20270102'
 AUTH = Path('/var/lib/mecanum-presentation/active.json')
-USER = Path('/home/hazan')
-SITE = USER/'.local/lib/python3.12/site-packages'
-RUNS = USER/'codex-artifacts/B23/PROJECT-FINALIZATION/DEMO_NEW'
+ADMIN = AUTH.parent
+IMAGE = Path('/opt/pf03-r1/root')
+RUNS = ADMIN/'DEMO_NEW'
+REVOKED = ADMIN/'stop/REVOKED'
+SOCK = ADMIN/'service/start.sock'
+ORIGIN = 'https://github.com/hazandz/mecanum_autonomy_ws.git'
+GOV = 'project-finalization/pf03-r6-r1-authority-20270102'
+MODEL = ['tailFK',1792,396272,
+         '2204f7b7be65ff0290d5f0c8f3dec166aa112f9150da01c51ab6e3699fe9ffa2',
+         '83da6c479049c1ea11b12337c3f78ffb7ee05d0cae4c40c237381f33066db970']
 PRESETS = ('fk00', 'fk16', 'fk44')
 TARGETS = ('2d', '3d')
 ENTRY = ROOT/'demo/present.py'
@@ -43,12 +53,22 @@ def layout(scene):
     require(math.dist(scene.start[:2], scene.goal) > .05, 'Đã ở đích')
 
 
-def dependencies(target):
+def installed(name):
+    if name.startswith('/home/hazan/.local/lib/python3.12/site-packages/'):
+        return Path('/usr/lib/python3/dist-packages')/name.split('/site-packages/')[1]
+    if name.startswith('/home/'):
+        return Path('/opt/pins')/Path(name).name
+    return Path(name)
+
+
+def dependencies(target, image=None):
     require(target in TARGETS, 'Ngoài phạm vi')
     files = {}
     for line in (ROOT/'demo/presentation.sha256').read_text().splitlines():
         mode, value, name = line.split()
         if mode in ('both', target):
+            if image is not None:
+                name = str(image/installed(name).relative_to('/'))
             verify(Path(name), value)
             files[name] = value
     require(files, 'Thiếu khóa phụ thuộc')
@@ -67,42 +87,6 @@ def sources():
     return digest(files)
 
 
-def receipt():
-    require(AUTH.is_file() and not (RUNS/'REVOKED').exists(), LOCAL)
-    for p in (AUTH, *AUTH.parents):
-        require(not p.is_symlink() and p.stat().st_uid == 0 and not p.stat().st_mode & 0o022, LOCAL)
-    r = json.loads(AUTH.read_bytes())
-    require(r['profile'] == PROFILE and r['decision'] == 'ACTIVE_SIM_ONLY'
-            and r['base'] == BASE and r['uid'] == os.getuid() == 1000
-            and r['root'] == str(ROOT) and r['host'] == sha(Path('/etc/machine-id'))
-            and r['ref'] == BRANCH and r['presets'] == list(PRESETS)
-            and r['targets'] == list(TARGETS) and r['capacity'] == 1
-            and r['activated'] <= time.time() < r['expires']
-            and all(re.fullmatch('[0-9a-f]{64}', r[k]) for k in ('audit','decision_sha256','source'))
-            and all(re.fullmatch('[0-9a-f]{40}', r[k]) for k in ('candidate','amendment')), LOCAL)
-    return r
-
-
-def authorize(target, scene):
-    r = receipt()
-    require(sys.orig_argv == PYTHON+[target] and target in TARGETS and __debug__, 'Lệnh không đúng')
-    require(not any(k.startswith('SSH_') for k in os.environ)
-            and re.fullmatch(r':\d+(\.\d+)?',os.environ.get('DISPLAY',''))
-            and os.environ.get('QT_QPA_PLATFORM','xcb') in ('xcb','wayland')
-            and not any(k in os.environ for k in ('LD_PRELOAD','PYTHONHOME','QT_PLUGIN_PATH','BASH_ENV')),
-            'Chỉ dùng desktop cục bộ với môi trường sạch')
-    def git(*args):
-        return sp.check_output(['/usr/bin/git','--no-optional-locks',*args], cwd=ROOT,
-                               text=True, timeout=10).strip()
-    require(git('branch','--show-current') == BRANCH and git('rev-parse','HEAD') == r['candidate']
-            and git('rev-parse','origin/integration/implementation') == r['amendment']
-            and git('rev-parse',r['amendment']+'^') == BASE and not git('status','--porcelain')
-            and r['source'] == sources(), 'Sai commit, quyền tích hợp hoặc hash nguồn')
-    layout(scene)
-    dependencies(target)
-    return r
-
-
 def lock(path):
     file = path.open('rb')
     try:
@@ -113,15 +97,187 @@ def lock(path):
     return file
 
 
+def protected(path):
+    for p in (path,*path.parents):
+        require(not p.is_symlink() and p.stat().st_uid==0 and not p.stat().st_mode & 0o022, LOCAL)
+
+
+def validate(r, now, host):
+    require(r['profile']==PROFILE and r['decision']=='ACTIVE_SIM_ONLY' and r['base']==BASE
+            and r['host']==host and r['uid']==1000 and type(r['issuer']) is int
+            and r['issuer'] not in (0,1000) and r['issuer']>0
+            and r['root']==str(IMAGE/'app') and r['ref']==BRANCH
+            and r['presets']==list(PRESETS) and r['targets']==list(TARGETS)
+            and r['commands']==['./scripts/live_'+k+'.sh' for k in TARGETS]
+            and r['capacity']==1 and r['model']==MODEL
+            and all(type(r[k]) is int for k in ('activated','expires'))
+            and 0<r['activated']<=now<r['expires']
+            and all(re.fullmatch('[0-9a-f]{64}',r[k]) for k in
+                    ('source','audit','decision_sha256','image','pins','acr','host_tools'))
+            and all(re.fullmatch('[0-9a-f]{40}',r[k]) for k in ('candidate','amendment')),LOCAL)
+
+
+def receipt():
+    require(AUTH.is_file(),LOCAL)
+    protected(AUTH)
+    # Lỗi truy cập cũng phải khóa.
+    try:
+        REVOKED.lstat()
+    except FileNotFoundError:
+        require(REVOKED.parent.is_dir(),LOCAL)
+    else:
+        raise ValueError(LOCAL)
+    r = json.loads(AUTH.read_bytes())
+    validate(r,time.time(),sha(Path('/etc/machine-id')))
+    require(ROOT==IMAGE/'app' and os.getuid() in (1000,r['issuer']),LOCAL)
+    return r
+
+
+def remote(r):
+    refs = {'refs/heads/'+name:r[k] for name,k in
+            ((BRANCH,'candidate'),(GOV,'amendment'),('integration/implementation','amendment'))}
+    rows = sp.check_output(['/usr/bin/git','-c','http.followRedirects=false','ls-remote',
+                            '--refs',ORIGIN,*refs],cwd='/',timeout=12,text=True,
+                           env=dict(HOME='/nonexistent',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1',
+                                    GIT_CONFIG_GLOBAL='/dev/null',GIT_TERMINAL_PROMPT='0'))
+    require({name:v for v,name in map(str.split,rows.splitlines())}==refs,LOCAL)
+
+
+def audit(r):
+    # Gói quyết định và kết luận được quản trị viên xác thực ngoài ứng dụng.
+    for name,key in [('audit.json','audit'),('decision.json','decision_sha256'),
+                     ('amendment.md','acr'),('host.sha256','host_tools')]:
+        protected(ADMIN/name)
+        verify(ADMIN/name,r[key])
+    decision = json.loads((ADMIN/'decision.json').read_bytes())
+    require(decision=={k:v for k,v in r.items() if k!='decision_sha256'},LOCAL)
+    review = json.loads((ADMIN/'audit.json').read_bytes())
+    require(review['status']=='INDEPENDENT_PASS' and all(review[k]==r[k] for k in
+            ('base','candidate','amendment','source','image','pins','acr','host_tools','model')),LOCAL)
+    section = (ADMIN/'amendment.md').read_text().split('\n## 24. ')
+    require(len(section)==2 and all(v in section[1] for v in
+            (BRANCH,BASE,r['candidate'],r['pins'],r['source'],*MODEL[-2:])),LOCAL)
+    protected(ADMIN/'observed.sha256')
+    verify(ADMIN/'observed.sha256',OBSERVED)
+    require(OBSERVED in section[1] and review['observed']==OBSERVED,LOCAL)
+    protected(IMAGE)
+    require(os.statvfs(IMAGE).f_flag & os.ST_RDONLY and IMAGE.is_mount(),LOCAL)
+    require(sources()==r['source'] and sha(ROOT/'demo/presentation.sha256')==r['pins'],LOCAL)
+
+
+def closure(root):
+    # Chốt cả tên, mode, nội dung và đích liên kết của mọi tệp trong ảnh chỉ đọc.
+    import hashlib
+    import stat
+    h = hashlib.sha256()
+    def walk(directory):
+        for child in sorted(directory.iterdir()):
+            yield child
+            if not child.is_symlink() and child.is_dir():
+                require(not child.is_mount(),'Mount lồng trong ảnh')
+                yield from walk(child)
+    for p in walk(root):
+        st = p.lstat()
+        require(st.st_uid==0 and not st.st_mode & 0o6000,LOCAL)
+        if stat.S_ISLNK(st.st_mode):
+            v = os.readlink(p)
+            require(not os.path.isabs(v) and p.resolve(strict=True).is_relative_to(root),LOCAL)
+        elif stat.S_ISREG(st.st_mode):
+            v = sha(p)
+        else:
+            require(stat.S_ISDIR(st.st_mode),LOCAL)
+            v = ''
+        h.update(json.dumps([str(p.relative_to(root)),st.st_mode,v]).encode()+b'\n')
+    return h.hexdigest()
+
+
+def preflight(r):
+    audit(r)
+    tools = set()
+    for row in (ADMIN/'host.sha256').read_text().splitlines():
+        value,name = row.split()
+        require(name.startswith(('/usr/','/lib/','/lib64/')),LOCAL)
+        protected(Path(name).resolve(strict=True))
+        verify(Path(name),value)
+        tools.add(name)
+    require({'/usr/bin/'+s for s in ('python3','git','bwrap','systemctl','systemd-run','loginctl','nice','bash')}
+            <= tools and '/usr/lib/git-core/git-remote-https' in tools,LOCAL)
+    # Tập quan sát là cận dưới. Mọi tệp thêm vào, kể cả plugin nạp muộn,
+    # đều phải thuộc digest của toàn ảnh đã được kiểm toán riêng.
+    for row in (ADMIN/'observed.sha256').read_text().splitlines():
+        value,name = row.split('  ',1)
+        if name.startswith('/usr/') and name not in tools:
+            raise ValueError('Thiếu phụ thuộc host '+Path(name).name)
+        verify(IMAGE/installed(name).relative_to('/'),value)
+    require(closure(IMAGE)==r['image'],LOCAL)
+    dependencies('3d',IMAGE)
+    require((IMAGE/'usr/bin/Xvfb').is_file(),'Thiếu Xvfb riêng')
+    remote(r)
+    require(receipt()==r,LOCAL)
+
+
+def peer(sock, expected):
+    pid,uid,_ = struct.unpack('3i',sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+    require(uid==expected,'Sai UID đầu kênh')
+    return pid
+
+
+def authorize(target, scene):
+    r = receipt()
+    require(sys.orig_argv==PYTHON+[target] and target in TARGETS and os.getuid()==1000
+            and __debug__ and not any(k.startswith('SSH_') for k in os.environ)
+            and re.fullmatch(r':\d+(\.\d+)?',os.environ.get('DISPLAY',''))
+            and not any(k in os.environ for k in ('LD_PRELOAD','PYTHONHOME','QT_PLUGIN_PATH','BASH_ENV')),
+            'Chỉ dùng desktop cục bộ với môi trường sạch')
+    require(ROOT==IMAGE/'app','Sai commit cài đặt')
+    audit(r)
+    layout(scene)
+    return r
+
+
+def packet(sock):
+    raw,_,flags,_ = sock.recvmsg(8192)
+    require(raw and not flags,'Đóng kênh hoặc quá kích thước')
+    return json.loads(raw)
+
+
+def send(sock, obj):
+    data = json.dumps(obj,allow_nan=False).encode()
+    require(len(data)<=8192 and sock.send(data)==len(data),'Lỗi kênh phiên')
+
+
+def issue(target, scene):
+    r = authorize(target,scene)
+    sock = socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+    try:
+        sock.settimeout(90)
+        sock.connect(str(SOCK))
+        peer(sock,r['issuer'])
+        nonce = secrets.token_hex(16)
+        send(sock,dict(target=target,scene=scene.key,authority=digest(r),
+                       nonce=nonce,requested=time.time()))
+        b = packet(sock)
+        require(b['nonce']==nonce and b['target']==target and b['scene']==scene.key and b['authority']==digest(r)
+                and re.fullmatch('pf03-[0-9a-f]{32}',b['id']),LOCAL)
+        sock.setblocking(False)
+        return sock,RUNS/b['id']/'research/gazebo_lite'/scene.key,b
+    except BaseException:
+        sock.close()
+        raise
+
+
+def namespaces():
+    return {n:os.readlink('/proc/self/ns/'+n) for n in ('net','ipc','pid','mnt','uts')}
+
+
 def isolated(part, host):
     from .session import isolation
     cg = isolation(part)
-    require(os.readlink('/proc/self/ns/net') != host and not Path('/run/user').exists()
-            and not Path('/dev/bus').exists()
-            and not Path('/dev/usb').exists() and not Path('/dev/i2c-0').exists() and not Path('/dev/dri').exists()
-            and not Path('/sys/class').exists() and not Path('/dev/mem').exists()
-            and not any(k.startswith(('SSH_', 'DBUS_', 'LD_PRELOAD', 'ROS_DISCOVERY_SERVER'))
-                        for k in os.environ)
+    require(os.getpid()==2 and all(v!=host[k] for k,v in namespaces().items())
+            and not any(Path(p).exists() for p in ('/run/user','/run/dbus','/dev/input','/dev/bus',
+                '/dev/dri','/dev/mem','/sys/class','/tmp/.X11-unix','/run/xauth','/home/hazan',str(AUTH)))
+            and not any(k.startswith(('SSH_', 'DBUS_', 'LD_PRELOAD','DISPLAY','XAUTHORITY',
+                                       'WAYLAND_DISPLAY','ROS_DISCOVERY_SERVER')) for k in os.environ)
             and 'CapEff:\t0000000000000000' in Path('/proc/self/status').read_text()
             and not Path('/proc/net/route').read_text().splitlines()[1:]
             and not Path('/proc/net/tcp').read_text().splitlines()[1:],
@@ -129,118 +285,59 @@ def isolated(part, host):
     return cg
 
 
-def sandbox(folder, target, env, external):
+def sandbox(image, folder, controls, env):
+    require(not {'DISPLAY','XAUTHORITY','WAYLAND_DISPLAY'} & env.keys(),'Cấm desktop host')
+    part = env['GZ_PARTITION']
+    require(re.fullmatch('pf03-[0-9a-f]{32}',part),LOCAL)
+    uid = os.getuid()
+    cg = f'/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{part}.scope'
     cmd = ['/usr/bin/bwrap','--die-with-parent','--new-session','--unshare-net','--unshare-pid',
-           '--unshare-ipc','--unshare-uts','--cap-drop','ALL','--proc','/proc','--dev','/dev',
-           '--tmpfs','/tmp','--tmpfs','/run','--clearenv']
-    paths = ['/usr','/etc','/sys/fs/cgroup',ROOT,SITE,AUTH.parent,folder.parent.parent.parent]
-    if target == '3d':
-        match = re.fullmatch(r':(\d+)(\.\d+)?', env['DISPLAY'])
-        authority = Path(env['XAUTHORITY'])
-        require(match and authority.is_file() and not authority.is_symlink()
-                and authority.stat().st_uid==os.getuid() and
-                (authority.resolve()==USER/'.Xauthority' or
-                 authority.resolve().is_relative_to('/run/user/1000')), 'Cần X11 cục bộ')
-        paths.extend(['/opt/ros/jazzy','/tmp/.X11-unix/X'+match[1],*external])
-        cmd.extend(['--ro-bind',str(authority),'/run/xauth'])
-        env['XAUTHORITY']='/run/xauth'
-    for p in paths:
-        cmd.extend(['--ro-bind',str(p),str(p)])
-    for name in ('bin', 'lib', 'lib64', 'sbin'):
-        cmd.extend(['--symlink','usr/'+name,'/'+name])
-    cmd.extend(['--bind',str(folder),str(folder),'--chdir',str(folder)])
-    for p in folder.iterdir():
-        if p.is_file():
-            cmd.extend(['--ro-bind',str(p),str(p)])
+           '--unshare-ipc','--unshare-uts','--cap-drop','ALL','--clearenv',
+           '--ro-bind',str(image),'/','--proc','/proc','--dev','/dev',
+           '--tmpfs','/tmp','--tmpfs','/run','--tmpfs','/var',
+           '--tmpfs','/sys','--ro-bind',cg,cg,
+           '--ro-bind',str(controls),'/run/ui','--ro-bind',str(folder.parents[1]),str(folder.parents[1]),
+           '--bind',str(folder),str(folder),
+           '--chdir',str(folder)]
     env['PWD']=str(folder)
     for k,v in env.items():
         cmd.extend(['--setenv',k,v])
     return cmd
 
 
-def issue(target, scene):
-    auth = authorize(target, scene)
-    require(RUNS.resolve()==RUNS, 'Sai gốc lưu vết')
-    handle = lock(AUTH)
-    try:
-        part = 'pf03-'+secrets.token_hex(16)
-        root = RUNS/part
-        folder = root/'research/gazebo_lite'/scene.key
-        root.mkdir(mode=0o700, parents=True)
-        folder.mkdir(parents=True)
-        for name in ('home','logs','gui'):
-            (folder/name).mkdir()
-        m = resources((3000 if target == '3d' else 900)*MIB)
-        external = []
-        env = dict(HOME=str(folder/'home'), USER='hazan', LANG='C.UTF-8', PATH='/usr/bin:/bin',
-                   PYTHONDONTWRITEBYTECODE='1', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1',
-                   LP_NUM_THREADS='2', LIBGL_ALWAYS_SOFTWARE='1', QT_QPA_PLATFORM='xcb',
-                   QT_X11_NO_MITSHM='1', ROS_LOG_DIR=str(folder/'logs'), GZ_PARTITION=part,
-                   GZ_IP='127.0.0.1', ROS_DOMAIN_ID=str(secrets.randbelow(101)+1),
-                   ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST', ROS_NAMESPACE='/sim/'+part.replace('-','_'))
-        if target == '3d':
-            from .native import prepare
-            external = prepare(folder, scene)
-            raw = sp.check_output(['/bin/bash','-ec','source /opt/ros/jazzy/setup.bash; env -0'],
-                                  cwd=folder, env=env)
-            env = dict(s.split('=',1) for s in raw.decode().split('\0') if s)
-            env.update(DISPLAY=os.environ['DISPLAY'], XAUTHORITY=os.environ['XAUTHORITY'])
-        cmd = ['/usr/bin/systemd-run','--user','--scope','--unit='+part,
-               '-p','MemoryMax='+str(m['head']//4096*4096),'-p','MemorySwapMax=0',
-               '-p','RuntimeMaxSec=1800','/usr/bin/nice','-n','12']
-        cmd += sandbox(folder, target, env, external)
-        files = {p.name:sha(p) for p in folder.iterdir() if p.is_file()}
-        r = dict(profile=PROFILE, evidence='DEMO_NEW', authority=digest(auth), capacity=1,
-                 target=target, scene=scene.key, seed=scene.seed, world=scene.world,
-                 epoch=scene.epoch if target=='3d' else 1, id=part, cwd=str(folder),
-                 host_net=os.readlink('/proc/self/ns/net'), issued=time.time(),
-                 source=auth['source'], files=files, env=digest(sorted(env.items())),
-                 domain=env['ROS_DOMAIN_ID'], namespace=env['ROS_NAMESPACE'],
-                 policy_ms=100, control_ms=20, physics_ms=10, model='tailFK/396272',
-                 candidate=auth['candidate'], amendment=auth['amendment'])
-        require(auth == receipt(), LOCAL)
-        write(folder/'binding.json',r)
-        cmd += ['--ro-bind',str(folder/'binding.json'),str(folder/'binding.json')]
-        return handle,folder,cmd+PYTHON+['worker',digest(r)]
-    except BaseException:
-        handle.close()
-        raise
-
-
 def consume(stamp):
-    folder = Path.cwd()
-    r = json.loads((folder/'binding.json').read_bytes())
-    auth = receipt()
-    scene = catalog()[r['scene']]
-    layout(scene)
-    require(__debug__ and sys.orig_argv == PYTHON+['worker',stamp] and digest(r)==stamp
-            and r['authority']==digest(auth) and r['profile']==PROFILE and r['capacity']==1
-            and r['source']==auth['source']==sources() and r['target'] in TARGETS
-            and re.fullmatch('pf03-[0-9a-f]{32}',r['id']) and 0<=time.time()-r['issued']<30
-            and str(folder)==r['cwd'] and folder==RUNS/r['id']/'research/gazebo_lite'/scene.key
-            and r['world']==scene.world and r['seed']==scene.seed and not Path('batch').exists()
-            and digest(sorted(os.environ.items()))==r['env'], 'Sai ràng buộc phiên')
-    for name,value in r['files'].items():
-        verify(folder/name,value)
-    require(set(r['files'])==({ 'base.inc','control.inc','obs.inc','observe.inc','close.inc',
-                                  'launch.inc','experiment.inc','runner.inc','case.json','bias.json',
-                                  'seed.json','mode','model','model.urdf','boxes.sdf','scenes.json',
-                                  'presentation.config'} if r['target']=='3d' else set()),'Thiếu cấu hình')
-    dependencies(r['target'])
-    isolated(r['id'],r['host_net'])
-    require(os.getpid()==2 and r['epoch']==(scene.epoch if r['target']=='3d' else 1)
-            and r['candidate']==auth['candidate'] and r['amendment']==auth['amendment']
-            and r['domain']==os.environ['ROS_DOMAIN_ID'] and r['namespace']==os.environ['ROS_NAMESPACE'],
-            'Sai PID, domain, namespace hoặc nguồn')
-    # Khóa cấp phát do giao diện giữ. Khóa thực thi riêng sống đến khi worker thoát.
-    with AUTH.open('rb') as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            pass
-        else:
-            raise ValueError('Thiếu chủ cấp phát')
-    capacity = os.open(AUTH.parent,os.O_RDONLY | os.O_DIRECTORY)
-    fcntl.flock(capacity,fcntl.LOCK_EX | fcntl.LOCK_NB)
-    write(folder/'consumed.json',dict(binding=stamp, pid=os.getpid(), time=time.time()))
+    require(ROOT==Path('/app') and os.getpid()==2 and __debug__
+            and sys.orig_argv==PYTHON+['worker',stamp],LOCAL)
+    auth = json.loads(Path('/run/activation.json').read_bytes())
+    validate(auth,time.time(),auth['host'])
+    require(auth['issuer']==os.getuid() and auth['pins']==sha(ROOT/'demo/presentation.sha256'),LOCAL)
+    with socket.socket(fileno=os.dup(0)) as channel:
+        channel.settimeout(10)
+        require(peer(channel,auth['issuer'])==0,LOCAL)
+        require(os.getuid() not in (0,1000) and not os.isatty(0),LOCAL)
+        r = packet(channel)
+        require(r['authority']==digest(auth) and all(r[k]==auth[k] for k in
+                ('candidate','amendment','source','image','expires','issuer','model'))
+                and digest(r)==stamp and r['issuer']==os.getuid() and r['model']==MODEL
+                and r['target'] in TARGETS and 0<=time.time()-r['issued']<15
+                and r['issued']<r['expires'] and time.time()<r['expires']
+                and r['source']==sources() and r['profile']==PROFILE and r['capacity']==1
+                and re.fullmatch('pf03-[0-9a-f]{32}',r['id'])
+                and digest(sorted(os.environ.items()))==r['env'],LOCAL)
+        scene = catalog()[r['scene']]
+        layout(scene)
+        require(Path.cwd()==RUNS/r['id']/'research/gazebo_lite'/scene.key and
+                r['seed']==scene.seed and r['world']==scene.world and
+                r['epoch']==(scene.epoch if r['target']=='3d' else 1),LOCAL)
+        isolated(r['id'],r['host'])
+        dependencies(r['target'],Path('/'))
+        expected = json.loads((ROOT/'demo/inputs.json').read_bytes())
+        require(r['inputs']==(expected[scene.key] if r['target']=='3d' else {}),LOCAL)
+        for name,value in r['inputs'].items():
+            require(os.statvfs(name).f_flag & os.ST_RDONLY,LOCAL)
+            verify(Path(name),value)
+        send(channel,dict(ready=stamp))
+        require(packet(channel)==dict(consumed=stamp),LOCAL)
+    with open('/dev/null','rb') as null:
+        os.dup2(null.fileno(),0)
     return r,scene
