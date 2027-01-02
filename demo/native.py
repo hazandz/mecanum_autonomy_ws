@@ -148,7 +148,7 @@ class Display:
                 if policy_boundary else (None,)*360)
         require(len(rays)==360,'Thiếu tia')
         _, stamp, issued = ctx['issued']
-        state = 'Giữ sau T5' if ctx['success'] else 'Tiếp cận'
+        state = 'Đang đo giữ' if ctx['success'] else 'Tiếp cận'
         if final:
             state = 'Va chạm' if ctx['hit'] else 'Kết thúc'
         f = Frame(ctx['epoch'],t,(p.x,p.y,yaw),math.dist((p.x,p.y),self.e.scene.goal),
@@ -178,7 +178,8 @@ class Display:
         pos = ctx['state_at'](t)[0]
         t5 = ctx['success']
         hold = self.hold(ctx)
-        self.result = dict(reason=ctx['reason'],ns=t,hit=ctx['hit'],contacts=contacts,t5_ns=t5,hold=hold,
+        self.result = dict(reason=ctx['reason'],ns=t,hit=ctx['hit'],contacts=contacts,t5_ns=t5,hold_motion=hold,
+                           origin=ctx.get('origin'),hold=None,
                            distance=math.dist(pos,self.e.scene.goal))
 
     def hold(self,ctx):
@@ -209,6 +210,20 @@ class Display:
                 self.screen.kill()
                 self.screen.wait(timeout=1)
                 self.rc = -1
+
+
+def confirm_hold(result, rows):
+    # score.py.src yêu cầu mọi đoạn và mối nối sạch, không chỉ 301 mẫu cuối.
+    import itertools
+    require(result['reason']=='goal' and not result['hit'] and result['t5_ns']>0
+            and result['ns']-result['t5_ns']==3_000_000_000
+            and result['origin']<result['t5_ns'] and type(result['hold_motion']) is bool,
+            'Thiếu mốc giữ')
+    ticks = range(result['origin']+10**7,result['ns']+1,10**7)
+    for t,row in itertools.zip_longest(ticks,rows):
+        require(t and row and int(row['t'])==t and row['join']==row['segment']=='clear'
+                and row['ecm']=='[]','Vết va chạm thiếu, chưa rõ hoặc không sạch')
+    return dict(result,hold=result['hold_motion'],sweep='clear')
 
 
 def run_lite(episode):
@@ -249,7 +264,15 @@ def run_lite(episode):
             if done:
                 pid = None
                 require(status==0,'Lỗi phiên Gazebo, xem session.log')
-                return json.loads(Path('lite.json').read_bytes())
+                result = json.loads(Path('lite.json').read_bytes())
+                if result['reason']=='goal':
+                    import csv
+                    # Chỉ đọc dữ liệu phiên vừa đóng trong cùng sandbox, dùng bộ kiểm gốc.
+                    sp.run([sys.executable,'-B','-P',str(LITE/'panel/contact.py.src'),str(Path.cwd())],
+                           check=True,timeout=90,stdin=sp.DEVNULL)
+                    with Path('sweep.csv').open() as f:
+                        result = confirm_hold(result,csv.DictReader(f))
+                return result
             episode.check_resources('monitor')
             control = json.loads(Path('/run/ui/control.json').read_bytes())
             require(0<=time.monotonic()-control['mono']<2,'Giao diện bị gián đoạn')

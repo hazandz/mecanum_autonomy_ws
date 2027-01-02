@@ -94,8 +94,12 @@ class Correction(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reserve(d,'2'*32,'pf03-'+'3'*32)
             (d/(name+'.ok')).touch()
-            with self.assertRaises(FileExistsError):
-                reserve(d,'1'*32,'pf03-'+'3'*32)
+            with self.assertRaises(ValueError):
+                reserve(d,'2'*32,'pf03-'+'3'*32)
+            with TemporaryDirectory() as other:
+                gate.write(Path(other)/('1'*32),dict(id=name))
+                with self.assertRaises(FileExistsError):
+                    reserve(Path(other),'1'*32,'pf03-'+'3'*32)
             lock = d/'capacity'
             lock.touch()
             with gate.lock(lock):
@@ -106,6 +110,17 @@ try: lock(Path(sys.argv[1]))
 except ValueError: sys.exit(0)
 sys.exit(1)"""
                 subprocess.run([sys.executable,'-B','-c',code,str(lock)],check=True)
+
+    def test_hold_needs_clear_sweep(self):
+        from .native import confirm_hold
+        result = dict(reason='goal',origin=0,ns=4*10**9,t5_ns=10**9,hit=False,hold_motion=True)
+        rows = [dict(t=i*10**7,join='clear',segment='clear',ecm='[]') for i in range(1,401)]
+        self.assertTrue(confirm_hold(result,rows)['hold'])
+        for bad in (dict(join='hit'),dict(segment='unknown'),dict(ecm='[5]'),dict(t=1)):
+            with self.assertRaises(ValueError):
+                confirm_hold(result,[dict(rows[0],**bad),*rows[1:]])
+        with self.assertRaises(ValueError):
+            confirm_hold(result,rows[:-1])
 
     def test_image_must_be_trusted(self):
         with TemporaryDirectory() as tmp:

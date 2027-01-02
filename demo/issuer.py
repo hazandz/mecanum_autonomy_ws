@@ -1,6 +1,7 @@
 """Tiến trình cấp lượt do quản trị viên vận hành bằng UID riêng, không có quyền root."""
 import json
 import os
+import sys
 from pathlib import Path
 import re
 import secrets
@@ -29,15 +30,42 @@ def durable(path, obj):
         os.close(fd)
 
 
+def finished(old):
+    from .permission import protected
+    part = old.stem
+    start = json.loads(old.read_bytes())
+    end = old.with_suffix('.empty')
+    require(end.is_file() and not end.is_symlink(),'Chưa có chứng cứ dọn scope')
+    empty = json.loads(end.read_bytes())
+    require(empty['id']==part and empty['events'][-1]=='empty'
+            and empty['start']==sha(old) and start['time']<=empty['time']
+            and json.loads((old.parent/start['nonce']).read_bytes())==dict(id=part),LOCAL)
+    ok = old.with_suffix('.ok')
+    if not ok.is_file():
+        review = ADMIN/'review'/part
+        require(review.is_file(),'Cần rà soát lỗi')
+        protected(review)
+        require(json.loads(review.read_bytes())==dict(id=part,empty=sha(end),
+                disposition='REVIEWED_CLOSED'),LOCAL)
+        return
+    grant = old.with_suffix('.consumed')
+    consumed = json.loads(grant.read_bytes())
+    accepted = json.loads(ok.read_bytes())
+    require(not grant.is_symlink() and not ok.is_symlink() and empty['rc']==0
+            and empty['events']==['empty'] and empty['scope']==consumed['scope']
+            and start['time']<=consumed['time']<=empty['time']
+            and consumed['binding']==empty['binding']==accepted['binding']
+            and accepted['consumed']==sha(grant) and accepted['empty']==sha(end)
+            and re.fullmatch('[0-9a-f]{64}',accepted['result']),LOCAL)
+
+
 def reserve(ledger, nonce, part):
     # Ghi trước khi tạo bất cứ tiến trình nào. Mất issuer thì giữ khóa qua khởi động lại.
     require(re.fullmatch('[0-9a-f]{32}',nonce) and re.fullmatch('pf03-[0-9a-f]{32}',part),LOCAL)
     for old in ledger.iterdir():
         if old.suffix!='.start':
             continue
-        require(old.with_suffix('.empty').is_file() and
-                (old.with_suffix('.ok').is_file() or (ADMIN/'review'/old.stem).is_file()),
-                'Còn scope hoặc lỗi chưa kiểm')
+        finished(old)
     durable(ledger/nonce,dict(id=part))
     durable(ledger/(part+'.start'),dict(time=time.time(),nonce=nonce))
 
@@ -122,13 +150,25 @@ def desktop(pid):
             and fields['Type'] in ('x11','wayland'),LOCAL)
     proc = Path('/proc')/str(pid)
     require(('session-'+session+'.scope') in (proc/'cgroup').read_text().strip().split('/'),LOCAL)
+    # Không cấp thêm quyền đọc tiến trình. Nếu kernel che danh tính thì từ chối.
+    require((proc/'exe').samefile(sys.executable),LOCAL)
+    approved = {str(Path(name).resolve()):value for value,name in
+                (row.split() for row in (ADMIN/'host.sha256').read_text().splitlines())}
+    for row in (proc/'maps').read_text().splitlines():
+        fields = row.split(maxsplit=5)
+        if 'x' not in fields[1] or (len(fields)==6 and fields[5] in ('[vdso]','[vsyscall]')):
+            continue
+        require(len(fields)==6 and fields[5] in approved and
+                Path(fields[5]).stat().st_ino==int(fields[4])
+                and sha(Path(fields[5]))==approved[fields[5]],'Ánh xạ thực thi chưa ghim')
     return (proc/'cmdline').read_bytes().decode().strip('\0').split('\0')
 
 
 def supervise(sock, scope, part, controls, check, started):
     last = started
     limit = started+1770
-    seq = -1
+    seq = 0
+    state = 'play'
     while scope.proc.poll() is None:
         check()
         now = time.monotonic()
@@ -140,7 +180,9 @@ def supervise(sock, scope, part, controls, check, started):
                 and c['state'] in ('play','pause','stop','reset') and c['speed'] in Player.speeds
                 and type(c['seq']) is int and c['seq']>=seq and 0<=time.monotonic()-c['mono']<2
                 and c['mono']>last, 'Sai nhịp desktop')
-        last,seq = c['mono'],c['seq']
+        require((c['seq']>seq or c['state']==state)
+                and (state not in ('stop','reset') or state==c['state']), 'Không mở lại sau dừng')
+        last,seq,state = c['mono'],c['seq'],c['state']
         if c['state'] in ('stop','reset'):
             limit = min(limit,now+15)
         atomic(controls/'control.json',c)
@@ -219,10 +261,24 @@ def serve(sock):
                 admit(sock,scope,parent,r,b,controls)
             finally:
                 rc = scope.close()
-                durable(LEDGER/(part+'.empty'),dict(events=scope.events,rc=rc,time=time.time()))
+                durable(LEDGER/(part+'.empty'),dict(id=part,scope=scope.inode,binding=digest(b),
+                        start=sha(LEDGER/(part+'.start')),events=scope.events,rc=rc,time=time.time()))
         require(rc==0 and receipt()==r,LOCAL)
-        durable(LEDGER/(part+'.ok'),dict(binding=digest(b)))
+        require(scope.events==['empty'],LOCAL)
         send(sock,dict(exit=0,id=part))
+        # Không ghi .ok cho đến khi desktop kiểm cả kết quả và mốc cuối.
+        end = time.monotonic()+3
+        while True:
+            require(time.monotonic()<end and receipt()==r,LOCAL)
+            ack = packet(sock)
+            if 'result' in ack:
+                break
+            require(ack.get('id')==part and 'mono' in ack,LOCAL)
+        result = folder/'result.json'
+        require(result.is_file() and not result.is_symlink() and result.stat().st_size<=65536
+                and ack==dict(id=part,result=sha(result)),LOCAL)
+        durable(LEDGER/(part+'.ok'),dict(binding=digest(b),result=ack['result'],
+                consumed=sha(LEDGER/(part+'.consumed')),empty=sha(LEDGER/(part+'.empty'))))
 
 
 def main():

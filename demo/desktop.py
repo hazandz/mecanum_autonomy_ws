@@ -1,4 +1,5 @@
 """Giao diện chỉ đọc snapshot và ghi trạng thái điều khiển giữa các bước."""
+import hashlib
 import json
 import os
 import secrets
@@ -119,7 +120,8 @@ class Desktop(W.QWidget):
         for k,b in self.buttons.items():
             b.setVisible(k in ('stop','reset') or (k=='play' and idle)
                          or (k=='pause' and self.state=='play') or (k=='resume' and self.state=='pause'))
-            b.setEnabled(k!='stop' or self.state in ('play','pause'))
+            b.setEnabled(self.state not in ('stop','reset') and
+                         (k!='stop' or self.state in ('play','pause')))
         self.save.setEnabled(bool(self.frames) and (idle or self.paused))
         if self.mode=='3d':
             self.capture.setEnabled(not idle and self.paused)
@@ -236,20 +238,22 @@ class Desktop(W.QWidget):
         if self.reader:
             self.reader.close()
             self.reader = None
-        self.proc.close()
-        self.proc = None
+        channel,self.proc = self.proc,None
         self.viewer.hide()
         try:
             require(rc==0,'Phiên bị chặn hoặc lỗi. Xem '+str(self.folder.parents[2]/'session.log'))
-            r = json.loads(read_file(self.folder/'result.json'))
+            raw = read_file(self.folder/'result.json')
+            r = json.loads(raw)
             if r.get('hit') or 'hold' in r:
                 self.terminal(r)
             text = {'goal':'Đạt T5','collision':'Va chạm','stuck':'Mắc kẹt','horizon':'Hết thời gian',
                     'OOB':'Ngoài biên','stop':'Đã dừng','reset':'Đặt lại'}[r['reason']]
-            if r['reason']=='goal' and 'hold' in r:
+            if r['reason']=='goal' and self.mode=='3d':
+                require(r['sweep']=='clear' and type(r['hold']) is bool,'Thiếu kiểm chứng giữ')
                 text += ' · giữ 3 s đạt' if r['hold'] else ' · giữ 3 s không đạt'
             if 'distance' in r:
                 text += f" · cuối {r['distance']:.3f} m"
+            send(channel,dict(id=self.binding['id'],result=hashlib.sha256(raw).hexdigest()))
             self.status.setText(text)
             if self.state=='reset':
                 self.clear()
@@ -257,6 +261,7 @@ class Desktop(W.QWidget):
             self.status.setText('INFRA_ABORT · '+str(exc))
             self.status.setToolTip(str(self.folder.parents[2]/'session.log'))
         finally:
+            channel.close()
             self.state = 'idle'
             self.refresh()
         if self.closing:
@@ -300,7 +305,8 @@ class Desktop(W.QWidget):
     def closeEvent(self,event):
         if self.proc:
             self.closing = True
-            self.command('stop')
+            if self.state not in ('stop','reset'):
+                self.command('stop')
             event.ignore()
         else:
             event.accept()
