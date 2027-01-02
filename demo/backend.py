@@ -31,8 +31,13 @@ def _definitions(path, names, scope):
 
 
 def basic(scene, session):
-    from .session import validate
-    validate(sys.orig_argv[-1], 'BASIC', 'basic')
+    from .episode import Episode
+    if type(session) is Episode:
+        session.confirm('2d', scene)
+    else:
+        from .session import validate
+        validate(sys.orig_argv[-1], 'BASIC', 'basic')
+        require(not scene.box, 'BASIC lịch sử chỉ hỗ trợ fk00')
     session.check_resources('reset')
     # Chỉ ghép trong tiến trình riêng của đúng một cảnh vì Env gắn F.rays và F.sweep.
     validate_layout(scene, scene.start, scene.goal)
@@ -52,7 +57,7 @@ def basic(scene, session):
     ref = json.loads((PPO/'blind.json').read_bytes())[int(scene.key[2:])]
     require(ref['seed'] == scene.seed and ref['kind'] == scene.kind and not ref['motion']
             and tuple(ref['start']) == scene.start and tuple(ref['goal']) == scene.goal
-            and tuple(ref['bias']) == scene.bias and not ref['blocks'], 'Sai BASIC')
+            and tuple(ref['bias']) == scene.bias and ref['blocks'] == ([list(scene.box)] if scene.box else []), 'Sai BASIC')
     engine = scope['Env']([ref])
     policy = adapter.load('tailFK')
     session.engine = engine
@@ -64,7 +69,9 @@ def basic(scene, session):
         s = engine.state
         rays = tuple(v if math.isfinite(v) and .1 <= v <= 8 else None for v in scan.data)
         return Frame(s.epoch, scan.ns, tuple(s.p), s.distance, tuple(fk.data[1]),
-                     limiter.velocity(s.limiter), receipt.ns, rays, state, reward)
+                     limiter.velocity(s.limiter), receipt.ns, rays, state, reward,
+                     xyz_q=(*s.p[:2], 0., 0., 0., math.sin(s.p[2]/2), math.cos(s.p[2]/2)),
+                     observation=tuple(map(float, observation)), hit=bool(s.contact))
 
     def advance():
         nonlocal observation

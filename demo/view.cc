@@ -11,12 +11,19 @@
 #include <QQuickWindow>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <unistd.h>
 #include <iostream>
 
+#ifdef PRESENTATION
+#include "marks.hh"
+#endif
 class Camera final : public QObject {
+#ifdef PRESENTATION
+  Marks marks;
+#endif
   bool lit = false;
   unsigned int visible = 0;
 
@@ -27,6 +34,9 @@ class Camera final : public QObject {
       return true;
     if (event->type() == gz::gui::events::Render::kType) {
       auto scene = gz::rendering::sceneFromFirstRenderEngine();
+#ifdef PRESENTATION
+      marks.update(scene);
+#endif
       if (scene && visible != scene->VisualCount()) {
         visible = scene->VisualCount();
         // Tái áp dụng ánh sáng sau scene/info. Chỉ hiển thị vật liệu của client.
@@ -68,8 +78,14 @@ class Camera final : public QObject {
 
 int main(int argc, char **argv) {
   QFile receipt("../observer.json"), config(PF_CONFIG), group("/proc/self/cgroup");
+#ifdef PRESENTATION
+  auto part = qgetenv("GZ_PARTITION");
+  if (argc != 1 || !part.startsWith("pf03-") || part.size()!=37 ||
+      !group.open(QIODevice::ReadOnly) || !group.readAll().contains("/"+part+".scope\n") ||
+#else
   if (argc != 1 || qgetenv("GZ_PARTITION") != PF_PART ||
       !group.open(QIODevice::ReadOnly) || !group.readAll().contains("/" PF_PART ".scope\n") ||
+#endif
       !receipt.open(QIODevice::ReadOnly) ||
       QJsonDocument::fromJson(receipt.readAll()).object()["pid"].toInt() != getppid() ||
       !config.open(QIODevice::ReadOnly) ||
@@ -81,12 +97,33 @@ int main(int argc, char **argv) {
   if (!window) return 3;
   window->installEventFilter(&camera);
   app.installEventFilter(&camera);
-  if (!app.LoadConfig(PF_CONFIG)) return 4;
+  if (!app.LoadConfig(QFileInfo(config).absoluteFilePath().toStdString())) return 4;
   window->SetShowDrawer(false);
   window->SetShowPluginMenu(false);
   window->SetShowDialogOnExit(false);
   window->SetDefaultExitAction(gz::gui::ExitAction::CLOSE_GUI);
+#ifdef PRESENTATION
+  auto w = window->QuickWindow();
+  w->setTitle("Trực tiếp PPO  /  Gazebo Harmonic  /  LITE · vận tốc thân  /  DEMO_NEW");
+  auto screen = w->screen()->availableGeometry();
+  int size = std::min(screen.width()-32,screen.height()-96);
+  w->setGeometry(screen.left()+12,screen.top()+32,size,size);
+  w->setMinimumSize(QSize(size,size));
+  w->setMaximumSize(QSize(size,size));
+  QTimer timer;
+  QObject::connect(&timer,&QTimer::timeout,[&]() {
+    if (QFile::exists("../closing")) { app.quit(); return; }
+    QFile pulse("../gui.pulse");
+    if (pulse.open(QIODevice::WriteOnly)) pulse.write("1");
+    if (QFile::exists("../capture")) {
+      QFile::remove("../capture");
+      w->grabWindow().save("../gazebo-"+QString::number(QDateTime::currentMSecsSinceEpoch())+".png");
+    }
+  });
+  timer.start(200);
+#else
   window->QuickWindow()->setTitle("Mecanum  /  DEMO_NEW  /  Gazebo LITE  /  fk00");
   window->QuickWindow()->setPosition(900, 80);
+#endif
   return app.exec();
 }

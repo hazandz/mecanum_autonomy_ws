@@ -1,4 +1,4 @@
-"""Toàn cảnh và chú thích chỉ dùng cho phiên phát lại ngoại tuyến."""
+"""Toàn cảnh và chú thích từ các mẫu hiển thị."""
 import math
 from PyQt5.QtCore import Qt, QPointF, QRectF
 from PyQt5.QtGui import QColor, QFont, QPainter, QPen, QPolygonF, QTransform
@@ -38,7 +38,7 @@ def viewport(width, height, exported):
     return transform.translate(-373, -328), ui, top, bottom
 
 
-def overview(p, width, height, scene, frames, index, follow, outline, tilted, exported):
+def overview(p, width, height, scene, frames, index, follow, outline, tilted, exported, live=False):
     p.save()
     p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
     p.fillRect(QRectF(0, 0, width, height), QColor('#f9fafb'))
@@ -188,7 +188,8 @@ def overview(p, width, height, scene, frames, index, follow, outline, tilted, ex
     if exported:
         p.fillRect(QRectF(0, 0, right, 36), QColor('white'))
         view = '3D dựng lại' if tilted else '2D'
-        label(14, 23, f'Phát lại FINAL48   ·   PPO tailFK   ·   {scene.key}   ·   {view}', 15)
+        caption = 'DEMO_NEW' if live else 'Phát lại FINAL48'
+        label(14, 23, f'{caption}   ·   PPO tailFK   ·   {scene.key}   ·   {view}', 15)
         clock = timing(frames, index)
         label(right-14-p.fontMetrics().horizontalAdvance(clock), 23, clock, 15)
     pen('#cdd1d5')

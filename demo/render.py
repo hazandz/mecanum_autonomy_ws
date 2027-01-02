@@ -61,16 +61,17 @@ def title(s):
 
 def draw(p, width, height, s, frames, index, mode=REPLAY, full=False, follow=False, outline=False,
          tilted=False, details=False, *, exported=False):
-    if mode == REPLAY:
+    overview_mode = mode == REPLAY or mode.startswith("DEMO_NEW")
+    if overview_mode:
         from .overview import overview
         # Khi xuất đồ thị, dành riêng cột phải để tránh che bản đồ và chú giải.
         overview(p, width*742/1120 if details else width, height, s, frames, index,
-                 follow, outline, tilted, exported)
+                 follow, outline, tilted, exported, mode != REPLAY)
         if not details:
             return
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
-    if mode != REPLAY:
+    if not overview_mode:
         p.fillRect(0, 0, width, height, QColor('#edf2f7'))
     scale = min(width/1120, height/656)
     p.translate((width-scale*1120)/2, (height-scale*656)/2)
@@ -98,7 +99,7 @@ def draw(p, width, height, s, frames, index, mode=REPLAY, full=False, follow=Fal
     def line(x, y, u, v):
         p.drawLine(QPointF(x, y), QPointF(u, v))
 
-    if mode == REPLAY:
+    if overview_mode:
         # Dành bên phải cho đồ thị. Giữ nguyên bản đồ cùng khung giờ ở trái.
         p.fillRect(QRectF(742, 0, 378, 656), QColor('#edf2f7'))
         p.translate(210, 0)
@@ -237,16 +238,16 @@ def image(scene, frames, index, mode=REPLAY, full=False, follow=False, outline=F
     return out
 
 
-def video(folder, scene, frames, full, follow, outline, tilted, progress):
+def video(folder, scene, frames, full, follow, outline, tilted, progress, mode=REPLAY):
     import cv2
     import numpy as np
     cv2.setNumThreads(1)
-    path = folder/'replay.mp4'
+    path = folder/('replay.mp4' if mode == REPLAY else 'DEMO_NEW-2d.mp4')
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), 10, (2240, 1312))
     try:
         require(writer.isOpened(), 'Không có encoder mp4v')
         for i in range(len(frames)):
-            im = image(scene, frames, i, REPLAY, full, follow, outline, tilted)
+            im = image(scene, frames, i, mode, full, follow, outline, tilted)
             buf = im.constBits().asstring(im.sizeInBytes())
             writer.write(cv2.cvtColor(np.frombuffer(buf, 'u1').reshape(im.height(), im.width(), 4),
                                       cv2.COLOR_BGRA2BGR))
@@ -263,7 +264,7 @@ def video(folder, scene, frames, full, follow, outline, tilted, progress):
 
 
 def export(folder, scene, frames, index, mode=REPLAY, full=False, follow=False, outline=False, *, movie=False, tilted=False, progress=None):
-    require(not movie or mode == REPLAY, 'Chỉ video phát lại')
+    require(not movie or mode == REPLAY, "Chỉ video phát lại")
     folder.mkdir(parents=True, exist_ok=False)
     identity = asdict(scene)
     if mode != REPLAY:
@@ -295,4 +296,4 @@ def export(folder, scene, frames, index, mode=REPLAY, full=False, follow=False, 
     for name, i in [('snapshot', index), ('plots', len(frames)-1)]:
         require(image(scene, frames, i, mode, full, follow, outline, tilted, name == "plots").save(str(folder/(name+'.png'))), 'Lỗi PNG')
     if movie:
-        video(folder, scene, frames, full, follow, outline, tilted, progress)
+        video(folder, scene, frames, full, follow, outline, tilted, progress, mode)
