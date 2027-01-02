@@ -6,6 +6,7 @@ from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QPainter, QPixmap
 from .control import Player
 from .data import replay
+from .overview import timing
 from .render import REPLAY, LIVE, draw, export, title, sprite, image
 
 STYLE = """
@@ -20,6 +21,24 @@ QSlider::groove:horizontal {background:#ccdae8; height:6px}
 QSlider::sub-page:horizontal {background:#007866}
 QSlider::handle:horizontal {width:16px; margin:-5px 0; border-radius:8px; background:#007866}
 """
+
+
+REPLAY_STYLE = """
+QWidget {background:#f3f3f3; color:#24272a}
+QPushButton, QComboBox {padding:4px 8px; background:white; border:1px solid #b9bdc1; border-radius:3px}
+QPushButton:hover, QComboBox:hover, QMenu::item:selected {background:#e3edf7}
+QPushButton:focus, QComboBox:focus {border-color:#2063a0}
+QPushButton:disabled, QComboBox:disabled {color:#73777b; background:#ededed}
+QMenu {background:white; border:1px solid #bbb}
+QMenu::item {padding:5px 16px}
+QSlider::groove:horizontal {background:#c5c9cd; height:4px}
+QSlider::sub-page:horizontal {background:#356995}
+QSlider::handle:horizontal {width:14px; margin:-5px 0; border-radius:7px; background:#245b8d}
+QSlider:focus {outline:1px solid #245b8d}
+"""
+
+
+SCENE_NAMES = {'open': 'Phòng trống', 'static': 'Vật cản tĩnh', 'wide': 'Vòng tránh'}
 
 
 class Canvas(W.QWidget):
@@ -43,8 +62,8 @@ class Canvas(W.QWidget):
 class Window(W.QWidget):
     def __init__(self, scenes, selected, root, engine=None, *, tilted=False):
         super().__init__()
-        self.setStyleSheet(STYLE)
-        self.setWindowTitle('Mecanum   /   '+(LIVE if engine else REPLAY))
+        self.setStyleSheet(STYLE if engine else REPLAY_STYLE)
+        self.setWindowTitle('Mecanum   /   '+LIVE if engine else 'Mecanum — PPO tailFK')
         self.scenes, self.root, self.engine = scenes, root, engine
         self.mode = LIVE+' 2D' if engine else REPLAY
         self.timer = QTimer(self)
@@ -53,20 +72,29 @@ class Window(W.QWidget):
         layout = W.QVBoxLayout(self)
         header = W.QHBoxLayout()
         layout.addLayout(header)
-        brand = W.QLabel('Mecanum   /   '+('BASIC' if engine else 'Phát lại FINAL48'))
-        brand.setObjectName('brand')
-        header.addWidget(brand)
-        header.addStretch()
+        if engine:
+            brand = W.QLabel('Mecanum   /   BASIC')
+            brand.setObjectName('brand')
+            header.addWidget(brand)
+            header.addStretch()
+        else:
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(0)
+            header.setContentsMargins(12, 7, 12, 7)
+            header.setSpacing(7)
+            header.addWidget(W.QLabel('Cảnh'))
         self.selector = W.QComboBox()
         self.selector.setAccessibleName('Cảnh')
         for scene in scenes.values():
-            self.selector.addItem(title(scene), scene.key)
+            name = title(scene) if engine else f'{scene.key} – {SCENE_NAMES[scene.kind]}'
+            self.selector.addItem(name, scene.key)
         self.selector.setCurrentIndex(self.selector.findData(selected))
         self.selector.setEnabled(engine is None)
         header.addWidget(self.selector)
         self.projection = W.QComboBox()
-        self.projection.addItems(['Bản đồ 2D', 'Dựng lại 3D'])
+        self.projection.addItems(['2D', '3D'])
         self.projection.setAccessibleName('Góc nhìn')
+        self.projection.setToolTip('Bản đồ 2D hoặc dựng lại 3D từ bản ghi')
         self.projection.setCurrentIndex(int(tilted))
         self.projection.setVisible(engine is None)
         header.addWidget(self.projection)
@@ -75,25 +103,35 @@ class Window(W.QWidget):
         model.addItem('tailFK  ·  CP1792')
         model.setVisible(engine is not None)
         header.addWidget(model)
-        self.full = W.QCheckBox('Toàn cảnh')
+        view = W.QCheckBox if engine else W.QRadioButton
+        self.full = view('Toàn cảnh')
         if not engine:
             self.full.setChecked(True)
-            self.full.clicked.connect(lambda: self.full.setChecked(True))
-        self.full.setShortcut('M')
+        if engine:
+            self.full.setShortcut('M')
+        else:
+            W.QShortcut('M', self, activated=self.full.click)
         self.full.setToolTip('Trở về toàn cảnh (M)')
-        self.follow = W.QCheckBox('Bám xe')
+        self.follow = view('Bám xe')
+        self.follow.setToolTip('Bám xe (F)')
         self.outline = W.QCheckBox('Biên va chạm')
         for check in (self.full, self.follow, self.outline):
             header.addWidget(check)
-        self.full.toggled.connect(lambda on: on and self.follow.setChecked(False))
-        self.follow.toggled.connect(lambda on: on and self.full.setChecked(False))
-        if not engine:
-            self.follow.toggled.connect(lambda on: self.full.setChecked(not on))
+        if engine:
+            self.full.toggled.connect(lambda on: on and self.follow.setChecked(False))
+            self.follow.toggled.connect(lambda on: on and self.full.setChecked(False))
+        else:
+            header.addStretch()
+            header.addWidget(W.QLabel('Phát lại FINAL48 · PPO'))
         self.follow.toggled.connect(self.refresh)
         self.outline.toggled.connect(self.refresh)
         self.canvas = Canvas()
+        if not engine:
+            self.canvas.setMinimumSize(760, 390)
+            self.canvas.setAccessibleName('Bản đồ phát lại FINAL48')
         self.details = W.QPushButton('Chi tiết')
         self.details.setVisible(engine is None)
+        self.details.setToolTip('Xem số liệu khi dừng (D)')
         self.details.clicked.connect(self.show_details)
         header.addWidget(self.details)
         self.projection.currentIndexChanged.connect(self.refresh)
@@ -101,16 +139,30 @@ class Window(W.QWidget):
         self.slider = W.QSlider(Qt.Horizontal)
         self.slider.setAccessibleName('Mốc phát lại')
         self.slider.setVisible(engine is None)
-        layout.addWidget(self.slider)
+
         bar = W.QHBoxLayout()
         layout.addLayout(bar)
+        if not engine:
+            bar.setContentsMargins(12, 7, 12, 7)
+            bar.setSpacing(12)
         self.buttons = {}
         for key, label in [('start', 'Bắt đầu'), ('pause', 'Tạm dừng'),
                            ('resume', 'Tiếp tục'), ('reset', 'Đặt lại')]:
             btn = self.buttons[key] = W.QPushButton(label)
+            if not engine and key != 'reset':
+                btn.setText('Tạm dừng' if key == 'pause' else 'Phát')
+                btn.setFixedWidth(btn.fontMetrics().horizontalAdvance('Tạm dừng')+28)
+                btn.setToolTip('Phát hoặc tạm dừng (Space)')
             btn.clicked.connect(lambda _, k=key: self.command(k))
             bar.addWidget(btn)
         self.buttons['start'].setObjectName('go')
+        if not engine:
+            self.clock = W.QLabel()
+            self.buttons['reset'].setToolTip('Về đầu (R)')
+            bar.addWidget(self.slider, 1)
+            self.clock.setMinimumWidth(self.clock.fontMetrics().horizontalAdvance(
+                '120.0 / 120.0 s     Cách đích 8.888 m'))
+            bar.addWidget(self.clock)
         self.speed = W.QComboBox()
         self.speed.setAccessibleName('Tốc độ hiển thị')
         for n in Player.speeds:
@@ -118,16 +170,21 @@ class Window(W.QWidget):
         self.speed.setCurrentIndex(2)
         bar.addWidget(self.speed)
         self.status = W.QLabel()
-        bar.addWidget(self.status)
-        bar.addStretch()
-        self.save = W.QPushButton('Xuất PNG + CSV')
-        bar.addWidget(self.save)
-        self.save.clicked.connect(lambda: self.save_files(False))
-        self.movie = W.QPushButton('Xuất MP4')
-        self.movie.setVisible(engine is None)
-        self.movie.clicked.connect(lambda: self.save_files(True))
-        bar.addWidget(self.movie)
         if not engine:
+            self.status.setMinimumWidth(self.status.fontMetrics().horizontalAdvance('Đang phát'))
+        bar.addWidget(self.status)
+        if engine:
+            bar.addStretch()
+            self.save = W.QPushButton('Xuất PNG + CSV')
+            bar.addWidget(self.save)
+            self.save.clicked.connect(lambda: self.save_files(False))
+        else:
+            self.save = W.QPushButton('Xuất')
+            menu = W.QMenu(self.save)
+            menu.addAction('PNG và CSV', lambda: self.save_files(False))
+            menu.addAction('Video MP4', lambda: self.save_files(True))
+            self.save.setMenu(menu)
+            header.addWidget(self.save)
             W.QShortcut('Space', self, activated=self.toggle_play)
             W.QShortcut('R', self, activated=lambda: self.buttons['reset'].click())
             W.QShortcut('F', self, activated=self.follow.click)
@@ -137,7 +194,10 @@ class Window(W.QWidget):
         self.speed.currentIndexChanged.connect(self.pace)
         self.slider.valueChanged.connect(self.seek)
         screen = self.screen().availableGeometry()
-        self.resize(min(1140, screen.width()), min(780, screen.height()-50))
+        if engine:
+            self.resize(min(1140, screen.width()), min(780, screen.height()-50))
+        else:
+            self.resize(min(1366, screen.width()), min(900, screen.height()-48))
         self.load()
 
     def load(self):
@@ -163,10 +223,14 @@ class Window(W.QWidget):
         state = player.state if player else 'INVALID'
         for key, allowed in [('start', 'Chờ'), ('pause', 'Đang phát'), ('resume', 'Tạm dừng')]:
             self.buttons[key].setEnabled(state == allowed)
+            if not self.engine:
+                active = state == allowed or (key == 'start' and state not in ('Đang phát', 'Tạm dừng'))
+                self.buttons[key].setVisible(active)
         self.buttons['reset'].setEnabled(player is not None and state != 'Đã đóng')
         self.save.setEnabled(state not in ('Đang phát', 'INVALID', 'Đã đóng'))
         self.slider.setEnabled(self.save.isEnabled())
-        self.movie.setEnabled(self.save.isEnabled())
+        if not self.engine:
+            self.clock.setText(timing(player.frames, player.index) if player else '')
         self.details.setEnabled(self.save.isEnabled())
         self.canvas.tilted = self.projection.currentIndex() == 1
         if self.canvas.tilted:
@@ -220,12 +284,13 @@ class Window(W.QWidget):
 
     def show_details(self):
         dialog = W.QDialog(self)
-        dialog.setWindowTitle('Chi tiết bản ghi · '+self.scene.key)
+        dialog.setWindowTitle('Phát lại FINAL48 · Chi tiết '+self.scene.key)
         layout = W.QHBoxLayout(dialog)
         plot = W.QLabel()
-        pix = image(*self.canvas.content, details=True)
+        pix = image(*self.canvas.content, tilted=self.canvas.tilted, details=True)
         plot.setPixmap(QPixmap.fromImage(pix.copy(1498, 16, 718, 1280))
-                       .scaled(395, 548, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+                       .scaled(380, min(610, self.screen().availableGeometry().height()-110),
+                               Qt.KeepAspectRatio, Qt.SmoothTransformation))
         layout.addWidget(plot)
         frame = self.player.current
         values = W.QPlainTextEdit()
@@ -238,6 +303,7 @@ class Window(W.QWidget):
             if frame.observation else 'Không có tại outcome'))
         layout.addWidget(values)
         dialog.exec()
+        dialog.deleteLater()
         self.activateWindow()
 
     def save_files(self, movie):

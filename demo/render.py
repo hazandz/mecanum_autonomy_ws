@@ -60,10 +60,12 @@ def title(s):
 
 
 def draw(p, width, height, s, frames, index, mode=REPLAY, full=False, follow=False, outline=False,
-         tilted=False, details=False):
+         tilted=False, details=False, *, exported=False):
     if mode == REPLAY:
         from .overview import overview
-        overview(p, width, height, s, frames, index, follow, outline, tilted)
+        # Khi xuất đồ thị, dành riêng cột phải để tránh che bản đồ và chú giải.
+        overview(p, width*742/1120 if details else width, height, s, frames, index,
+                 follow, outline, tilted, exported)
         if not details:
             return
     p.save()
@@ -228,7 +230,8 @@ def image(scene, frames, index, mode=REPLAY, full=False, follow=False, outline=F
     out = QImage(2240, 1312, QImage.Format_RGB32)
     p = QPainter(out)
     try:
-        draw(p, out.width(), out.height(), scene, frames, index, mode, full, follow, outline, tilted, details)
+        draw(p, out.width(), out.height(), scene, frames, index, mode, full, follow,
+             outline, tilted, details, exported=True)
     finally:
         p.end()
     return out

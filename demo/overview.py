@@ -1,28 +1,51 @@
 """Toàn cảnh và chú thích chỉ dùng cho phiên phát lại ngoại tuyến."""
 import math
 from PyQt5.QtCore import Qt, QPointF, QRectF
-from PyQt5.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
+from PyQt5.QtGui import QColor, QFont, QPainter, QPen, QPolygonF, QTransform
 
 from .world import Camera, beams, solids
-from .render import vehicle, INK, MUTED, TEAL, BLUE
+from .render import vehicle, TEAL, BLUE
 
 PATH = '#008063'
 START = '#5037ad'
 GOAL = '#bd2349'
-GOLD = '#c46519'
+GOLD = '#c47a24'
+INK = '#30363b'
 
 
 def trail(frames, index):
     return [f.pose[:2] for f in frames[:index+1]]
 
 
-def overview(p, width, height, scene, frames, index, follow, outline, tilted):
+def collision_text(hit):
+    return {None: 'Chưa có kết quả va chạm', True: 'Có va chạm', False: 'Không va chạm'}[hit]
+
+
+def timing(frames, index):
+    f = frames[index]
+    elapsed = (f.ns-frames[0].ns)/1e9
+    duration = (frames[-1].ns-frames[0].ns)/1e9
+    return f'{elapsed:.1f} / {duration:.1f} s     Cách đích {f.distance:.3f} m'
+
+
+def viewport(width, height, exported):
+    # Camera giữ hệ tọa độ của R4. Chỉ đổi tỷ lệ đồng nhất và vị trí trên cửa sổ.
+    ui = min(width/900, height/500, 2 if exported else 1)
+    top = 36*ui if exported else 0
+    bottom = height-34*ui
+    scale = min(width/712, (bottom-top)/626)
+    transform = QTransform().translate(width/2, (top+bottom)/2).scale(scale, scale)
+    return transform.translate(-373, -328), ui, top, bottom
+
+
+def overview(p, width, height, scene, frames, index, follow, outline, tilted, exported):
     p.save()
     p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-    p.fillRect(0, 0, width, height, QColor('#eef3f8'))
-    scale = min(width/1120, height/656)
-    p.translate((width-scale*1120)/2, (height-scale*656)/2)
-    p.scale(scale, scale)
+    p.fillRect(QRectF(0, 0, width, height), QColor('#f9fafb'))
+    transform, ui, top, bottom = viewport(width, height, exported)
+    p.save()
+    p.setClipRect(QRectF(0, top, width, bottom-top))
+    p.setWorldTransform(transform, True)
     f = frames[index]
     boxes = solids(scene)
     xy = Camera(boxes, tilted, f.pose[:2] if follow else None)
@@ -32,13 +55,8 @@ def overview(p, width, height, scene, frames, index, follow, outline, tilted):
         p.setPen(QPen(QColor(color), w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.setBrush(Qt.NoBrush)
 
-    def rect(x, y, w, h, color, radius=10):
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(color))
-        p.drawRoundedRect(QRectF(x, y, w, h), radius, radius)
-
     def label(x, y, value, size=16, color=INK, bold=False):
-        font = QFont('DejaVu Sans')
+        font = QFont()
         font.setPixelSize(size)
         font.setBold(bold)
         p.setFont(font)
@@ -60,20 +78,17 @@ def overview(p, width, height, scene, frames, index, follow, outline, tilted):
     def block(name):
         b = boxes[name]
         obstacle = name == 'obstacle'
-        edge = '#913d0d' if obstacle else '#253c52'
+        edge = '#82430f' if obstacle else '#333c44'
         base, top = corners(b, 0), corners(b, b[4])
         if tilted:
-            for i, color in enumerate(('#d97724', '#a94c10') if obstacle
-                                      else ('#698399', '#47627a')):
+            for i, color in enumerate(('#cc812e', '#9f5816') if obstacle
+                                      else ('#88939b', '#697680')):
                 polygon([base[i], base[i+1], top[i+1], top[i]], color, edge)
-        polygon(top, '#ffb248' if obstacle else '#314c64', edge)
+        polygon(top, '#efaa51' if obstacle else '#46525c', edge)
 
-    rect(8, 8, 730, 640, '#fcfdff', 18)
-    p.save()
-    p.setClipRect(QRectF(12, 12, 722, 632))
-    polygon(corners((-4, 4, -4, 4, 0), 0), '#f5f9fc')
+    polygon(corners((-4, 4, -4, 4, 0), 0), '#ffffff')
     for i in range(-8, 9):
-        pen('#c9d7e2' if i % 2 == 0 else '#e1eaf1', 1 if i % 2 == 0 else .7)
+        pen('#c3cad0' if i % 2 == 0 else '#e5e9ec', 1 if i % 2 == 0 else .7)
         p.drawLine(xy(i/2, -4), xy(i/2, 4))
         p.drawLine(xy(-4, i/2), xy(4, i/2))
     block('X-1')
@@ -91,11 +106,11 @@ def overview(p, width, height, scene, frames, index, follow, outline, tilted):
                 fan = [source, hits[i]]
             fan.append(hits[(i+1) % 360])
         if fan and (not join or i == 359):
-            polygon(fan, '#272491ef')
+            polygon(fan, '#1c328ac8')
             fan = []
     for i, point in enumerate(hits):
         if point is not None:
-            pen('#582277d2' if i % 5 == 0 else '#212277d2', .95 if i % 5 == 0 else .65)
+            pen('#573976a8' if i % 5 == 0 else '#213976a8', .95 if i % 5 == 0 else .65)
             p.drawLine(source, point)
 
     # Mặt gần trong suốt để không che điểm đo trên mặt trong của tường.
@@ -116,20 +131,34 @@ def overview(p, width, height, scene, frames, index, follow, outline, tilted):
     pen('white', 3)
     p.setBrush(QColor(START))
     p.drawEllipse(start, 7, 7)
-    pen(GOAL, 2)
+    pen(GOAL, 2.5)
     p.drawPolygon(QPolygonF([xy(scene.goal[0]+.05*math.cos(i*math.pi/32),
                                scene.goal[1]+.05*math.sin(i*math.pi/32)) for i in range(64)]))
 
-    if tilted:
-        from .mesh import SIDE, model
-        im = model(f, xy)
-
-    def robot(center, ratio):
-        if tilted:
-            side = SIDE*ratio
-            p.drawImage(QRectF(center.x()-side/2, center.y()-side/2, side, side), im)
-        else:
-            vehicle(p, center, ratio, f.pose[2])
+    # Nhãn có đường dẫn tới đúng tọa độ. Khi trùng xe, giữ CAD ở phía trước.
+    outward = 1 if goal.x() >= start.x() else -1
+    visible = transform.inverted()[0].mapRect(QRectF(0, top, width, bottom-top))
+    for pt, text, color, sign in [(start, 'Xuất phát', START, -outward),
+                                  (goal, 'Đích', GOAL, outward)]:
+        if not visible.contains(pt):
+            continue
+        font = QFont()
+        font.setPixelSize(16)
+        font.setBold(True)
+        p.setFont(font)
+        w = p.fontMetrics().horizontalAdvance(text)+14
+        dy = 126 if follow else 43
+        if pt.y() > visible.bottom()-dy-20 or (not follow and pt.y() < 328):
+            dy = -dy
+        ex = min(visible.right()-w/2-5, max(visible.left()+w/2+5, pt.x()+sign*(w/2+16)))
+        ey = pt.y()+dy
+        box = QRectF(ex-w/2, ey-14, w, 28)
+        for col, weight in [('white', 4), (color, 1.8)]:
+            pen(col, weight)
+            p.drawLine(pt, QPointF(ex, ey))
+        p.fillRect(box, QColor('#f5ffffff'))
+        pen(color)
+        p.drawText(box, Qt.AlignCenter, text)
 
     center = xy(*f.xyz_q[:3])
     if outline:
@@ -139,82 +168,47 @@ def overview(p, width, height, scene, frames, index, follow, outline, tilted):
         p.setBrush(Qt.NoBrush)
         p.drawPolygon(QPolygonF([xy(x+c*u-s*v, y+s*u+c*v) for u, v in
                                  ((-.2, -.14), (.2, -.14), (.2, .14), (-.2, .14))]))
-    robot(center, unit)
+    if tilted:
+        from .mesh import SIDE, model
+        side = SIDE*unit
+        p.drawImage(QRectF(center.x()-side/2, center.y()-side/2, side, side), model(f, xy))
+    else:
+        vehicle(p, center, unit, f.pose[2])
     pen('white', 2)
     p.setBrush(QColor(BLUE))
     p.drawEllipse(source, 2.8, 2.8)
 
-    # Chú thích lệch sang hai bên để vẫn thấy CAD khi xe ở đầu hoặc cuối.
-    outward = 1 if goal.x() >= start.x() else -1
-    for pt, text, color, sign, w in [(start, 'Xuất phát', START, -outward, 102),
-                                      (goal, 'Đích', GOAL, outward, 62)]:
-        if not QRectF(15, 15, 716, 626).contains(pt):
-            continue
-        if follow:
-            dy = 122 if pt.y() < 470 else -122
-        else:
-            dy = 38 if pt.y() >= 328 else -38
-        ex = min(728-w/2, max(20+w/2, pt.x()+sign*(w/2+18)))
-        ey = pt.y()+dy
-        for col, weight in [('white', 4), (color, 2)]:
-            pen(col, weight)
-            p.drawLine(pt, QPointF(ex, ey))
-        rect(ex-w/2, ey-14, w, 28, color, 7)
-        label(ex-w/2+9, ey+5, text, 15, 'white', True)
-        pen(color, 2)
-        p.setBrush(QColor('white'))
-        p.drawEllipse(pt, 3, 3)
     p.restore()
-    length = .2 if follow else 1
-    p.save()
-    if not tilted and not follow:
-        p.translate(10, 647)
-        p.rotate(-90)
-        p.translate(-16, -590)
-    rect(18, 590, 119, 49, '#f5ffffff')
-    pen(INK, 2)
-    p.drawLine(QPointF(30, 627), QPointF(30+unit*length, 627))
-    for dx in (0, unit*length):
-        p.drawLine(QPointF(30+dx, 622), QPointF(30+dx, 631))
-    label(30, 615, f'{length:g} m', 15, INK, True)
 
-    p.restore()
-    rect(750, 8, 362, 640, 'white', 18)
-    rect(750, 8, 362, 108, INK, 16)
-    label(772, 36, 'GAZEBO FINAL48 REPLAY' if tilted else 'FINAL48   /   PHÁT LẠI', 16, '#8fdfec', True)
-    label(772, 70, 'Dựng lại 3D' if tilted else 'Bản đồ 2D', 26, 'white', True)
-    label(1009, 70, scene.key, 22, '#ffcf7b', True)
-    label(772, 98, ('Bám xe' if follow else 'Toàn cảnh')+'   ·   8 × 8 m   ·   lưới 0,5 m', 15, 'white')
-    elapsed, duration = (f.ns-frames[0].ns)/1e9, (frames[-1].ns-frames[0].ns)/1e9
-    label(773, 147, 'Cách đích', 16, MUTED)
-    label(944, 147, 'Đã phát', 16, MUTED)
-    label(771, 182, f'{f.distance:.3f} m', 26, INK, True)
-    label(942, 181, f'{elapsed:.1f} s', 24, INK, True)
-    rect(773, 196, 314, 7, '#dce6ee', 3)
-    if elapsed:
-        rect(773, 196, 314*elapsed/duration, 7, TEAL, 3)
-    status = {'Đạt T5 · giữ 3 s': 'Đã đến đích · giữ 3 s', 'Giữ sau T5': 'Đang giữ tại đích'}
-    label(773, 232, status.get(f.state, f.state), 18, TEAL, True)
-    label(1009, 232, f'{duration:.1f} s', 15, MUTED)
-    label(773, 258, 'Không va chạm' if f.hit is False else 'Va chạm · chờ kết quả cuối', 15, MUTED)
-    rect(768, 276, 325, 131, '#edf4fa', 12)
-    robot(QPointF(848, 345), 310)
-    label(931, 316, 'Robot CAD', 18, INK, True)
-    label(931, 342, 'Phóng to', 16, MUTED)
-    label(931, 367, 'Cùng hướng xe', 15, MUTED)
-    label(773, 440, 'Đường đã đi', 17, PATH, True)
-    label(952, 440, 'Đích · r = 5 cm', 16, GOAL, True)
-    label(773, 473, f'LiDAR   {valid.sum()}/360 tia hiển thị', 17, BLUE, True)
-    missing = f.rays.count(None)
-    note = ('Vùng trắng · không có tia quan sát' if not missing else
-            f'Không hồi đáp {f.no_return}   ·   lỗi / thiếu {missing-f.no_return}')
-    label(773, 497, note, 15, MUTED)
-    if scene.box:
-        l, r, d, t, h = boxes['obstacle']
-        label(773, 532, 'Vật cản', 17, GOLD, True)
-        label(773, 556, f'{r-l:.3f} × {t-d:.3f} m   ·   cao {h:g} m', 16)
-    else:
-        label(773, 538, 'Không có vật cản bên trong', 16, INK, True)
-    label(773, 588, 'Biên va chạm 40 × 28 cm' if outline else 'Tường bao cao 1 m', 15, MUTED)
-    label(773, 623, f'SIM  {f.ns/1e9:.1f} s   /   mẫu {index+1} trên {len(frames)}', 16, INK, True)
+    # Chú giải và trạng thái nằm ngoài mặt sàn, dùng chung cho Qt và ảnh xuất.
+    p.scale(ui, ui)
+    right = width/ui
+    y = bottom/ui
+    p.fillRect(QRectF(0, y, right, 34), QColor('white'))
+    if exported:
+        p.fillRect(QRectF(0, 0, right, 36), QColor('white'))
+        view = '3D dựng lại' if tilted else '2D'
+        label(14, 23, f'Phát lại FINAL48   ·   PPO tailFK   ·   {scene.key}   ·   {view}', 15)
+        clock = timing(frames, index)
+        label(right-14-p.fontMetrics().horizontalAdvance(clock), 23, clock, 15)
+    pen('#cdd1d5')
+    for line in (top/ui, y, y+33):
+        p.drawLine(QPointF(0, line), QPointF(right, line))
+    x = 14
+    for text, color in [('Đường đi', PATH), ('Vật cản', GOLD), (f'LiDAR {valid.sum()}/360', '#0965b1')]:
+        if text == 'Vật cản' and not scene.box:
+            continue
+        pen(color, 4)
+        p.drawLine(QPointF(x, y+17), QPointF(x+15, y+17))
+        label(x+23, y+22, text, 14)
+        x += p.fontMetrics().horizontalAdvance(text)+44
+    length = .2 if follow else 1
+    end = x + length*unit*transform.m11()/ui
+    pen(INK, 1.6)
+    p.drawLine(QPointF(x, y+17), QPointF(end, y+17))
+    for tick in (x, end):
+        p.drawLine(QPointF(tick, y+12), QPointF(tick, y+22))
+    label(end+9, y+22, '0,2 m' if follow else '1 m', 14)
+    state = f'{f.state}    ·    {collision_text(f.hit)}'
+    label(right-14-p.fontMetrics().horizontalAdvance(state), y+22, state, 14)
     p.restore()
