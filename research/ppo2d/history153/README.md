@@ -1,0 +1,9 @@
+# PPO-NEXTGEN-04
+
+Mã ứng viên riêng của lane PPO. Đọc [phương pháp](METHODS.md) trước khi đối chiếu số liệu. Kết quả nằm trong thư mục cục bộ `~/codex-artifacts/PPO/PPO-NEXTGEN-04/8055c2ab99f415e3189862b56358eba6/`. Không chạy lại lệnh học hoặc ca chấm đã tiêu.
+
+- `history153.py` quản lý receipt của hai lần đo, biên Env và hai schema của actor, critic.
+- `paired_run.py` tách đường dữ liệu theo chiều quan sát từ training.py, evaluate.py, panel.py và retention.py của NG3. Dùng chung Session.collect, RolloutBuffer theo space, GAE, optimizer và Q23. `checks.py` kiểm âm, reset, bootstrap và parity.
+- `experiment.py` tạo khóa, chạy từng nhánh và chọn theo DEV. Việc nối mốc cần đối chiếu criteria.lock và dữ liệu DEV trước khi gọi. `audit4.py` kiểm vết, provenance, lệnh, CP và số bước. `contrasts.py` tính hiệu ứng ghép cặp và phân tích phần mean học từ hai scan. `provenance4.py` ghim nguồn, cấu hình, CP, bằng chứng và lựa chọn.
+- Phụ thuộc cục bộ là các tệp nguồn và cấu hình nhẹ đã kiểm từ NG3 `b6c510d3db35cde4ba82b2a58a592956`, gồm candidate/, tập lệnh Python, worker, go, SOURCE_MAP.json, scenes.lock, protocol.json, parents.json, train.json, verified.json và hai bộ vector. Dùng Python 3.12.3 trong venv đã ghim, NumPy 1.26.4, Gymnasium 1.2.0, Torch 2.7.1+cpu và SB3 2.7.0. Không tự tải dependency. Không có checkpoint hay dữ liệu chấm thô trong nhánh Git.
+- Nguồn cần kiểm trước là `provenance4.json`. Trong thư mục bằng chứng dùng `sha256sum -c --quiet SHA256SUMS` để kiểm toàn bộ. Xem `ready.lock`, `criteria.lock`, `out/<nhánh>/config.json`, `out/<nhánh>/train.lock`, `freeze.lock`, `progress.csv` và `paired_eval.csv`. Mỗi trace zlib đánh giá chứa quan sát và action, diễn biến 10 ms, hậu kiểm và chuỗi receipt. Mỗi trace train chứa 256 transition và nhật ký minibatch. Các phép kiểm hậu nghiệm tạo bảng mới ở chế độ độc quyền. Không ghi lại vào thư mục đã niêm phong.
